@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 
+#include "solar/web/CryptoKeyObject.h"
 #include "solar/web/DomBindingsInternal.h"
 #include "solar/web/ErrorReporting.h"
 #include "solar/web/FetchBindingsInternal.h"
@@ -609,6 +610,11 @@ qe::SerializationHooks MakeSerializationHooks() {
       PutString(out.bytes, exception->message);
       return true;
     }
+    if (JsCryptoKey* key = DOMObject::Cast<JsCryptoKey>(object)) {
+      out.tag = "CryptoKey";
+      out.values.push_back(key->state);
+      return true;
+    }
     error = "The object could not be cloned.";
     return false;
   };
@@ -626,6 +632,17 @@ qe::SerializationHooks MakeSerializationHooks() {
       const std::string name = reader.String();
       const int64_t modified = static_cast<int64_t>(reader.U64());
       return qe::FromObject(NewFile(ctx, std::string(reinterpret_cast<const char*>(data.bytes.data()) + reader.pos, data.bytes.size() - reader.pos), name, type, modified));
+    }
+    if (data.tag == "CryptoKey" && data.values.size() == 1) {
+      const Value interface = qe::Get(ctx, Value(ctx.get_global_object()), "CryptoKey");
+      const Value prototype = qe::IsObject(interface) ? qe::Get(ctx, interface, "prototype") : qe::Undefined();
+      if (qe::IsObject(prototype)) {
+        JsCryptoKey* key = Heap::Allocate<JsCryptoKey>();
+        key->initialize_prototype(prototype.as_object());
+        key->state = data.values[0];
+        key->NoteWrite(key->state);
+        return qe::FromObject(key);
+      }
     }
     if (data.tag == "DOMException") {
       const std::string name = reader.String();

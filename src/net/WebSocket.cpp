@@ -214,7 +214,7 @@ struct WebSocketClient::Impl::Connection final : ConnectionHandler {
       if (Lower(name) == "user-agent") hasUserAgent = true;
       request += name + ": " + value + "\r\n";
     }
-    if (!hasUserAgent) request += "User-Agent: " + impl.http.userAgent() + "\r\n";
+    if (!hasUserAgent) request += "User-Agent: " + (impl.http.userAgent() == DefaultUserAgent() ? UserAgentFor(url::GetHostname(forCookies)) : impl.http.userAgent()) + "\r\n";
     request += "Pragma: no-cache\r\nCache-Control: no-cache\r\n";
     CookieRequest cookieRequest;
     if (options.initiator) {

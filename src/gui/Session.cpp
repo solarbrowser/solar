@@ -27,6 +27,7 @@
 #include "solar/gui/Chrome.h"
 #include "solar/gui/Settings.h"
 #include "solar/net/HttpClient.h"
+#include "solar/net/UserAgent.h"
 #include "solar/url/Origin.h"
 #include "solar/url/Parser.h"
 #include "solar/url/Serializer.h"
@@ -356,6 +357,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   }
   void Retire(const std::shared_ptr<Host>& host, bool takeCode = false);
   void OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate request);
+  void AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab);
   void OnCommitted(const std::shared_ptr<Host>& host, const std::string& address, uint32_t id);
   void OnHistoryGo(const std::shared_ptr<Host>& host, int delta);
   void GoToEntry(uint32_t tab, int entry);
@@ -864,7 +866,30 @@ void Session::Impl::StartNavigation(const std::shared_ptr<Host>& host, uint32_t 
     options.body = std::make_shared<const std::string>(body);
     if (!bodyType.empty()) options.headers.emplace_back("Content-Type", bodyType);
   }
+  AddNavigationHeaders(options, address, host->tab);
   navigation->handle = services.Fetch(address, *navigation, std::move(options));
+}
+
+// What a browser says when it goes to a page; servers refuse requests without it (Facebook and WhatsApp answer 400). Where it comes from is the page the tab shows,
+// which the browser knows: a renderer is not asked.
+void Session::Impl::AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab) {
+  std::optional<url::Url> from;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = tabs.find(tab);
+    if (found != tabs.end() && found->second.index >= 0 && found->second.index < static_cast<int>(found->second.entries.size())) from = url::Parse(found->second.entries[static_cast<size_t>(found->second.index)]);
+  }
+  if (from && from->scheme != "http" && from->scheme != "https") from.reset();
+  options.headers.emplace_back("Accept", net::kDocumentAccept);
+  options.headers.emplace_back("Upgrade-Insecure-Requests", "1");
+  if (from && options.method == "POST") options.headers.emplace_back("Origin", url::SerializeOrigin(*from));
+  if (address.scheme != "https") return;
+  const char* site = !from ? "none" : url::SerializeOrigin(*from) == url::SerializeOrigin(address) ? "same-origin" : from->scheme == address.scheme && url::SiteOf(*from) == url::SiteOf(address) ? "same-site" : "cross-site";
+  options.headers.emplace_back("Sec-Fetch-Dest", "document");
+  options.headers.emplace_back("Sec-Fetch-Mode", "navigate");
+  options.headers.emplace_back("Sec-Fetch-Site", site);
+  if (!from) options.headers.emplace_back("Sec-Fetch-User", "?1");
+  options.headers.emplace_back("Priority", "u=0, i");
 }
 
 void Session::Impl::OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate request) {

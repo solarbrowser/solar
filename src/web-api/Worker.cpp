@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/net/UserAgent.h"
 #include "solar/web-api/Worker.h"
 
 #include <cstdio>
@@ -302,9 +303,11 @@ std::vector<std::map<std::string, std::string>> StringMembers(const std::string&
 }
 
 // The navigator a service worker started without a page has: what the pages' navigator says (src/html/JsHtml.cpp).
-const char* const kNavigatorInfo =
-    "\"userAgent\":\"Mozilla/5.0 (X11; Linux x86_64) Solar/1.0\",\"language\":\"en-US\",\"languages\":[\"en-US\"],\"platform\":\"Linux x86_64\","
-    "\"hardwareConcurrency\":4,\"onLine\":true,\"appVersion\":\"5.0 (X11)\"";
+std::string NavigatorInfo() {
+  const std::string agent = net::DefaultUserAgent();
+  return "\"userAgent\":" + JsonString(agent) + ",\"language\":\"en-US\",\"languages\":[\"en-US\"],\"platform\":" + JsonString(net::NavigatorPlatform()) +
+         ",\"hardwareConcurrency\":4,\"onLine\":true,\"appVersion\":" + JsonString(agent.rfind("Mozilla/", 0) == 0 ? agent.substr(8) : agent);
+}
 
 // __solarSwMark(id, origin, scope): the worker is a service worker of the scope, to be kept when its page is left.
 Value Mark(Context& ctx, Value, qe::Args args, Value) {
@@ -434,7 +437,7 @@ uint32_t StartStoredServiceWorker(const std::string& origin, const std::string& 
   qe::SetRealmData(realm->GetContext(), &g_workerKey, reinterpret_cast<void*>(static_cast<uintptr_t>(id)));
   const std::string info = "{\"url\":" + JsonString(scriptUrl) + ",\"name\":\"\",\"type\":\"classic\",\"serviceWorker\":true,\"scope\":" + JsonString(chosen["scope"]) +
                            ",\"state\":\"activated\",\"updateViaCache\":" + JsonString(chosen["updateViaCache"].empty() ? "imports" : chosen["updateViaCache"]) + ",\"origin\":" + JsonString(origin) +
-                           "," + kNavigatorInfo + "}";
+                           "," + NavigatorInfo() + "}";
   const std::string failure = Boot(realm, nullptr, info, chosen["source"], scriptUrl, false);
   if (!failure.empty()) {
     std::fprintf(stderr, "service worker %s: %s\n", scriptUrl.c_str(), failure.c_str());

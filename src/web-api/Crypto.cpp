@@ -5,6 +5,7 @@
  */
 
 #include "solar/web-api/Crypto.h"
+#include "solar/web/CryptoKeyObject.h"
 
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -194,6 +195,22 @@ Value Random(Context& ctx, Value, qe::Args args, Value) {
   return Result(ctx, out);
 }
 
+// __solarCryptoKeyNew(prototype, state) and __solarCryptoKeyState(key): the state of a key, undefined for what is not one.
+Value KeyNew(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 2 || !qe::IsObject(args[0])) return qe::Undefined();
+  web::JsCryptoKey* key = Quanta::Heap::Allocate<web::JsCryptoKey>();
+  key->initialize_prototype(args[0].as_object());
+  key->state = args[1];
+  key->NoteWrite(key->state);
+  (void)ctx;
+  return qe::FromObject(key);
+}
+
+Value KeyState(Context&, Value, qe::Args args, Value) {
+  web::JsCryptoKey* key = args.size() > 0 ? Quanta::DOMObject::Cast<web::JsCryptoKey>(args[0]) : nullptr;
+  return key ? key->state : qe::Undefined();
+}
+
 }  // namespace
 
 void InstallCryptoNatives(qe::Realm& realm) {
@@ -204,6 +221,8 @@ void InstallCryptoNatives(qe::Realm& realm) {
   qe::DefineGlobalFunction(ctx, "__solarCryptoPbkdf2", Pbkdf2, 5);
   qe::DefineGlobalFunction(ctx, "__solarCryptoHkdf", Hkdf, 5);
   qe::DefineGlobalFunction(ctx, "__solarCryptoRandom", Random, 1);
+  qe::DefineGlobalFunction(ctx, "__solarCryptoKeyNew", KeyNew, 2);
+  qe::DefineGlobalFunction(ctx, "__solarCryptoKeyState", KeyState, 1);
   InstallCryptoKeyNatives(realm);
 }
 

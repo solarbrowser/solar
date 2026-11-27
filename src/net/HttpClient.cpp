@@ -551,7 +551,8 @@ std::vector<std::pair<std::string, std::string>> Exchange::RequestFields() const
   } else if (mode == CacheMode::NoCache && !hasCacheControl) {
     fields.emplace_back("Cache-Control", "max-age=0");
   }
-  if (!hasUserAgent) fields.emplace_back("User-Agent", impl.options.userAgent);
+  if (!hasUserAgent) fields.emplace_back("User-Agent", impl.options.userAgent == DefaultUserAgent() ? UserAgentFor(current.host.value_or("")) : impl.options.userAgent);
+  if (std::none_of(fields.begin(), fields.end(), [](const auto& f) { return EqualsIgnoreCase(f.first, "accept-language"); })) fields.emplace_back("Accept-Language", kAcceptLanguage);
   if (current.scheme == "https") fields.emplace_back("Sec-CH-Prefers-Color-Scheme", PrefersDark() ? "dark" : "light");
   if (!hasAccept) fields.emplace_back("Accept", "*/*");
   if (options.useCookies) {

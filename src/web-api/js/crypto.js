@@ -7,7 +7,8 @@
   const pbkdf2N = globalThis.__solarCryptoPbkdf2, hkdfN = globalThis.__solarCryptoHkdf, randomN = globalThis.__solarCryptoRandom;
   const N = {};
   for (const n of ["Generate", "Info", "PublicOf", "Parts", "FromParts", "EcRaw", "EcFromRaw", "Sign", "Verify", "Oaep", "Ecdh"]) { N[n] = globalThis["__solarCrypto" + n]; delete globalThis["__solarCrypto" + n]; }
-  for (const n of ["Digest", "Hmac", "Aes", "Pbkdf2", "Hkdf", "Random"]) delete globalThis["__solarCrypto" + n];
+  const keyNew = globalThis.__solarCryptoKeyNew, keyState = globalThis.__solarCryptoKeyState;
+  for (const n of ["Digest", "Hmac", "Aes", "Pbkdf2", "Hkdf", "Random", "KeyNew", "KeyState"]) delete globalThis["__solarCrypto" + n];
   if (typeof randomN !== "function") return;
 
   const define = (target, name, value) => Object.defineProperty(target, name, { value, writable: true, configurable: true, enumerable: false });
@@ -84,20 +85,22 @@
   const hashBits = { "SHA-1": 160, "SHA-256": 256, "SHA-384": 384, "SHA-512": 512 };
 
   // ---- Keys ----
-  const secret = new WeakMap();
-  const token = Symbol("CryptoKey");
+  const stateOf = (key) => {
+    const state = keyState(key);
+    if (!state) throw new TypeError("Illegal invocation");
+    return state;
+  };
+  // (The objects are host objects made by keyNew, so that they can be cloned and stored; script cannot make one.)
+  const secret = { get: (key) => stateOf(key).bytes };
   class CryptoKey {
-    #type; #extractable; #algorithm; #usages;
-    constructor(t, type, extractable, algorithm, usages, bytes) {
-      if (t !== token) throw new TypeError("Illegal constructor");
-      this.#type = type; this.#extractable = extractable; this.#algorithm = algorithm; this.#usages = Object.freeze(usages.slice());
-      secret.set(this, bytes);
-    }
-    get type() { return this.#type; }
-    get extractable() { return this.#extractable; }
-    get algorithm() { return this.#algorithm; }
-    get usages() { return this.#usages.slice(); }
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get type() { return stateOf(this).type; }
+    get extractable() { return stateOf(this).extractable; }
+    get algorithm() { return stateOf(this).algorithm; }
+    get usages() { return stateOf(this).usages.slice(); }
   }
+  // (For IndexedDB, which takes it and deletes it: what a key is, to write it down and to make it again.)
+  Object.defineProperty(globalThis, "__solarCryptoKeys", { value: { Key: CryptoKey, state: (key) => keyState(key), make: (state) => keyNew(CryptoKey.prototype, state) }, configurable: true });
   Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: "CryptoKey", configurable: true });
   const ALL_USAGES = ["encrypt", "decrypt", "sign", "verify", "deriveKey", "deriveBits", "wrapKey", "unwrapKey"];
   const allowed = { aes: ["encrypt", "decrypt", "wrapKey", "unwrapKey"], hmac: ["sign", "verify"], kdf: ["deriveKey", "deriveBits"] };
@@ -116,7 +119,7 @@
     if (usage && !key.usages.includes(usage)) throw fail("InvalidAccessError", `The key does not support the '${usage}' operation.`);
     return key;
   };
-  const makeKey = (type, extractable, algorithm, usages, bytes) => new CryptoKey(token, type, !!extractable, algorithm, usages, bytes);
+  const makeKey = (type, extractable, algorithm, usages, bytes) => keyNew(CryptoKey.prototype, { type, extractable: !!extractable, algorithm, usages: usages.slice(), bytes });
 
   // ---- The operations ----
   const need = (result) => { if (result === undefined) throw fail("OperationError", "The operation failed for an operation-specific reason"); return result; };

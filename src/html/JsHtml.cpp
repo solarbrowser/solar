@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <string>
 
+#include "solar/url/Parser.h"
 #include "solar/dom/CustomElements.h"
 #include "solar/net/UserAgent.h"
 #include "solar/dom/NodeBindingsInternal.h"
@@ -1730,7 +1731,10 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     const auto put = [&](const std::string& token, const std::string& value) {
       for (size_t at; (at = script.find(token)) != std::string::npos;) script.replace(at, token.size(), value);
     };
-    const std::string agent = net::DefaultUserAgent();
+    std::string agent = net::DefaultUserAgent();
+    if (document) {
+      if (const std::optional<url::Url> at = url::Parse(document->url); at && at->host) agent = net::UserAgentFor(*at->host);
+    }
     put("__SOLAR_USER_AGENT__", agent);
     put("__SOLAR_APP_VERSION__", agent.rfind("Mozilla/", 0) == 0 ? agent.substr(8) : agent);
     put("__SOLAR_PLATFORM__", net::NavigatorPlatform());

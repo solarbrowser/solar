@@ -74,6 +74,17 @@ std::string DefaultUserAgent() {
   return std::string("Mozilla/5.0 (") + PlatformToken() + ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + std::to_string(kChromeMajor) + ".0.0.0 Safari/537.36 Solar/1.0";
 }
 
+std::string UserAgentFor(const std::string& host) {
+  std::string agent = DefaultUserAgent();
+  // (web.whatsapp.com answers "update Chrome" to a name it does not know, however it is written.)
+  static const char* const kChromeOnly[] = {"web.whatsapp.com"};
+  for (const char* only : kChromeOnly) {
+    if (host != only) continue;
+    if (const size_t at = agent.rfind(" Solar/"); at != std::string::npos) agent.resize(at);
+  }
+  return agent;
+}
+
 std::string NavigatorPlatform() {
 #if defined(_WIN32)
   return "Win32";

@@ -193,6 +193,8 @@
   // ---- Persistence: a database is a file of the origin's, written (after a short wait for what comes next) when a transaction that wrote is done ----
   const idbRead = globalThis.__solarIdbRead, idbWrite = globalThis.__solarIdbWrite, idbDelete = globalThis.__solarIdbDelete, idbList = globalThis.__solarIdbList;
   delete globalThis.__solarIdbRead; delete globalThis.__solarIdbWrite; delete globalThis.__solarIdbDelete; delete globalThis.__solarIdbList;
+  const cryptoKeys = globalThis.__solarCryptoKeys;
+  delete globalThis.__solarCryptoKeys;
   const originOf = () => { try { return String(location.origin); } catch (e) { return "null"; } };
   // (An origin that is none, a file's, has nothing kept: its databases are the page's.)
   const persistent = () => typeof idbWrite === "function" && originOf() !== "null";
@@ -223,6 +225,7 @@
       if (ids.has(v)) return { $: "R", i: ids.get(v) };
       const i = ids.size;
       ids.set(v, i);
+      if (cryptoKeys && v instanceof cryptoKeys.Key) return { $: "k", i, v: enc(cryptoKeys.state(v)) };
       if (v instanceof Date) return { $: "d", i, v: Number.isNaN(v.getTime()) ? "NaN" : v.getTime() };
       if (v instanceof RegExp) return { $: "r", i, s: v.source, f: v.flags };
       if (Array.isArray(v)) {
@@ -252,6 +255,7 @@
         case "n": return Number(n.v);
         case "b": return BigInt(n.v);
         case "R": return refs.get(n.i);
+        case "k": { const key = cryptoKeys ? cryptoKeys.make(dec(n.v)) : undefined; refs.set(n.i, key); return key; }
         case "d": { const d = new Date(n.v === "NaN" ? NaN : n.v); refs.set(n.i, d); return d; }
         case "r": { const r = new RegExp(n.s, n.f); refs.set(n.i, r); return r; }
         case "a": { const a = []; refs.set(n.i, a); for (const x of n.e) { if (x !== null && typeof x === "object" && x.$ === "h") a.length++; else a.push(dec(x)); } return a; }
@@ -539,6 +543,8 @@
       this.#state = "finished";
       this.#snapshots.clear();
       if (this.#mode !== "readonly") persist(this.#db._def);
+      // (The upgrade is over before it is told: what listens for it may open transactions.)
+      if (this.#mode === "versionchange") this.#db._upgrading = false;
       this.dispatchEvent(new Event("complete"));
       this.#db._transactionDone(this);
       if (this.#open) this.#open(true);
@@ -563,6 +569,7 @@
       this.#queue = [];
       task(() => {
         this.#finished = true;
+        if (this.#mode === "versionchange") this.#db._upgrading = false;
         this.dispatchEvent(new Event("abort", { bubbles: true }));
         const bubble = new Event("abort", { bubbles: true });
         this.#db.dispatchEvent(bubble);

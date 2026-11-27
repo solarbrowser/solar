@@ -14,6 +14,12 @@ namespace solar::net {
 // User-Agent looks for the engine's name, and Google's sign-in script is refused to one it does not know), with Solar's name at its end: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
 // (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Solar/1.0. The part in parentheses is the system the build was made for. SOLAR_USER_AGENT sets another.
 std::string DefaultUserAgent();
+// The same for a request to (or a page of) `host`: a few sites refuse a Chrome that says any other name after it, and are told the Chrome part only.
+std::string UserAgentFor(const std::string& host);
+// What a browser takes for a document.
+inline constexpr const char* kDocumentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8";
+// What `navigator.languages` says, as Accept-Language.
+inline constexpr const char* kAcceptLanguage = "en-US,en;q=0.9";
 // What `navigator.platform` says: Win32, MacIntel or Linux x86_64.
 std::string NavigatorPlatform();
 // The colour scheme the user wants (what prefers-color-scheme says to the pages), sent to https servers as Sec-CH-Prefers-Color-Scheme. A site that draws its theme on the server (YouTube) reads it;

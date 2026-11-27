@@ -430,7 +430,11 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       case Kind::Image: request.destination = solar::net::RequestDestination::Image; break;
       case Kind::Font: request.destination = solar::net::RequestDestination::Font; break;
       case Kind::Module: request.destination = solar::net::RequestDestination::Module; break;
-      case Kind::Document: request.destination = solar::net::RequestDestination::Document; request.mode = solar::net::RequestMode::Navigate; break;
+      case Kind::Document:
+        request.destination = solar::net::RequestDestination::Document;
+        request.mode = solar::net::RequestMode::Navigate;
+        request.headers.emplace_back("Accept", solar::net::kDocumentAccept);
+        break;
       default: request.destination = solar::net::RequestDestination::Other; break;
     }
     resource.handle = client_.StartFetch(std::move(request), resource);

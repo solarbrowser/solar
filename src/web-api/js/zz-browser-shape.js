@@ -27,7 +27,11 @@
     delete nav[name];
   }
   if (!("vendor" in values)) accessor("vendor", "");
-  const brands = [{ brand: "Solar", version: major }, { brand: "Not_A Brand", version: "24" }];
+  // (The brands say what the User-Agent says: Chrome's engine, and Solar where it says its name.)
+  const chrome = /Chrome\/(\d+)/.exec(nav.userAgent);
+  const brands = [{ brand: "Not_A Brand", version: "24" }];
+  if (chrome) brands.push({ brand: "Chromium", version: chrome[1] });
+  if (/Solar\//.test(nav.userAgent)) brands.push({ brand: "Solar", version: major });
   class NavigatorUAData {
     get brands() { return brands.map((b) => ({ ...b })); }
     get mobile() { return false; }
