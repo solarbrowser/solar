@@ -120,6 +120,31 @@ Value ClipboardWrite(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+void SendOpenWindow(net::ipc::Channel& link, const std::string& address, const std::string& method, const std::string& body, const std::string& type, bool activate) {
+  if (address.size() > (size_t{1} << 16) || body.size() > wire::kMaxNavigationBody) return;
+  net::ipc::Writer out;
+  out.String(address);
+  out.String(method);
+  out.String(body);
+  out.String(type);
+  out.U8(activate ? 1 : 0);
+  link.SendRaw(static_cast<uint8_t>(wire::ToBrowser::OpenWindow), out.bytes());
+}
+
+// __solarOpenWindow(address, method, body, type): the body is a text or a Blob.
+Value Open(Context& ctx, Value, qe::Args args, Value) {
+  if (!g_dialogLink || args.empty()) return qe::Undefined();
+  const std::string address = qe::ToWtf8(ctx, args[0]);
+  const std::string method = args.size() > 1 ? qe::ToWtf8(ctx, args[1]) : "GET";
+  std::string body, type = args.size() > 3 ? qe::ToWtf8(ctx, args[3]) : std::string();
+  if (args.size() > 2 && !qe::IsUndefined(args[2])) {
+    const web::JsBlob* blob = Quanta::DOMObject::Cast<web::JsBlob>(args[2]);
+    body = blob ? std::string(blob->Bytes()) : qe::ToWtf8(ctx, args[2]);
+  }
+  SendOpenWindow(*g_dialogLink, address, method, body, type, true);
+  return qe::Undefined();
+}
+
 Value PermissionState(Context& ctx, Value, qe::Args args, Value) {
   Answer answer;
   if (args.empty() || !AskAndWait(wire::DialogKind::PermissionState, qe::ToWtf8(ctx, args[0]), "", answer)) return qe::FromWtf8(ctx, "prompt");
@@ -164,7 +189,10 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarPickFiles", PickFiles, 3);
   qe::DefineGlobalFunction(ctx, "__solarClipboardWrite", ClipboardWrite, 1);
   qe::DefineGlobalFunction(ctx, "__solarClipboardRead", ClipboardRead, 1);
+  qe::DefineGlobalFunction(ctx, "__solarOpenWindow", Open, 4);
 }
+
+void OpenWindow(net::ipc::Channel& link, const std::string& address, bool activate) { SendOpenWindow(link, address, "GET", "", "", activate); }
 
 bool DeliverDialogReply(const std::string& bytes) {
   net::ipc::Reader in(bytes);

@@ -978,6 +978,24 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   }
 };
 
+// Whether a link (or what has no target of its own but the document's base) opens in a new window.
+bool TargetsBlank(const solar::dom::Element* link) {
+  std::string name;
+  if (const solar::dom::Attr* attr = link->FindAttribute("", "target")) {
+    name = attr->value;
+  } else if (const solar::dom::Element* root = link->nodeDocument ? link->nodeDocument->DocumentElement() : nullptr) {
+    for (solar::dom::Node* head = root->firstChild; head; head = head->nextSibling) {
+      if (!head->IsElement() || !static_cast<solar::dom::Element*>(head)->IsHtml("head")) continue;
+      for (solar::dom::Node* child = head->firstChild; child; child = child->nextSibling) {
+        if (!child->IsElement() || !static_cast<solar::dom::Element*>(child)->IsHtml("base")) continue;
+        if (const solar::dom::Attr* attr = static_cast<solar::dom::Element*>(child)->FindAttribute("", "target")) name = attr->value;
+      }
+    }
+  }
+  for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return name == "_blank";
+}
+
 // The address the user typed as one: a path of a file becomes a file: address.
 std::string AddressOf(const std::string& given) {
   if (given.find("://") != std::string::npos || given.starts_with("about:") || given.starts_with("data:")) return solar::url::Normalize(given);
@@ -2095,7 +2113,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   const bool timing = std::getenv("SOLAR_GUI_TIMES") != nullptr;
 
   // A link: the address it has, against the page's (the nearest one at or above `from`).
-  const auto followLink = [&](solar::dom::Element* from) {
+  const auto followLink = [&](solar::dom::Element* from, bool middle = false) {
     for (solar::dom::Node* n = from; n; n = n->parentNode) {
       if (!n->IsElement()) continue;
       solar::dom::Element* element = static_cast<solar::dom::Element*>(n);
@@ -2103,7 +2121,12 @@ int PageMain(Shared& shared, int argc, char** argv) {
       if (const solar::dom::Attr* href = element->FindAttribute("", "href")) {
         std::optional<solar::url::Url> base = solar::url::Parse(address);
         std::optional<solar::url::Url> target = base ? solar::url::Parse(href->value, &*base) : solar::url::Parse(href->value);
-        if (target && (target->scheme == "http" || target->scheme == "https" || target->scheme == "file")) navigate(solar::url::Serialize(*target));
+        if (target && (target->scheme == "http" || target->scheme == "https" || target->scheme == "file")) {
+          // A link of target=_blank (its own, or the document's base's) goes to a new tab; with Ctrl held, or the middle button, to one that stays behind.
+          const bool behind = middle || (shared.mods.load() & SDL_KMOD_CTRL) != 0;
+          if ((behind || TargetsBlank(element)) && shared.browserLink) solar::gui::OpenWindow(*shared.browserLink, solar::url::Serialize(*target), !behind);
+          else navigate(solar::url::Serialize(*target));
+        }
       }
       break;
     }
@@ -2612,7 +2635,11 @@ int PageMain(Shared& shared, int argc, char** argv) {
       std::string name;
       if (const solar::dom::Attr* attr = element->FindAttribute("", "target")) name = attr->value;
       for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      if (name == "_blank") return;
+      const bool behind = (shared.mods.load() & SDL_KMOD_CTRL) != 0;
+      if (behind || TargetsBlank(element)) {
+        if (shared.browserLink) solar::gui::OpenWindow(*shared.browserLink, where, !behind);
+        return;
+      }
       if (name == "_top" || (name == "_parent" && at == 0)) {
         navigate(where);
         return;
@@ -3328,6 +3355,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
               for (solar::dom::Node* n = pressTarget; n && !clicked; n = n->parentNode) if (n == released) clicked = released;
             }
           }
+          solar::dom::Element* const pressedOn = pressTarget;
           pressTarget = nullptr;
           bool follow = true;
           if (released) {
@@ -3338,6 +3366,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
             dirty = true;
           }
           if (event.button.button == SDL_BUTTON_LEFT && clicked && follow && !draggedFar) followLink(clicked);
+          if (event.button.button == SDL_BUTTON_MIDDLE && released && pressedOn == released && !draggedFar) followLink(released, true);
           (void)pressed;
           break;
         }

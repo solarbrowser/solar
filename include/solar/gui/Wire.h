@@ -60,6 +60,8 @@ enum class ToBrowser : uint8_t {
   // The page asks something of the user (U32 id, U8 DialogKind, String text: the message, or the permission's name; String value: what a prompt starts with). The browser shows
   // it in its interface, under the address it knows the page to be on, and answers with DialogReply.
   Dialog = 67,
+  // An address is to be opened in a new tab: a link or a form of target=_blank, window.open (String address, String method, String body, String body type, U8 1 to show it).
+  OpenWindow = 68,
 };
 
 // (PermissionState asks what has been decided and shows nothing. Position is not shown either: it is where the computer is, answered only to an origin that was allowed

@@ -738,8 +738,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           ask.user.data1 = SDL_strdup(step.c_str() + 5);
           SDL_PushEvent(&ask);
         }
-        else if (step.rfind("rclick:", 0) == 0) {
-          // The right button, at x,y.
+        else if (step.rfind("rclick:", 0) == 0 || step.rfind("mclick:", 0) == 0) {
+          // The right button (or the middle one), at x,y.
           float x = 0, y = 0;
           std::sscanf(step.c_str() + 7, "%f,%f", &x, &y);
           SDL_Event motion{};
@@ -750,7 +750,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           for (const bool down : {true, false}) {
             SDL_Event press{};
             press.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
-            press.button.button = SDL_BUTTON_RIGHT;
+            press.button.button = step[0] == 'm' ? SDL_BUTTON_MIDDLE : SDL_BUTTON_RIGHT;
             press.button.down = down;
             press.button.x = x;
             press.button.y = y;

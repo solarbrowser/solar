@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>New tabs</title>
+<!-- By hand: python3 tests/web-api/upload-server.py (it serves this folder and answers the form), then ./solar http://localhost:8000/windows.html -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; max-width: 640px; }
+  button { font: inherit; padding: 4px 12px; margin: 0; }
+  p { margin: 0 0 12px; height: 32px; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 100px; white-space: pre-wrap; }
+</style>
+<h1 style="height:40px;margin:0 0 16px">New tabs</h1>
+<p><a id="blank" href="target.html?from=blank" target="_blank">a link with target=_blank</a></p>
+<p><a id="plain" href="target.html?from=ctrl">a plain link (try Ctrl+click and the middle button)</a></p>
+<p><button id="script">script clicks a link</button></p>
+<p><button id="open">window.open</button></p>
+<p><button id="later">window.open, address given later</button></p>
+<form action="/upload" method="post" target="_blank" enctype="multipart/form-data"><p><input type="hidden" name="note" value="posted into a new tab"><button>a form into a new tab</button></p></form>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("WIN " + text); };
+  const on = (id, run) => document.getElementById(id).addEventListener("click", run);
+  on("script", () => { const a = document.createElement("a"); a.href = "target.html?from=script"; a.target = "_blank"; document.body.appendChild(a); a.click(); a.remove(); log("clicked"); });
+  on("open", () => log("returned " + (window.open("target.html?from=open") ? "a window" : "null") + ", a second at once " + (window.open("target.html?from=second") ? "a window" : "null")));
+  on("later", () => { const w = window.open(); setTimeout(() => { w.location.href = "target.html?from=later"; log("sent"); }, 300); });
+  // (A page may not open tabs by itself.)
+  log("on load: " + window.open("target.html?from=load"));
+</script>

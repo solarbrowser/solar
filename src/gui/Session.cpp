@@ -359,7 +359,9 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   void DownloadProgress(uint32_t id, uint64_t received);
   void PushState();
   bool TabSoundsLocked(uint32_t tab) const;
-  uint32_t NewTab(const std::string& address, bool activate);
+  uint32_t NewTab(const std::string& address, bool activate, const std::string& method = "GET", const std::string& body = "", const std::string& bodyType = "");
+  void OnOpenWindow(const std::shared_ptr<Host>& host, const std::string& address, const std::string& method, const std::string& body, const std::string& bodyType, bool activate);
+  std::deque<std::chrono::steady_clock::time_point> opened;  // when pages had tabs opened, lately (the loop's thread)
   // The icons of the pages: asked for by the renderer of a tab, fetched here, kept, and given to the interface for the tab.
   void OnFavicon(const std::shared_ptr<Host>& host, const std::string& address);
   void PushIcon(uint32_t tab, const std::string& address, const std::string& data);
@@ -740,7 +742,19 @@ void Session::Impl::Swap(const std::shared_ptr<Host>& host) {
   if (old && old != host) Retire(old);
 }
 
-uint32_t Session::Impl::NewTab(const std::string& address, bool activate) {
+// A page's own wish for a new tab. The address is the web's (or a file's, from a file), and not many are opened in a short while whatever the page's process says.
+void Session::Impl::OnOpenWindow(const std::shared_ptr<Host>& host, const std::string& address, const std::string& method, const std::string& body, const std::string& bodyType, bool activate) {
+  if (host->gone || host->chrome) return;
+  const std::optional<url::Url> parsed = url::Parse(address);
+  if (!parsed || (parsed->scheme != "http" && parsed->scheme != "https" && !(parsed->scheme == "file" && allowFiles && host->site.starts_with("file")))) return;
+  const auto now = std::chrono::steady_clock::now();
+  while (!opened.empty() && now - opened.front() > std::chrono::seconds(10)) opened.pop_front();
+  if (opened.size() >= 8) return;
+  opened.push_back(now);
+  NewTab(url::Serialize(*parsed), activate, method == "POST" ? "POST" : "GET", body, bodyType);
+}
+
+uint32_t Session::Impl::NewTab(const std::string& address, bool activate, const std::string& method, const std::string& body, const std::string& bodyType) {
   std::string text = address.empty() ? kNewTabAddress : address;
   std::optional<url::Url> parsed = url::Parse(text);
   if (!parsed) {
@@ -758,6 +772,9 @@ uint32_t Session::Impl::NewTab(const std::string& address, bool activate) {
   else PushState();
   Host::Expected expected;
   expected.url = url::Serialize(*parsed);
+  expected.method = method;
+  expected.body = body;
+  expected.bodyType = bodyType;
   Transfer(id, nullptr, 0, std::move(expected));
   return id;
 }
@@ -2199,6 +2216,16 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
     case wire::ToBrowser::Storage: {
       wire::StorageRequest request;
       if (wire::Read(in, request)) host->tab_->Storage(std::move(request));
+      return true;
+    }
+    case wire::ToBrowser::OpenWindow: {
+      const std::string address = in.String(size_t{1} << 16);
+      const std::string method = in.String(16);
+      const std::string body = in.String(wire::kMaxNavigationBody);
+      const std::string bodyType = in.String(1 << 10);
+      const bool activate = in.U8() != 0;
+      if (!in.ok()) return false;
+      impl_->services.Post([impl = impl_, host, address, method, body, bodyType, activate] { impl->OnOpenWindow(host, address, method, body, bodyType, activate); });
       return true;
     }
     case wire::ToBrowser::Dialog: {

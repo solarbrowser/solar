@@ -27,6 +27,17 @@ const char* const kFormScript = R"JS(
   let lastSelected = null;
   const pickFiles = globalThis.__solarPickFiles;
   delete globalThis.__solarPickFiles;
+  const openNative = globalThis.__solarOpenWindow;
+  delete globalThis.__solarOpenWindow;
+  // One new tab for each thing the user does (a page may not open them by itself).
+  let openedFor = -1;
+  const openTab = (url, method, body, type) => {
+    const did = document[Symbol.for("solar.activation")];
+    if (typeof did !== "number" || performance.now() - did > 5000 || did === openedFor) return false;
+    openedFor = did;
+    openNative(String(url), method || "GET", body, type);
+    return true;
+  };
   const writeClipboard = globalThis.__solarClipboardWrite, readClipboard = globalThis.__solarClipboardRead;
   delete globalThis.__solarClipboardWrite;
   delete globalThis.__solarClipboardRead;
@@ -325,7 +336,9 @@ const char* const kFormScript = R"JS(
     if (method === "dialog") return;
     const query = entriesOf(form, submitter).map(([n, v]) => encode(n) + "=" + encode(v)).join("&");
     const url = new URL(action);
-    if (method === "get" || !/^https?:$/.test(url.protocol)) { url.search = query; location.assign(url.href); return; }
+    const targeted = submitter && submitter.hasAttribute("formtarget") ? submitter.getAttribute("formtarget") : form.getAttribute("target");
+    const blank = typeof openNative === "function" && String(targeted || "").toLowerCase() === "_blank";
+    if (method === "get" || !/^https?:$/.test(url.protocol)) { url.search = query; if (blank) openTab(url.href); else location.assign(url.href); return; }
     // POST: the address and the body go to the program, which navigates.
     const enc = submitter && submitter.hasAttribute("formenctype") ? submitter.formEnctype : form.enctype;
     if (enc === "multipart/form-data" && typeof submitPost === "function") {
@@ -339,7 +352,12 @@ const char* const kFormScript = R"JS(
         else parts.push("; filename=\"" + quoted(value.name) + "\"\r\nContent-Type: " + (value.type || "application/octet-stream") + "\r\n\r\n", value, "\r\n");
       }
       parts.push("--" + boundary + "--\r\n");
-      submitPost(url.href, new Blob(parts), "multipart/form-data; boundary=" + boundary);
+      if (blank) openTab(url.href, "POST", new Blob(parts), "multipart/form-data; boundary=" + boundary);
+      else submitPost(url.href, new Blob(parts), "multipart/form-data; boundary=" + boundary);
+      return;
+    }
+    if (blank) {
+      openTab(url.href, "POST", enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
       return;
     }
     if (typeof submitPost === "function") submitPost(url.href, enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
@@ -445,7 +463,19 @@ const char* const kFormScript = R"JS(
     ownClick = ev;
     try { this.dispatchEvent(ev); } finally { ownClick = outer; }
     if (t && !(t instanceof HTMLAnchorElement)) postActivate(t, ev, before);
+    else if (t && !ev.defaultPrevented && typeof openNative === "function") followFromScript(t);
   });
+  // A link that script clicks goes where it says (a click of the user's is followed by the program).
+  const followFromScript = (link) => {
+    if (!link.isConnected && !link.hasAttribute("target")) return;
+    if (!link.hasAttribute("href") || link.hasAttribute("download")) return;
+    const url = new URL(link.getAttribute("href"), link.baseURI);
+    if (!/^(https?|file):$/.test(url.protocol)) return;
+    const base = document.querySelector("head > base[target]");
+    const target = String(link.hasAttribute("target") ? link.getAttribute("target") : base ? base.getAttribute("target") : "").toLowerCase();
+    if (target === "_blank") openTab(url.href);
+    else if (link.isConnected) location.assign(url.href);
+  };
   // With the pointer locked: the mouse events are the locked element's, and the position stays where it was.
   setHelper("locked", (type, x, y, button, buttons, mx, my) => {
     if (type !== "mousemove") activate();
@@ -564,6 +594,27 @@ const char* const kFormScript = R"JS(
   setHelper("selectBlock", (el) => { getSelection().selectAllChildren(el); });
   setHelper("clearSelection", () => { getSelection().removeAllRanges(); });
   setHelper("selectedText", () => String(getSelection()));
+  // window.open: a new tab, with nothing to talk to it by yet (no opener). What is returned stands for it: an address given to it later opens then.
+  if (typeof openNative === "function") {
+    Object.defineProperty(globalThis, "open", { writable: true, enumerable: true, configurable: true, value: function open(address = "", target = "_blank", features = "") {
+      const url = String(address) === "" || String(address) === "about:blank" ? null : new URL(String(address), document.baseURI);
+      const name = String(target).toLowerCase();
+      if (url && (name === "_self" || name === "_top" || name === "_parent")) { location.assign(url.href); return globalThis; }
+      const noopener = /(^|[ ,])(noopener|noreferrer)([ ,=]|$)/i.test(String(features));
+      if (url) {
+        if (!/^(https?|file):$/.test(url.protocol) || !openTab(url.href)) return null;
+      } else {
+        const did = document[Symbol.for("solar.activation")];
+        if (typeof did !== "number" || performance.now() - did > 5000) return null;
+      }
+      if (noopener) return null;
+      let at = url ? url.href : "about:blank";
+      const go = (to) => { const next = new URL(String(to), document.baseURI); if (at === "about:blank" && /^(https?|file):$/.test(next.protocol) && openTab(next.href)) at = next.href; };
+      const location = { assign: go, replace: go, get href() { return at; }, set href(v) { go(v); } };
+      let closed = false;
+      return { get closed() { return closed; }, close() { closed = true; }, focus() {}, blur() {}, postMessage() {}, opener: null, get location() { return location; }, set location(v) { go(v); } };
+    } });
+  }
   // ---- The clipboard (https://w3c.github.io/clipboard-apis/): copy, cut and paste events, document.execCommand and navigator.clipboard. ----
   const clipboardEvent = (target, type, text) => {
     const data = new DataTransfer();
