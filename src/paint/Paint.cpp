@@ -1341,8 +1341,24 @@ class Painter {
         }
       }
       if (value.empty()) value = css::ComputedValue(ctx_, part, property.name, pseudo);
+      if (value.starts_with("url(") && value.find('#') != std::string::npos) {
+        const size_t hash = value.find('#'), end = value.find_first_of("\"')", hash);
+        if (end != std::string::npos) value = "url(" + value.substr(hash, end - hash) + ")";
+      }
       if (value.empty() || value == "initial" || value == property.initial || value.find('"') != std::string::npos) continue;
       out += std::string(property.name) + ":" + value + ";";
+    }
+    return out;
+  }
+
+  // The same for what a <use> shows: only the var() its attributes hold, as the <use> has them.
+  std::string SvgUseStyleOf(dom::Element* part, dom::Element* use) {
+    std::string out;
+    for (const dom::Attr* attribute : part->attributes) {
+      if (attribute->namespaceUri.empty() && attribute->localName != "style" && attribute->value.find("var(") != std::string::npos) {
+        const std::string value = ResolveVars(use, attribute->value);
+        if (!value.empty()) out += attribute->localName + ":" + value + ";";
+      }
     }
     return out;
   }
@@ -1358,7 +1374,9 @@ class Painter {
       dom::Element* svg = box.element();
       if (!svg || svg->namespaceUri != dom::kSvgNamespace || svg->localName != "svg") return;
       // (The picture is drawn from its own source, away from the page: what the style sheets say of its parts, and what var() comes to, goes into it as style.)
-      std::optional<std::string> source = html::SerializeXmlWithStyle(svg, [this](const dom::Element* part) { return SvgStyleOf(const_cast<dom::Element*>(part)); });
+      std::optional<std::string> source = html::SerializeSvgPicture(
+          svg, [this](const dom::Element* part) { return SvgStyleOf(const_cast<dom::Element*>(part)); },
+          [this](const dom::Element* part, const dom::Element* use) { return SvgUseStyleOf(const_cast<dom::Element*>(part), const_cast<dom::Element*>(use)); });
       if (!source || source->compare(0, 4, "<svg") != 0) return;
       std::string pseudo;
       const std::string color = css::ComputedValue(ctx_, svg, "color", pseudo);
@@ -1741,10 +1759,14 @@ class Painter {
     EnsureClipsFor(box);
     const Rect absolute = layout::AbsoluteBorderBox(box);
     bool layer = false, transformed = false, fixedUndo = false, stickyUndo = false;
-    if (box.style->opacity < 1) {
+    if (box.style->opacity < 1 || box.style->filtered) {
       PushLayer item;
-      item.opacity = F(std::max(0.0, box.style->opacity));
-      list_->items.push_back(item);
+      item.opacity = F(std::clamp(box.style->opacity, 0.0, 1.0));
+      std::string pseudo;
+      if (box.style->filtered) {
+        if (dom::Element* element = ElementOf(box, pseudo)) item.filter = css::ComputedValue(ctx_, element, "filter", pseudo);
+      }
+      list_->items.push_back(std::move(item));
       layer = true;
     }
     layout::Matrix matrix;

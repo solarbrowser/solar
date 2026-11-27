@@ -216,6 +216,7 @@ bool RefreshDrawn(Quanta::Context& ctx, Tree& tree, const std::vector<dom::Docum
       const auto patched = [&](const BoxStyle& old) {
         auto copy = std::make_shared<BoxStyle>(old);
         copy->opacity = fresh->opacity;
+        copy->filtered = fresh->filtered;
         copy->transform = fresh->transform;
         copy->translate = fresh->translate;
         copy->rotate = fresh->rotate;

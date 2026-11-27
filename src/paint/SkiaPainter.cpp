@@ -6,6 +6,7 @@
 
 // A display list drawn with Skia.
 #include "solar/paint/SkiaPainter.h"
+#include "solar/paint/Paint.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,8 @@
 #include "include/core/SkFontArguments.h"
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkImage.h"
+#include "include/core/SkColorFilter.h"
+#include "include/effects/SkImageFilters.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
 #include "include/effects/SkDashPathEffect.h"
@@ -71,6 +74,92 @@ SkRRect Outset(const SkRRect& r, float d) {
 }
 
 sk_sp<SkMaskFilter> BlurOf(float blur) { return blur > 0 ? SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, blur / 2) : nullptr; }
+
+// The computed value of `filter` as Skia filters, the first function applied first (Filter Effects: the matrices are those it gives). url() is left out.
+sk_sp<SkImageFilter> FilterOf(const std::string& text) {
+  sk_sp<SkImageFilter> out;
+  size_t at = 0;
+  while (true) {
+    const size_t open = text.find('(', at);
+    if (open == std::string::npos) break;
+    size_t begin = text.find_first_not_of(' ', at);
+    const std::string name = text.substr(begin, open - begin);
+    size_t end = open + 1;
+    for (int depth = 1; end < text.size(); ++end) {
+      if (text[end] == '(') ++depth;
+      else if (text[end] == ')' && --depth == 0) break;
+    }
+    const std::string args = text.substr(open + 1, end - open - 1);
+    at = end + 1;
+
+    if (name == "drop-shadow") {
+      std::string rest = args;
+      Color color = ParseColor("rgb(0, 0, 0)");
+      if (const size_t rgb = rest.find("rgb"); rgb != std::string::npos) {
+        const size_t close = rest.find(')', rgb);
+        if (close != std::string::npos) {
+          color = ParseColor(rest.substr(rgb, close + 1 - rgb));
+          rest.erase(rgb, close + 1 - rgb);
+        }
+      }
+      float length[3] = {0, 0, 0};
+      const char* from = rest.c_str();
+      for (float& value : length) {
+        char* stop = nullptr;
+        value = std::strtof(from, &stop);
+        if (stop == from) break;
+        from = stop;
+        while (*from && *from != ' ') ++from;
+      }
+      out = SkImageFilters::DropShadow(length[0], length[1], length[2] / 2, length[2] / 2, ToSk(color), out);
+      continue;
+    }
+
+    char* unit = nullptr;
+    float v = std::strtof(args.c_str(), &unit);
+    const std::string suffix = unit ? unit : "";
+    if (unit == args.c_str()) v = name == "hue-rotate" || name == "blur" ? 0 : 1;
+    if (suffix == "%") v /= 100;
+    if (name == "blur") {
+      if (v > 0) out = SkImageFilters::Blur(v, v, out);
+      continue;
+    }
+    float m[20] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+    const auto linear = [&](float slope, float intercept) {
+      for (int i = 0; i < 3; ++i) { m[i * 5 + i] = slope; m[i * 5 + 4] = intercept; }
+    };
+    const auto rows = [&](float rr, float rg, float rb, float gr, float gg, float gb, float br, float bg, float bb) {
+      const float values[9] = {rr, rg, rb, gr, gg, gb, br, bg, bb};
+      for (int i = 0; i < 9; ++i) m[(i / 3) * 5 + i % 3] = values[i];
+    };
+    if (name == "brightness") linear(v, 0);
+    else if (name == "contrast") linear(v, 0.5f - 0.5f * v);
+    else if (name == "invert") { v = std::min(v, 1.0f); linear(1 - 2 * v, v); }
+    else if (name == "opacity") m[18] = std::min(v, 1.0f);
+    else if (name == "grayscale") {
+      const float k = 1 - std::min(v, 1.0f);
+      rows(0.2126f + 0.7874f * k, 0.7152f - 0.7152f * k, 0.0722f - 0.0722f * k, 0.2126f - 0.2126f * k, 0.7152f + 0.2848f * k, 0.0722f - 0.0722f * k,
+           0.2126f - 0.2126f * k, 0.7152f - 0.7152f * k, 0.0722f + 0.9278f * k);
+    } else if (name == "sepia") {
+      const float k = 1 - std::min(v, 1.0f);
+      rows(0.393f + 0.607f * k, 0.769f - 0.769f * k, 0.189f - 0.189f * k, 0.349f - 0.349f * k, 0.686f + 0.314f * k, 0.168f - 0.168f * k,
+           0.272f - 0.272f * k, 0.534f - 0.534f * k, 0.131f + 0.869f * k);
+    } else if (name == "saturate") {
+      rows(0.213f + 0.787f * v, 0.715f - 0.715f * v, 0.072f - 0.072f * v, 0.213f - 0.213f * v, 0.715f + 0.285f * v, 0.072f - 0.072f * v,
+           0.213f - 0.213f * v, 0.715f - 0.715f * v, 0.072f + 0.928f * v);
+    } else if (name == "hue-rotate") {
+      const float radians = suffix == "rad" ? v : suffix == "turn" ? v * 6.2831853f : suffix == "grad" ? v * 0.015707963f : v * 0.017453293f;
+      const float c = std::cos(radians), n = std::sin(radians);
+      rows(0.213f + c * 0.787f - n * 0.213f, 0.715f - c * 0.715f - n * 0.715f, 0.072f - c * 0.072f + n * 0.928f,
+           0.213f - c * 0.213f + n * 0.143f, 0.715f + c * 0.285f + n * 0.140f, 0.072f - c * 0.072f - n * 0.283f,
+           0.213f - c * 0.213f - n * 0.787f, 0.715f - c * 0.715f + n * 0.715f, 0.072f + c * 0.928f + n * 0.072f);
+    } else {
+      continue;
+    }
+    out = SkImageFilters::ColorFilter(SkColorFilters::Matrix(m), out);
+  }
+  return out;
+}
 
 }  // namespace
 
@@ -912,7 +1001,14 @@ void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas, double scrollX
       canvas.restore();
       canvas.restore();
     } else if (const auto* layer = std::get_if<PushLayer>(&item)) {
-      canvas.saveLayerAlphaf(nullptr, layer->opacity);
+      if (layer->filter.empty()) {
+        canvas.saveLayerAlphaf(nullptr, layer->opacity);
+      } else {
+        SkPaint paint;
+        paint.setAlphaf(layer->opacity);
+        paint.setImageFilter(FilterOf(layer->filter));
+        canvas.saveLayer(nullptr, &paint);
+      }
     } else if (const auto* transform = std::get_if<PushTransform>(&item)) {
       canvas.save();
       if (transform->followsScroll) {

@@ -382,7 +382,7 @@ std::vector<EncodedMessage> ListEncoder::Encode(const DisplayList& list) {
       }
       case 3: WriteRounded(w, std::get<PushClip>(item).rect); break;
       case 4: break;
-      case 5: w.F32(std::get<PushLayer>(item).opacity); break;
+      case 5: w.F32(std::get<PushLayer>(item).opacity); w.String(std::get<PushLayer>(item).filter); break;
       case 6: break;
       case 7: {
         const auto& v = std::get<PushTransform>(item);
@@ -724,7 +724,7 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
           }
           case 3: { PushClip v; v.rect = ReadRounded(r); list->items.push_back(v); break; }
           case 4: list->items.push_back(PopClip{}); break;
-          case 5: { PushLayer v; v.opacity = r.F32(); list->items.push_back(v); break; }
+          case 5: { PushLayer v; v.opacity = r.F32(); v.filter = r.String(4096); list->items.push_back(v); break; }
           case 6: list->items.push_back(PopLayer{}); break;
           case 7: {
             PushTransform v;

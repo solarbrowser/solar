@@ -183,6 +183,7 @@ struct BoxStyle {
   bool containsPositioned = false;
   bool stackingContext = false;
   double opacity = 1;
+  bool filtered = false;  // `filter` is not none
   bool pointerEventsNone = false;
 
   // Flexible boxes (css-flexbox) and box alignment (css-align).

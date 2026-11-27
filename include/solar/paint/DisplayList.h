@@ -87,9 +87,10 @@ struct PushClip {
 };
 struct PopClip {};
 
-// What is drawn after is drawn on its own and put in the page with this opacity, until the matching PopLayer.
+// What is drawn after is drawn on its own and put in the page with this opacity, through this `filter` (the computed value, or empty), until the matching PopLayer.
 struct PushLayer {
   float opacity = 1;
+  std::string filter;
 };
 struct PopLayer {};
 

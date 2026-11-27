@@ -174,9 +174,20 @@ struct Flex {
   }
 
   // The item's content size in its main axis for max-content (and the cross size to lay out at, for a column).
+  // A replaced item of a row that has a ratio and no size of its own, stretched over a line whose height is known: its width comes from that height.
+  double FromStretchedCross(const Item& it) const {
+    const Box& b = *it.box;
+    const BoxStyle& s = *b.style;
+    const Align::Kind a = (s.alignSelf.kind == Align::Kind::Auto) ? style.alignItems.kind : s.alignSelf.kind;
+    if (!b.replaced || b.naturalWidth >= 0 || b.naturalHeight >= 0 || b.naturalRatio <= 0 || !s.height.IsAuto() || wraps || !Known(crossAvailable)) return kNaN;
+    if ((a != Align::Kind::Normal && a != Align::Kind::Stretch) || it.autoCrossStart || it.autoCrossEnd) return kNaN;
+    return std::max(0.0, crossAvailable - it.marginCrossStart - it.marginCrossEnd - it.padBorderCross) * b.naturalRatio;
+  }
+
   double ContentMain(Item& it, double crossForColumn) {
     Box& b = *it.box;
     if (row) {
+      if (const double transferred = FromStretchedCross(it); Known(transferred)) return transferred;
       ComputeContentSizes(lc, b);
       return b.maxContent;
     }
@@ -187,6 +198,7 @@ struct Flex {
   double MinContentMain(Item& it, double crossForColumn) {
     Box& b = *it.box;
     if (row) {
+      if (const double transferred = FromStretchedCross(it); Known(transferred)) return transferred;
       ComputeContentSizes(lc, b);
       return b.minContent;
     }

@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -910,6 +911,9 @@ struct Serialization {
 
   std::string ElementNode(const Element* element, std::optional<std::string> ns, PrefixMap& parentMap, int& index) {
     if (requireWellFormed && (element->localName.find(':') != std::string::npos || !IsXmlNameString(element->localName))) Fail();
+    if (picture && element->namespaceUri == dom::kSvgNamespace && element->localName == "use") {
+      if (std::optional<std::string> expanded = Use(element, parentMap, index)) return *expanded;
+    }
     std::string markup = "<";
     std::string qualified;
     bool skipEndTag = false, ignoreNamespaceDefinition = false;
@@ -992,9 +996,111 @@ struct Serialization {
   // (What a host adds to the style attribute of each element it is asked about: the serialization of an svg that is drawn on its own, with what the style sheets of the page say.)
   std::function<std::string(const Element*)> extraStyle;
 
+  // A picture of an svg (drawn away from its document): what it names elsewhere in the document is brought into it.
+  bool picture = false;
+  std::function<std::string(const Element*, const Element* use)> useStyle;  // for what a <use> shows: it takes the style of the <use>, not that of where it stands
+  const Element* shownBy = nullptr;
+  std::vector<const Element*> expanding;
+  std::vector<std::string> wanted;
+  std::set<std::string> present;
+
+  static std::string PlainAttribute(const Element* element, std::string_view name) {
+    for (const dom::Attr* attribute : element->attributes)
+      if (attribute->namespaceUri.empty() && attribute->localName == name) return attribute->value;
+    return std::string();
+  }
+
+  void Want(const std::string& value) {
+    for (size_t at = value.find("url("); at != std::string::npos; at = value.find("url(", at + 4)) {
+      size_t begin = at + 4;
+      while (begin < value.size() && (value[begin] == ' ' || value[begin] == '"' || value[begin] == '\'')) ++begin;
+      if (begin >= value.size() || value[begin] != '#') continue;
+      const size_t end = value.find_first_of(" \"')", ++begin);
+      if (end != std::string::npos) wanted.push_back(value.substr(begin, end - begin));
+    }
+  }
+
+  // (Skia has no <symbol>, and finds nothing outside the picture: a <use> of this document becomes a group with what it shows.)
+  std::optional<std::string> Use(const Element* use, PrefixMap& map, int& index) {
+    std::string href;
+    for (const dom::Attr* attribute : use->attributes) {
+      if (attribute->localName != "href") continue;
+      if (attribute->namespaceUri.empty()) { href = attribute->value; break; }
+      if (attribute->namespaceUri == "http://www.w3.org/1999/xlink") href = attribute->value;
+    }
+    if (href.size() < 2 || href[0] != '#') return std::nullopt;
+    const Element* target = dom::ElementById(use->nodeDocument, href.substr(1));
+    if (!target || target->namespaceUri != dom::kSvgNamespace || expanding.size() >= 8 || std::find(expanding.begin(), expanding.end(), target) != expanding.end()) return std::string();
+    for (const dom::Node* above = use; above; above = dom::ParentOf(const_cast<dom::Node*>(above)))
+      if (above == target) return std::string();
+
+    std::string out = "<g";
+    std::string style = shownBy ? useStyle(use, shownBy) : extraStyle(use);
+    std::string transform = PlainAttribute(use, "transform");
+    for (const dom::Attr* attribute : use->attributes) {
+      const std::string& name = attribute->localName;
+      if (!attribute->namespaceUri.empty() || name == "href" || name == "x" || name == "y" || name == "width" || name == "height" || name == "transform") continue;
+      if (name == "style") { style += attribute->value; continue; }
+      Want(attribute->value);
+      out += " " + name + "=\"" + AttributeValue(attribute->value) + "\"";
+    }
+    const std::string x = PlainAttribute(use, "x"), y = PlainAttribute(use, "y");
+    if (!x.empty() || !y.empty()) transform += " translate(" + std::to_string(std::strtod(x.c_str(), nullptr)) + " " + std::to_string(std::strtod(y.c_str(), nullptr)) + ")";
+    if (!transform.empty()) out += " transform=\"" + AttributeValue(transform) + "\"";
+    Want(style);
+    if (!style.empty()) out += " style=\"" + AttributeValue(style) + "\"";
+    out += ">";
+
+    const Element* before = shownBy;
+    if (!shownBy) shownBy = use;
+    expanding.push_back(target);
+    const std::optional<std::string> svg = std::string(dom::kSvgNamespace);
+    if (target->localName == "symbol" || target->localName == "svg") {
+      out += "<svg";
+      for (const char* name : {"width", "height"}) {
+        std::string size = PlainAttribute(use, name);
+        if (size.empty()) size = PlainAttribute(target, name);
+        out += std::string(" ") + name + "=\"" + (size.empty() ? "100%" : AttributeValue(size)) + "\"";
+      }
+      for (const dom::Attr* attribute : target->attributes) {
+        const std::string& name = attribute->localName;
+        if (!attribute->namespaceUri.empty() || name == "id" || name == "width" || name == "height" || name == "x" || name == "y" || name == "xmlns") continue;
+        Want(attribute->value);
+        out += " " + name + "=\"" + AttributeValue(attribute->value) + "\"";
+      }
+      out += ">" + Children(target, svg, map, index) + "</svg>";
+    } else {
+      out += ElementNode(target, svg, map, index);
+    }
+    expanding.pop_back();
+    shownBy = before;
+    return out + "</g>";
+  }
+
+  // What was named by url(#...) and is not in the picture: gradients, clip paths and the like that stand in another svg of the document.
+  std::string Definitions(const Element* root, PrefixMap& map, int& index) {
+    std::string out;
+    const std::optional<std::string> svg = std::string(dom::kSvgNamespace);
+    for (size_t i = 0; i < wanted.size() && i < 256; ++i) {
+      const std::string id = wanted[i];
+      if (!present.insert(id).second) continue;
+      const Element* target = dom::ElementById(root->nodeDocument, id);
+      if (target && target->namespaceUri == dom::kSvgNamespace && target->localName != "svg") out += ElementNode(target, svg, map, index);
+    }
+    return out.empty() ? out : "<defs>" + out + "</defs>";
+  }
+
   std::string Attributes(const Element* element, PrefixMap& map, int& index, std::map<std::string, std::string>& localPrefixes, bool ignoreNamespaceDefinition) {
     std::string result;
-    const std::string extra = extraStyle ? extraStyle(element) : std::string();
+    const std::string extra = shownBy ? useStyle(element, shownBy) : extraStyle ? extraStyle(element) : std::string();
+    if (picture) {
+      Want(extra);
+      for (const dom::Attr* attribute : element->attributes) {
+        Want(attribute->value);
+        if (attribute->localName == "id" && attribute->namespaceUri.empty() && !shownBy) present.insert(attribute->value);
+        if (attribute->localName == "href" && attribute->value.size() > 1 && attribute->value[0] == '#') wanted.push_back(attribute->value.substr(1));
+      }
+    }
     bool styleWritten = false;
     std::string styleValue;
     std::vector<std::pair<std::string, std::string>> localNameSet;
@@ -1062,15 +1168,21 @@ std::optional<std::string> SerializeXml(const dom::Node* node, bool requireWellF
   return out;
 }
 
-std::optional<std::string> SerializeXmlWithStyle(const dom::Node* node, const std::function<std::string(const dom::Element*)>& extraStyle) {
+std::optional<std::string> SerializeSvgPicture(const dom::Element* svg, const std::function<std::string(const dom::Element*)>& extraStyle,
+                                               const std::function<std::string(const dom::Element*, const dom::Element*)>& useStyle) {
   Serialization serialization;
   serialization.requireWellFormed = false;
+  serialization.picture = true;
   serialization.extraStyle = extraStyle;
+  serialization.useStyle = useStyle;
   Serialization::PrefixMap map;
   Serialization::Add(map, "xml", std::string(dom::kXmlNamespace));
   int index = 1;
-  std::string out = serialization.Node(node, std::nullopt, map, index);
+  std::string out = serialization.Node(svg, std::nullopt, map, index);
   if (serialization.failed) return std::nullopt;
+  const std::string definitions = serialization.Definitions(svg, map, index);
+  const size_t end = out.rfind("</");
+  if (!definitions.empty() && end != std::string::npos) out.insert(end, definitions);
   return out;
 }
 

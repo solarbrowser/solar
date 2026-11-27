@@ -35,8 +35,10 @@ XmlResult ParseXmlFragment(Quanta::Context& ctx, dom::Element* context, std::str
 // "XML serialization" of a node; with `requireWellFormed`, nothing if it would not be well-formed.
 std::optional<std::string> SerializeXml(const dom::Node* node, bool requireWellFormed);
 // The same for the children of a node, which is what innerHTML is in an XML document.
-// The same as SerializeXml(node, false), with what `extraStyle` says of an element put in front of its style attribute (a declaration list, or nothing).
-std::optional<std::string> SerializeXmlWithStyle(const dom::Node* node, const std::function<std::string(const dom::Element*)>& extraStyle);
+// An inline svg as a picture of its own: what `extraStyle` says of an element (a declaration list, or nothing) is put in front of its style attribute, and what it
+// refers to elsewhere in its document (<use>, url(#...)) is brought along. `useStyle` is asked instead for the elements a <use> shows.
+std::optional<std::string> SerializeSvgPicture(const dom::Element* svg, const std::function<std::string(const dom::Element*)>& extraStyle,
+                                               const std::function<std::string(const dom::Element*, const dom::Element*)>& useStyle);
 std::optional<std::string> SerializeXmlChildren(const dom::Node* node, bool requireWellFormed);
 
 }  // namespace solar::html

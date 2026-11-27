@@ -240,7 +240,7 @@ void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double
     if (nw >= 0 && nh >= 0) { w = nw; h = nh; }
     else if (nw >= 0) { w = nw; h = ratio > 0 ? w / ratio : 150; }
     else if (nh >= 0) { h = nh; w = ratio > 0 ? h * ratio : 300; }
-    else if (ratio > 0) { w = Known(cbWidth) ? std::min(cbWidth, 300.0) : 300; h = w / ratio; }
+    else if (ratio > 0) { w = Known(cbWidth) ? std::max(0.0, cbWidth - MarginOf(s, 3, cbWidth) - MarginOf(s, 1, cbWidth) - extrasH) : 300; h = w / ratio; }  // (a ratio alone: as wide as there is room)
     else { w = 300; h = 150; }
     if (s.aspectRatio > 0 && !s.aspectRatioAuto && nw >= 0) h = w / ratio;
   } else if (widthAuto) {
@@ -285,6 +285,8 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     double w, h;
     ReplacedContentSize(box, kNaN, kNaN, w, h);
     box.minContent = box.maxContent = w;
+    // (With a ratio alone it can be made as small as its room: a flex or grid track is not held open at 300.)
+    if (box.naturalWidth < 0 && box.naturalHeight < 0 && box.naturalRatio > 0 && s.width.IsAuto() && s.height.IsAuto()) box.minContent = 0;
     return;
   }
   if (s.containSizeInline && (!IsGridDisplay(s.display) || s.gridLanes)) {  // its contents count for nothing
