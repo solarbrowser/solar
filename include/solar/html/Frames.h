@@ -140,6 +140,9 @@ void SelectText(dom::Document* document, dom::Node* anchor, uint32_t anchorOffse
 void SelectContents(dom::Document* document, dom::Element* element);
 void ClearSelection(dom::Document* document);
 std::string SelectedText(dom::Document* document);
+// The copy, cut or paste event of the keyboard, at `target` (the body where null), with what is being pasted: nothing where no script stopped it, and otherwise what the
+// script put on the clipboard.
+std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Element* target, const char* type, const std::string& text);
 // A turn of the wheel over `target`; false if a script cancelled it.
 bool DispatchWheel(dom::Document* document, dom::Element* target, double x, double y, double dx, double dy);
 void FireChange(dom::Document* document, dom::Element* target);

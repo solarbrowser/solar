@@ -23,8 +23,13 @@ const char* const kFormScript = R"JS(
   const URL = globalThis.URL;
   const setHelper = globalThis.__solarSetHelper;
   const submitPost = globalThis.__solarSubmitPost;
+  // The field select() was last called on, and what the user had done then: a "copy" button selects a field of its own (which does not give it the focus here) and copies.
+  let lastSelected = null;
   const pickFiles = globalThis.__solarPickFiles;
   delete globalThis.__solarPickFiles;
+  const writeClipboard = globalThis.__solarClipboardWrite, readClipboard = globalThis.__solarClipboardRead;
+  delete globalThis.__solarClipboardWrite;
+  delete globalThis.__solarClipboardRead;
   const nativeChanged = globalThis.__solarFormChanged;
   const markTrusted = globalThis.__solarMarkTrusted;
   const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
@@ -559,6 +564,97 @@ const char* const kFormScript = R"JS(
   setHelper("selectBlock", (el) => { getSelection().selectAllChildren(el); });
   setHelper("clearSelection", () => { getSelection().removeAllRanges(); });
   setHelper("selectedText", () => String(getSelection()));
+  // ---- The clipboard (https://w3c.github.io/clipboard-apis/): copy, cut and paste events, document.execCommand and navigator.clipboard. ----
+  const clipboardEvent = (target, type, text) => {
+    const data = new DataTransfer();
+    if (text) data.setData("text/plain", text);
+    const event = trusted(new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: data }));
+    return { proceed: (target || document.body || document).dispatchEvent(event), data };
+  };
+  // For the keys: null where no script stopped it, and otherwise what the script put on the clipboard.
+  setHelper("clipboard", (target, type, text) => {
+    const { proceed, data } = clipboardEvent(target, type, text);
+    return proceed ? null : data.getData("text/plain");
+  });
+  const textField = (e) => (e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && /^(text|search|url|tel|password|email|number)$/.test(typeOf(e)))) ? e : null;
+  const selectionNow = () => {
+    const just = lastSelected && lastSelected.did === document[Symbol.for("solar.activation")] && lastSelected.field.isConnected ? lastSelected.field : null;
+    const field = textField(just) || textField(document.activeElement);
+    if (field && field.selectionStart !== field.selectionEnd) return { field, target: field, text: typeOf(field) === "password" ? "" : field.value.slice(field.selectionStart, field.selectionEnd) };
+    const selection = getSelection(), anchor = selection && selection.anchorNode;
+    const target = field || (anchor && (anchor instanceof Element ? anchor : anchor.parentElement)) || document.activeElement;
+    return { field: null, target, text: String(selection || "") };
+  };
+  // What the user did a moment ago lets script put things on the clipboard (not otherwise).
+  const justDid = () => { const did = document[Symbol.for("solar.activation")]; return typeof did === "number" && performance.now() - did < 5000; };
+  if (typeof writeClipboard === "function") {
+    const command = (name) => String(name).toLowerCase();
+    method(Document.prototype, "execCommand", function execCommand(name) {
+      const what = command(name);
+      if (what !== "copy" && what !== "cut") return false;
+      if (!justDid()) return false;
+      const chosen = selectionNow();
+      const { proceed, data } = clipboardEvent(chosen.target, what, "");
+      if (!proceed) {
+        if (data.types.length) writeClipboard(data.getData("text/plain"));
+        return true;
+      }
+      if (chosen.text) writeClipboard(chosen.text);
+      if (what === "cut" && chosen.field && !chosen.field.readOnly && !chosen.field.disabled) {
+        chosen.field.setRangeText("", chosen.field.selectionStart, chosen.field.selectionEnd, "end");
+        formChanged(chosen.field);
+        chosen.field.dispatchEvent(trusted(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteByCut" })));
+      }
+      return true;
+    });
+    method(Document.prototype, "queryCommandSupported", function queryCommandSupported(name) { return command(name) === "copy" || command(name) === "cut"; });
+    method(Document.prototype, "queryCommandEnabled", function queryCommandEnabled(name) { return (command(name) === "copy" || command(name) === "cut") && justDid(); });
+
+    class ClipboardItem {
+      #items;
+      constructor(items) {
+        if (!items || typeof items !== "object" || !Object.keys(items).length) throw new TypeError("Failed to construct 'ClipboardItem': Empty dictionary argument");
+        this.#items = { ...items };
+      }
+      get types() { return Object.keys(this.#items); }
+      getType(type) {
+        if (!(type in this.#items)) return Promise.reject(new DOMException("The type was not found.", "NotFoundError"));
+        return Promise.resolve(this.#items[type]).then((v) => v instanceof Blob ? v : new Blob([v], { type }));
+      }
+      static supports(type) { return type === "text/plain" || type === "text/html"; }
+    }
+    const refused = () => Promise.reject(new DOMException("Write permission denied.", "NotAllowedError"));
+    class Clipboard extends EventTarget {
+      constructor() { super(); throw new TypeError("Illegal constructor"); }
+      writeText(text) {
+        if (!justDid()) return refused();
+        writeClipboard(String(text));
+        return Promise.resolve();
+      }
+      // (The system's clipboard is given text: an item's plain text.)
+      write(items) {
+        if (!justDid()) return refused();
+        return Promise.resolve(Array.from(items || [])).then(async (list) => {
+          for (const item of list) if (item.types.includes("text/plain")) writeClipboard(await (await item.getType("text/plain")).text());
+        });
+      }
+      // Reading is asked of the user, for the origin.
+      readText() {
+        const permissions = globalThis.__solarPermissions;
+        return Promise.resolve(permissions ? permissions.request("clipboard-read") : "denied").then((state) => new Promise((resolve, reject) => {
+          const no = () => reject(new DOMException("Read permission denied.", "NotAllowedError"));
+          if (state !== "granted") { no(); return; }
+          readClipboard((text, ok) => (ok ? resolve(text) : no()));
+        }));
+      }
+      read() { return this.readText().then((text) => (text ? [new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) })] : [])); }
+    }
+    for (const Interface of [Clipboard, ClipboardItem]) {
+      Object.defineProperty(Interface.prototype, Symbol.toStringTag, { value: Interface.name, configurable: true });
+      Object.defineProperty(globalThis, Interface.name, { value: Interface, writable: true, configurable: true });
+    }
+    Object.defineProperty(navigator, "clipboard", { value: Object.create(Clipboard.prototype), enumerable: true, configurable: true });
+  }
   setHelper("listTop", (sel, top) => { stateOf(sel).top = Math.max(0, top | 0); formChanged(sel); });
   // Tab: the focus goes to the next (or, back, the previous) thing the keyboard reaches.
   setHelper("tab", (back) => {

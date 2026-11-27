@@ -65,7 +65,9 @@ enum class ToBrowser : uint8_t {
 // (PermissionState asks what has been decided and shows nothing. Position is not shown either: it is where the computer is, answered only to an origin that was allowed
 // "geolocation", as "latitude longitude accuracy", or false with "code message".)
 // (PickFiles: String text is what is accepted, as the input's `accept` says it; String value is "multiple" where more than one may be.)
-enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles };
+// (ClipboardRead is answered only to an origin that was allowed "clipboard-read", with what the clipboard holds.)
+enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles, ClipboardRead };
+constexpr size_t kMaxClipboard = size_t{4} << 20;
 // A file begins (String name, String type, U64 when it was changed, in milliseconds); more of its bytes (String); all there is (bool: false where nothing was picked).
 enum class PickedPart : uint8_t { File = 0, Bytes = 1, End = 2 };
 constexpr size_t kPickedPiece = size_t{4} << 20;

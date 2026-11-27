@@ -242,6 +242,15 @@ void ClearSelection(dom::Document* document) {
   CallHelper(document, "clearSelection", nullptr, 0);
 }
 
+std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Element* target, const char* type, const std::string& text) {
+  if (!document || !document->context) return std::nullopt;
+  Context& ctx = *document->context;
+  Value arguments[] = {target ? qe::FromObject(target) : qe::Null(), qe::FromUtf8(ctx, type), qe::FromUtf8(ctx, text)};
+  const Value result = CallHelper(document, "clipboard", arguments, 3);
+  if (!qe::IsString(result)) return std::nullopt;
+  return qe::ToWtf8(ctx, result);
+}
+
 std::string SelectedText(dom::Document* document) {
   if (!document || !document->context) return "";
   const Value result = CallHelper(document, "selectedText", nullptr, 0);

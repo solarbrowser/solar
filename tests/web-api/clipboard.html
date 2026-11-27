@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Clipboard</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/clipboard.html -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; max-width: 640px; }
+  button, input, textarea { font: inherit; margin: 0 8px 8px 0; }
+  button { padding: 4px 12px; }
+  pre { margin-top: 16px; padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 160px; white-space: pre-wrap; }
+</style>
+<h1>Clipboard</h1>
+<p><button id="write">writeText</button><button id="old">old way (execCommand)</button><button id="own">copy event with its own text</button><button id="read">readText</button></p>
+<p><input id="field" value="type, select and use the keys here" size="40"></p>
+<p id="words">Select some of these words and press Ctrl+C.</p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("CB " + text); };
+  const on = (id, run) => document.getElementById(id).addEventListener("click", run);
+  on("write", () => navigator.clipboard.writeText("from writeText").then(() => log("written"), (e) => log(e.name)));
+  on("old", () => {
+    const area = document.createElement("textarea");
+    area.value = "from execCommand";
+    document.body.appendChild(area);
+    area.select();
+    log("execCommand " + document.execCommand("copy"));
+    area.remove();
+  });
+  on("own", () => {
+    const once = (e) => { e.preventDefault(); e.clipboardData.setData("text/plain", "from the copy event"); document.removeEventListener("copy", once); };
+    document.addEventListener("copy", once);
+    log("execCommand " + document.execCommand("copy"));
+  });
+  on("read", () => navigator.clipboard.readText().then((t) => log("read: " + JSON.stringify(t)), (e) => log("read: " + e.name)));
+  for (const type of ["copy", "cut", "paste"]) document.addEventListener(type, (e) => log(type + " event" + (type === "paste" ? " " + JSON.stringify(e.clipboardData.getData("text/plain")) : "")));
+  document.getElementById("field").addEventListener("input", (e) => log("field is now " + JSON.stringify(e.target.value)));
+  // (Without the user nothing is copied.)
+  navigator.clipboard.writeText("not wanted").then(() => log("BAD written on load"), (e) => log("on load: " + e.name));
+</script>

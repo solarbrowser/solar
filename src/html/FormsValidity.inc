@@ -312,7 +312,7 @@ const char* const kValidityScript = R"JS(
     define(proto, "selectionDirection", function () { return selects(this) ? selectionOf(this).direction : null; }, function (v) {
       mustApply(this); const s = selectionOf(this); setRange(this, s.start, s.end, v === null ? "none" : String(v));
     });
-    method(proto, "select", function () { if (!selects(this)) return; setRange(this, 0, this.value.length, "none"); });
+    method(proto, "select", function () { if (!selects(this)) return; setRange(this, 0, this.value.length, "none"); lastSelected = { field: this, did: document[Symbol.for("solar.activation")] }; });
     method(proto, "setSelectionRange", function (start, end, direction) {
       if (arguments.length < 2) throw new TypeError("Failed to execute 'setSelectionRange': 2 arguments required, but only " + arguments.length + " present.");
       mustApply(this);

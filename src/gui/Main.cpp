@@ -2447,6 +2447,19 @@ int PageMain(Shared& shared, int argc, char** argv) {
       solar::html::RunInRealm(*realm, [&] { solar::html::TypeInto(document, field, what, kind); });
       dirty = true;
     };
+    // The copy, cut or paste event goes to the field first: what script stops is not done, and what it put is what is copied.
+    const auto stopped = [&](const char* type, const std::string& with) {
+      std::optional<std::string> put;
+      solar::html::RunInRealm(*realm, [&] { put = solar::html::DispatchClipboard(document, field, type, with); });
+      if (put && !put->empty() && std::string_view(type) != "paste") {
+        UiCommand command;
+        command.kind = UiCommand::Kind::Clipboard;
+        command.text = *put;
+        shared.Post(std::move(command));
+      }
+      if (put) dirty = true;
+      return put.has_value();
+    };
     const auto lineMove = [&](int rows) {
       AreaView view;
       if (!viewOf(field, v, view)) return;
@@ -2468,6 +2481,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
         return true;
       case SDLK_C: case SDLK_X:
         if (!ctrl) return false;
+        if (stopped(k.key == SDLK_X ? "cut" : "copy", "")) return true;
         if (a != b && v.type != "password") {
           UiCommand command;
           command.kind = UiCommand::Kind::Clipboard;
@@ -2478,6 +2492,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
         return true;
       case SDLK_V: case SDLK_INSERT:
         if (k.key == SDLK_V ? !ctrl : !shift) return false;
+        if (stopped("paste", pasted)) return true;
         if (!pasted.empty() && !v.readOnly) typeIn(pasted, "text");
         return true;
       case SDLK_LEFT:
@@ -2889,13 +2904,22 @@ int PageMain(Shared& shared, int argc, char** argv) {
             goInHistory(key == SDLK_LEFT ? -1 : 1);
             break;
           }
+          if (!focusedTextControl() && (event.key.mod & SDL_KMOD_CTRL) && key == SDLK_V) {
+            // (Pasting where there is no field: the page is told, for what takes a paste itself.)
+            solar::html::RunInRealm(*realm, [&] { solar::html::DispatchClipboard(document, nullptr, "paste", incoming.clipboard); });
+            dirty = true;
+            break;
+          }
           if (!focusedTextControl() && (event.key.mod & SDL_KMOD_CTRL) && (key == SDLK_A || key == SDLK_C)) {
             // What the keys do to the text of the page: select all of it, or copy what is selected.
             if (key == SDLK_A) {
               if (solar::dom::Element* root = document->DocumentElement()) solar::html::RunInRealm(*realm, [&] { solar::html::SelectContents(document, root); });
             } else {
               std::string chosen;
-              solar::html::RunInRealm(*realm, [&] { chosen = solar::html::SelectedText(document); });
+              solar::html::RunInRealm(*realm, [&] {
+                const std::optional<std::string> put = solar::html::DispatchClipboard(document, nullptr, "copy", "");
+                chosen = put ? *put : solar::html::SelectedText(document);
+              });
               if (!chosen.empty()) {
                 UiCommand command;
                 command.kind = UiCommand::Kind::Clipboard;

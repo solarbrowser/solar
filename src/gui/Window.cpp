@@ -44,7 +44,7 @@ struct Message {
   std::string bytes;
   int fd = -1;
 };
-constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB;
+constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA;
 
 // What the window knows of one page's process: the pictures it can make, mapped to be read.
 struct View {
@@ -145,6 +145,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   events.shown = [&](uint32_t host) { push(Message{host, kShown, "", -1}); };
   // A download is asked about: the window asks the user where it is to be kept (the number is in `host`, the suggested path in the bytes).
   events.askSave = [&](uint32_t id, const std::string& suggested) { push(Message{id, kAskSave, suggested, -1}); };
+  events.readClipboard = [&](uint32_t host, uint32_t request) { push(Message{host, kReadClipboard, std::to_string(request), -1}); };
   events.pickFiles = [&](uint32_t host, uint32_t request, const std::string& accept, bool multiple) {
     push(Message{host, kPickFiles, std::to_string(request) + "\t" + (multiple ? "1" : "0") + "\t" + accept, -1});
   };
@@ -294,6 +295,12 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       if (!message.bytes.empty() && message.bytes[0] != 0) running = false;
       return;
     }
+    if (message.type == kReadClipboard) {
+      char* held = SDL_GetClipboardText();  // (the clipboard is the window's thread's)
+      session.ClipboardText(message.host, static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10)), held ? held : "");
+      SDL_free(held);
+      return;
+    }
     if (message.type == kPickFiles) {
       const size_t first = message.bytes.find('\t'), second = message.bytes.find('\t', first + 1);
       const uint32_t request = static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10));
@@ -433,7 +440,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         if (shown) SDL_SetWindowTitle(window, titles[message.host].c_str());
         break;
       case wire::ToBrowser::Clipboard:
-        if (shown) SDL_SetClipboardText(message.bytes.c_str());
+        // (The page in front, or the interface: the address bar's own copy and cut.)
+        if (shown || message.host == session.chrome()) SDL_SetClipboardText(message.bytes.c_str());
         break;
       case wire::ToBrowser::Fullscreen:
         if (shown) {

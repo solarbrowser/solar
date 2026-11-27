@@ -1468,11 +1468,16 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
     if (tab != tabs.end() && tab->second.index >= 0 && tab->second.index < static_cast<int>(tab->second.entries.size())) {
       if (const std::optional<url::Url> at = url::Parse(tab->second.entries[static_cast<size_t>(tab->second.index)])) dialog.origin = url::SerializeOrigin(*at);
     }
-    if (permission || kind == wire::DialogKind::Position) {
-      const auto found = permissions.find(dialog.origin + "\t" + (kind == wire::DialogKind::Position ? std::string("geolocation") : text));
+    if (permission || kind == wire::DialogKind::Position || kind == wire::DialogKind::ClipboardRead) {
+      const auto found = permissions.find(dialog.origin + "\t" + (kind == wire::DialogKind::Position ? std::string("geolocation") : kind == wire::DialogKind::ClipboardRead ? std::string("clipboard-read") : text));
       if (found != permissions.end()) decided = found->second;
     }
     for (const Dialog& d : dialogs) waiting += d.host == host->id;
+  }
+  if (kind == wire::DialogKind::ClipboardRead) {
+    // (Allowed for the origin by the browser's own record, and of the page in front: not of one in the background.)
+    if (decided != "granted" || host->id != shownHost.load() || !events.readClipboard) return ReplyDialog(host->id, request, false, "");
+    return events.readClipboard(host->id, request);
   }
   if (kind == wire::DialogKind::PickFiles) {
     // (One dialog for a page at a time; none where there is no one to pick.)
@@ -1756,6 +1761,10 @@ void Session::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
 }
 
 void Session::SetDialogsShown(bool shown) { impl_->dialogsShown = shown; }
+
+void Session::ClipboardText(uint32_t host, uint32_t request, const std::string& text) {
+  impl_->services.Post([impl = impl_, host, request, text] { impl->ReplyDialog(host, request, text.size() <= wire::kMaxClipboard, text.size() <= wire::kMaxClipboard ? text : std::string()); });
+}
 
 void Session::FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths) {
   impl_->services.Post([impl = impl_, host, request, paths] { impl->FilesPicked(host, request, paths); });
@@ -2197,7 +2206,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const uint8_t kind = in.U8();
       const std::string text = in.String(wire::kMaxDialogText);
       const std::string value = in.String(wire::kMaxDialogText);
-      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::PickFiles)) return false;
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::ClipboardRead)) return false;
       impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }

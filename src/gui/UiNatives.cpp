@@ -112,6 +112,14 @@ Value PickFiles(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+Value ClipboardWrite(Context& ctx, Value, qe::Args args, Value) {
+  if (g_dialogLink && !args.empty()) {
+    const std::string text = qe::ToWtf8(ctx, args[0]);
+    if (text.size() <= wire::kMaxClipboard) g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::Clipboard), text);
+  }
+  return qe::Undefined();
+}
+
 Value PermissionState(Context& ctx, Value, qe::Args args, Value) {
   Answer answer;
   if (args.empty() || !AskAndWait(wire::DialogKind::PermissionState, qe::ToWtf8(ctx, args[0]), "", answer)) return qe::FromWtf8(ctx, "prompt");
@@ -134,6 +142,11 @@ Value PermissionRequest(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+Value ClipboardRead(Context& ctx, Value, qe::Args args, Value) {
+  if (!args.empty()) AskLater(ctx, wire::DialogKind::ClipboardRead, "", args[0]);
+  return qe::Undefined();
+}
+
 Value Position(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Position, "", args[0]);
   return qe::Undefined();
@@ -149,13 +162,15 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarPermissionRequest", PermissionRequest, 2);
   qe::DefineGlobalFunction(ctx, "__solarPosition", Position, 1);
   qe::DefineGlobalFunction(ctx, "__solarPickFiles", PickFiles, 3);
+  qe::DefineGlobalFunction(ctx, "__solarClipboardWrite", ClipboardWrite, 1);
+  qe::DefineGlobalFunction(ctx, "__solarClipboardRead", ClipboardRead, 1);
 }
 
 bool DeliverDialogReply(const std::string& bytes) {
   net::ipc::Reader in(bytes);
   const uint32_t id = in.U32();
   const bool ok = in.Bool();
-  std::string text = in.String(wire::kMaxDialogText);
+  std::string text = in.String(wire::kMaxClipboard);
   std::lock_guard<std::mutex> lock(g_mutex);
   const auto found = g_waiting.find(id);
   if (!in.ok() || found == g_waiting.end()) return false;
@@ -170,7 +185,7 @@ void DeliverPermissionReply(const std::string& bytes) {
   net::ipc::Reader in(bytes);
   const uint32_t id = in.U32();
   const bool ok = in.Bool();
-  const std::string text = in.String(wire::kMaxDialogText);
+  const std::string text = in.String(wire::kMaxClipboard);
   const auto found = g_asked.find(id);
   if (!in.ok() || found == g_asked.end()) return;
   Asked asked = std::move(found->second);
