@@ -38,6 +38,8 @@ class Session {
     std::function<void(uint32_t host, bool fatal)> gone;
     // A download is to be asked about: where it is to be kept (the suggestion is a full path); the answer is ChooseDownloadPath. From a thread of the session's.
     std::function<void(uint32_t id, const std::string& suggested)> askSave;
+    // A page's file input was activated: the user is to be shown the files; the answer is FilesPicked. From a thread of the session's.
+    std::function<void(uint32_t host, uint32_t request, const std::string& accept, bool multiple)> pickFiles;
     // The window shows this renderer now (0: a tab that has no page yet, or none).
     std::function<void(uint32_t host)> shown;
   };
@@ -81,6 +83,8 @@ class Session {
   std::string DownloadPath(uint32_t id) const;
   // Where the user chose a download is to be kept (empty: it is not wanted).
   void ChooseDownloadPath(uint32_t id, const std::string& path);
+  // What the user picked (nothing where it was cancelled): read here and given to the page.
+  void FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths);
   // Whether the renderer is the one of the page of the downloads (solar://downloads/).
   bool IsDownloadsPage(uint32_t host) const;
   // The task manager (solar://taskmanager/): whether the renderer is its, and what it is told: the processes of the tabs and of the browser, how much memory each uses, as the json it shows.

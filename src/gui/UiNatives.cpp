@@ -10,8 +10,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "solar/gui/Wire.h"
+#include "solar/web/FetchBindingsInternal.h"
 
 namespace solar::gui {
 
@@ -85,6 +87,31 @@ Value Dialog(Context& ctx, Value, qe::Args args, Value) {
   return qe::FromWtf8(ctx, answer.text);
 }
 
+// The picks that are not answered, with the files as they come in (the page's thread).
+struct PickedFile {
+  std::string name, type, bytes;
+  uint64_t changed = 0;
+};
+struct Picking {
+  qe::Realm* realm;
+  std::unique_ptr<qe::Persistent> callback;
+  std::vector<PickedFile> files;
+};
+std::map<uint32_t, Picking> g_picking;
+
+Value PickFiles(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 3) return qe::Undefined();
+  const std::string accept = qe::ToWtf8(ctx, args[0]);
+  uint32_t id;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    id = g_nextDialog++;
+  }
+  g_picking[id] = Picking{qe::Realm::FromContext(ctx), std::make_unique<qe::Persistent>(ctx, args[2]), {}};
+  SendDialog(id, wire::DialogKind::PickFiles, accept, qe::ToBoolean(args[1]) ? "multiple" : "");
+  return qe::Undefined();
+}
+
 Value PermissionState(Context& ctx, Value, qe::Args args, Value) {
   Answer answer;
   if (args.empty() || !AskAndWait(wire::DialogKind::PermissionState, qe::ToWtf8(ctx, args[0]), "", answer)) return qe::FromWtf8(ctx, "prompt");
@@ -121,6 +148,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarPermission", PermissionState, 1);
   qe::DefineGlobalFunction(ctx, "__solarPermissionRequest", PermissionRequest, 2);
   qe::DefineGlobalFunction(ctx, "__solarPosition", Position, 1);
+  qe::DefineGlobalFunction(ctx, "__solarPickFiles", PickFiles, 3);
 }
 
 bool DeliverDialogReply(const std::string& bytes) {
@@ -155,6 +183,43 @@ void DeliverPermissionReply(const std::string& bytes) {
   });
 }
 
+void DeliverPicked(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const uint32_t id = in.U32();
+  const uint8_t part = in.U8();
+  const auto found = g_picking.find(id);
+  if (!in.ok() || found == g_picking.end()) return;
+  if (part == static_cast<uint8_t>(wire::PickedPart::File)) {
+    PickedFile file;
+    file.name = in.String(size_t{1} << 16);
+    file.type = in.String(size_t{1} << 10);
+    file.changed = in.U64();
+    if (in.ok()) found->second.files.push_back(std::move(file));
+    return;
+  }
+  if (part == static_cast<uint8_t>(wire::PickedPart::Bytes)) {
+    const std::string piece = in.String(wire::kPickedPiece);
+    if (in.ok() && !found->second.files.empty()) found->second.files.back().bytes += piece;
+    return;
+  }
+  const bool any = in.Bool();
+  Picking picking = std::move(found->second);
+  g_picking.erase(found);
+  picking.realm->Run([&] {
+    Context& ctx = picking.realm->GetContext();
+    Value answer = qe::Null();
+    if (in.ok() && any) {
+      std::vector<Value> files;
+      for (PickedFile& file : picking.files) {
+        files.push_back(qe::FromObject(web::NewFile(ctx, std::move(file.bytes), file.name, file.type, static_cast<int64_t>(file.changed))));
+      }
+      answer = qe::NewArray(ctx, files);
+    }
+    const Value arguments[] = {answer};
+    qe::Call(ctx, picking.callback->Get(), qe::Undefined(), arguments);
+  });
+}
+
 void EndDialogs() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_ended = true;
@@ -163,6 +228,7 @@ void EndDialogs() {
 
 void ForgetDialogRealm(qe::Realm* realm) {
   std::erase_if(g_asked, [realm](const auto& entry) { return entry.second.realm == realm; });
+  std::erase_if(g_picking, [realm](const auto& entry) { return entry.second.realm == realm; });
 }
 
 void InstallUiNatives(qe::Realm& realm, net::ipc::Channel& link) {

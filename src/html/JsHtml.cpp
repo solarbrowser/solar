@@ -11,6 +11,7 @@
 #include "solar/url/Parser.h"
 #include "solar/dom/CustomElements.h"
 #include "solar/net/UserAgent.h"
+#include "solar/web/FetchBindingsInternal.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/html/Csp.h"
 #include "solar/html/HtmlBindings.h"
@@ -540,7 +541,11 @@ Value NavigateTo(Context& ctx, Value, qe::Args args, Value) {
 }
 Value SubmitPost(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
-  if (document && args.size() >= 3) RequestNavigation(document, qe::ToWtf8(ctx, args[0]), false, "POST", qe::ToWtf8(ctx, args[1]), qe::ToWtf8(ctx, args[2]));
+  if (document && args.size() >= 3) {
+    // (A Blob is a body of bytes: a multipart one with files in it.)
+    const web::JsBlob* blob = Quanta::DOMObject::Cast<web::JsBlob>(args[1]);
+    RequestNavigation(document, qe::ToWtf8(ctx, args[0]), false, "POST", blob ? std::string(blob->Bytes()) : qe::ToWtf8(ctx, args[1]), qe::ToWtf8(ctx, args[2]));
+  }
   return qe::Undefined();
 }
 

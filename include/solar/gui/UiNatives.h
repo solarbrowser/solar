@@ -23,6 +23,8 @@ void InstallDialogNatives(Quanta::Embed::Realm& realm, net::ipc::Channel& link);
 // A DialogReply as it came (any thread). True where something was waiting for it; otherwise it is the page thread's, for DeliverPermissionReply.
 bool DeliverDialogReply(const std::string& bytes);
 void DeliverPermissionReply(const std::string& bytes);
+// The same for what was picked for __solarPickFiles(accept, multiple, callback) (a Picked message; the page's thread): callback(files), or null where nothing was.
+void DeliverPicked(const std::string& bytes);
 // The page is going: what waits is told no (any thread), and the callbacks of a realm are let go of (the page's thread).
 void EndDialogs();
 void ForgetDialogRealm(Quanta::Embed::Realm* realm);

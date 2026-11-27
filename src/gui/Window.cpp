@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <sstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,7 +44,7 @@ struct Message {
   std::string bytes;
   int fd = -1;
 };
-constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC;
+constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB;
 
 // What the window knows of one page's process: the pictures it can make, mapped to be read.
 struct View {
@@ -81,6 +82,49 @@ SDL_HitTestResult HitTest(SDL_Window* window, const SDL_Point* point, void*) {
   return SDL_HITTEST_NORMAL;
 }
 
+// The system's dialog for opening files: its answer comes on any thread and is handed to the window's own as an event.
+constexpr int kPickedEvent = 4;
+struct Picked {
+  uint32_t host = 0, request = 0;
+  std::vector<std::string> paths;
+  std::string pattern;  // (the filter's, kept as long as the dialog)
+  SDL_DialogFileFilter filters[2];
+};
+
+void ShowFileDialog(SDL_Window* window, uint32_t host, uint32_t request, const std::string& accept, bool multiple) {
+  auto* picked = new Picked{host, request};
+  // The endings the input accepts, as "png;jpg" (a type of a whole kind, image/*, as the endings of it); where one cannot be told, all files are shown.
+  bool all = accept.empty();
+  std::stringstream list(accept);
+  for (std::string item; std::getline(list, item, ',');) {
+    item.erase(0, item.find_first_not_of(" \t"));
+    item.erase(item.find_last_not_of(" \t") + 1);
+    for (char& c : item) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string endings;
+    if (item.starts_with(".")) endings = item.substr(1);
+    else if (item == "image/*") endings = "png;jpg;jpeg;gif;webp;avif;svg;bmp;heic";
+    else if (item == "video/*") endings = "mp4;webm;mov;mkv;avi";
+    else if (item == "audio/*") endings = "mp3;wav;ogg;m4a;flac";
+    else if (item == "image/jpeg") endings = "jpg;jpeg";
+    else if (item == "image/png" || item == "image/gif" || item == "image/webp" || item == "application/pdf" || item == "video/mp4" || item == "text/csv") endings = item.substr(item.find('/') + 1);
+    else if (item == "text/plain") endings = "txt";
+    if (endings.empty() || endings.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789;-_.") != std::string::npos) all = true;
+    else picked->pattern += (picked->pattern.empty() ? "" : ";") + endings;
+  }
+  const bool filtered = !all && !picked->pattern.empty();
+  picked->filters[0] = {"Accepted files", picked->pattern.c_str()};
+  picked->filters[1] = {"All files", "*"};
+  SDL_ShowOpenFileDialog([](void* data, const char* const* files, int) {
+    auto* answer = static_cast<Picked*>(data);
+    for (size_t i = 0; files && files[i]; ++i) answer->paths.push_back(files[i]);
+    SDL_Event event{};
+    event.type = SDL_EVENT_USER;
+    event.user.code = kPickedEvent;
+    event.user.data1 = answer;
+    SDL_PushEvent(&event);
+  }, picked, window, filtered ? picked->filters : nullptr, filtered ? 2 : 0, nullptr, multiple);
+}
+
 }  // namespace
 
 int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& services, Launcher launcher, bool allowFiles, const std::string& address) {
@@ -101,6 +145,9 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   events.shown = [&](uint32_t host) { push(Message{host, kShown, "", -1}); };
   // A download is asked about: the window asks the user where it is to be kept (the number is in `host`, the suggested path in the bytes).
   events.askSave = [&](uint32_t id, const std::string& suggested) { push(Message{id, kAskSave, suggested, -1}); };
+  events.pickFiles = [&](uint32_t host, uint32_t request, const std::string& accept, bool multiple) {
+    push(Message{host, kPickFiles, std::to_string(request) + "\t" + (multiple ? "1" : "0") + "\t" + accept, -1});
+  };
   Session session(services, std::move(launcher), std::move(events), allowFiles);
 
   std::map<uint32_t, View> views;
@@ -245,6 +292,22 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       titles.erase(message.host);
       stopAudioOf(message.host);
       if (!message.bytes.empty() && message.bytes[0] != 0) running = false;
+      return;
+    }
+    if (message.type == kPickFiles) {
+      const size_t first = message.bytes.find('\t'), second = message.bytes.find('\t', first + 1);
+      const uint32_t request = static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10));
+      const bool multiple = message.bytes[first + 1] == '1';
+      // (SOLAR_PICK_FILES=path:path, or "cancel": for trying it without a dialog to press.)
+      if (const char* pick = std::getenv("SOLAR_PICK_FILES")) {
+        std::vector<std::string> paths;
+        std::stringstream list(std::strcmp(pick, "cancel") == 0 ? "" : pick);
+        for (std::string path; std::getline(list, path, ':');) paths.push_back(path);
+        if (!multiple && paths.size() > 1) paths.resize(1);
+        session.FilesPicked(message.host, request, paths);
+        return;
+      }
+      ShowFileDialog(window, message.host, request, message.bytes.substr(second + 1), multiple);
       return;
     }
     if (message.type == kAskSave) {
@@ -823,6 +886,12 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           break;
         }
         case SDL_EVENT_USER: {
+          if (event.user.code == kPickedEvent) {
+            const std::unique_ptr<Picked> picked(static_cast<Picked*>(event.user.data1));
+            session.FilesPicked(picked->host, picked->request, picked->paths);
+            forward = false;
+            break;
+          }
           if (event.user.code == 3) {
             // The user answered where a download is to be kept (or did not).
             auto* answer = static_cast<std::string*>(event.user.data1);

@@ -1605,6 +1605,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   qe::Realm* realm = nullptr;
   solar::dom::Document* document = nullptr;
   navigator.SetPermissionHandler([](std::string bytes) { solar::gui::DeliverPermissionReply(bytes); });
+  navigator.SetPickedHandler([](std::string bytes) { solar::gui::DeliverPicked(bytes); });
   // (The browser tells its interface page how things are: the state is handed to a function the page has.)
   navigator.SetUiHandler([&realm](std::string state) {
     if (!realm) return;

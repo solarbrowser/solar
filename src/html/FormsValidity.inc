@@ -196,7 +196,7 @@ const char* const kValidityScript = R"JS(
       if (e.hasAttribute("required")) {
         if (t === "checkbox") f.valueMissing = !e.checked;
         else if (t === "radio") f.valueMissing = !groupOf(e).some((r) => r.checked);
-        else if (t === "file") f.valueMissing = true;
+        else if (t === "file") f.valueMissing = e.files.length === 0;
         else if (!barredType(t) && t !== "color" && t !== "range") f.valueMissing = v === "";
       }
       if (t === "email" && v !== "") f.typeMismatch = e.hasAttribute("multiple") ? v.split(",").some((x) => !emailOk(x)) : !emailOk(v);

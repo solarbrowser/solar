@@ -23,6 +23,8 @@ const char* const kFormScript = R"JS(
   const URL = globalThis.URL;
   const setHelper = globalThis.__solarSetHelper;
   const submitPost = globalThis.__solarSubmitPost;
+  const pickFiles = globalThis.__solarPickFiles;
+  delete globalThis.__solarPickFiles;
   const nativeChanged = globalThis.__solarFormChanged;
   const markTrusted = globalThis.__solarMarkTrusted;
   const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
@@ -107,18 +109,55 @@ const char* const kFormScript = R"JS(
   int(I, "size", "size", 20); int(I, "width", "width", 0); int(I, "height", "height", 0);
   define(I, "src", function () { const v = this.getAttribute("src"); return v === null ? "" : new URL(v, this.baseURI).href; }, function (v) { this.setAttribute("src", String(v)); });
   define(I, "defaultValue", function () { return this.getAttribute("value") || ""; }, function (v) { this.setAttribute("value", String(v)); });
-  define(I, "files", function () { return typeOf(this) === "file" ? [] : null; });
+  // (The files of a file input are what the user picked: a FileList, the same one until they pick again.)
+  class FileList {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get length() { let n = 0; while (Object.prototype.hasOwnProperty.call(this, n)) n++; return n; }
+    item(index) { const i = index >>> 0; return Object.prototype.hasOwnProperty.call(this, i) ? this[i] : null; }
+    [Symbol.iterator]() { return Array.prototype[Symbol.iterator].call(this); }
+  }
+  Object.defineProperty(FileList.prototype, Symbol.toStringTag, { value: "FileList", configurable: true });
+  Object.defineProperty(globalThis, "FileList", { value: FileList, writable: true, configurable: true });
+  const listOf = (files) => {
+    const list = Object.create(FileList.prototype);
+    files.forEach((file, i) => Object.defineProperty(list, i, { value: file, enumerable: true }));
+    return list;
+  };
+  define(I, "files", function () {
+    if (typeOf(this) !== "file") return null;
+    const s = stateOf(this);
+    return s.files || (s.files = listOf([]));
+  }, function (value) { if (typeOf(this) === "file" && value instanceof FileList) { stateOf(this).files = value; formChanged(this); } });
+  let picking = false;
+  // The user is shown their files for the input, if what is going on is something they did (once for each thing they did).
+  let pickedFor = -1;
+  const openPicker = (input) => {
+    if (typeof pickFiles !== "function" || picking || disabledNow(input)) return;
+    const did = document[Symbol.for("solar.activation")];
+    if (typeof did !== "number" || performance.now() - did > 5000 || did === pickedFor) return;
+    pickedFor = did;
+    picking = true;
+    pickFiles(input.accept || "", input.multiple, (files) => {
+      picking = false;
+      if (files === null) { input.dispatchEvent(new Event("cancel", { bubbles: true })); return; }
+      stateOf(input).files = listOf(files);
+      formChanged(input);
+      input.dispatchEvent(trusted(new Event("input", { bubbles: true, composed: true })));
+      input.dispatchEvent(trusted(new Event("change", { bubbles: true })));
+    });
+  };
+  method(I, "showPicker", function showPicker() { if (typeOf(this) === "file") openPicker(this); });
   const sanitize = (e, v) => sanitizeFull(e, v);
   define(I, "value", function () {
     const t = typeOf(this), s = stateOf(this);
     if (t === "checkbox" || t === "radio") { const v = this.getAttribute("value"); return v === null ? "on" : v; }
-    if (t === "file") return s.dirty ? s.value : "";
+    if (t === "file") return s.files && s.files.length ? "C:\\fakepath\\" + s.files[0].name : "";
     if (s.dirty) return s.value;
     return sanitize(this, this.getAttribute("value") || (t === "range" ? "" : ""));
   }, function (v) {
     const t = typeOf(this);
     if (t === "checkbox" || t === "radio" || t === "hidden" || t === "submit" || t === "reset" || t === "button" || t === "image") { this.setAttribute("value", String(v)); return; }
-    if (t === "file") { if (v === "") stateOf(this).value = ""; else throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.", "InvalidStateError"); return; }
+    if (t === "file") { if (v === "") { stateOf(this).files = null; formChanged(this); } else throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.", "InvalidStateError"); return; }
     const s = stateOf(this);
     const old = this.value;
     s.value = sanitize(this, String(v)); s.dirty = true;
@@ -284,6 +323,20 @@ const char* const kFormScript = R"JS(
     if (method === "get" || !/^https?:$/.test(url.protocol)) { url.search = query; location.assign(url.href); return; }
     // POST: the address and the body go to the program, which navigates.
     const enc = submitter && submitter.hasAttribute("formenctype") ? submitter.formEnctype : form.enctype;
+    if (enc === "multipart/form-data" && typeof submitPost === "function") {
+      // (The body is a Blob: the files are bytes, which a string would not keep.)
+      const boundary = "----SolarFormBoundary" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      const quoted = (s) => s.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
+      const parts = [];
+      for (const [name, value] of entriesOf(form, submitter, true)) {
+        parts.push("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + quoted(name) + "\"");
+        if (typeof value === "string") parts.push("\r\n\r\n" + value + "\r\n");
+        else parts.push("; filename=\"" + quoted(value.name) + "\"\r\nContent-Type: " + (value.type || "application/octet-stream") + "\r\n\r\n", value, "\r\n");
+      }
+      parts.push("--" + boundary + "--\r\n");
+      submitPost(url.href, new Blob(parts), "multipart/form-data; boundary=" + boundary);
+      return;
+    }
     if (typeof submitPost === "function") submitPost(url.href, enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
     else { url.search = query; location.assign(url.href); }
   };
@@ -299,7 +352,7 @@ const char* const kFormScript = R"JS(
   method(F, "reset", function () {
     if (!this.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }))) return;
     for (const e of controlsOf(this)) {
-      if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) { const s = stateOf(e); s.dirty = false; s.checkedDirty = false; s.value = ""; }
+      if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) { const s = stateOf(e); s.dirty = false; s.checkedDirty = false; s.value = ""; s.files = null; }
       else if (e instanceof HTMLSelectElement) for (const o of optionsOf(e)) stateOf(o).checkedDirty = false;
       formChanged(e);
     }
@@ -339,6 +392,7 @@ const char* const kFormScript = R"JS(
       if (type === "checkbox" || type === "radio") { t.dispatchEvent(new Event("input", { bubbles: true, composed: true })); t.dispatchEvent(new Event("change", { bubbles: true })); }
       else if (type === "submit" || type === "image") { const f = t.form; if (f && !disabledNow(t)) f.requestSubmit(t); }
       else if (type === "reset") { const f = t.form; if (f) f.reset(); }
+      else if (type === "file") openPicker(t);
     } else if (t instanceof HTMLButtonElement) {
       const f = t.form;
       if (f && !disabledNow(t)) { if (t.type === "submit") f.requestSubmit(t); else if (t.type === "reset") f.reset(); }
@@ -602,7 +656,10 @@ const char* const kFormScript = R"JS(
       if (t === "submit") label = target.hasAttribute("value") ? target.value : "Submit";
       else if (t === "reset") label = target.hasAttribute("value") ? target.value : "Reset";
       else if (t === "button") label = target.getAttribute("value") || "";
-      else if (t === "file") label = "Choose File";
+      else if (t === "file") {
+        const files = target.files;
+        label = "Choose File  " + (files.length === 0 ? "No file chosen" : files.length === 1 ? files[0].name : files.length + " files");
+      }
       let fraction = 0;
       if (t === "range") { const lo = target.hasAttribute("min") ? parseFloat(target.min) || 0 : 0, hi = target.hasAttribute("max") ? parseFloat(target.max) : 100, v = parseFloat(target.value); fraction = hi > lo && Number.isFinite(v) ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0; }
       return Object.assign(base, { fraction, kind: "input", type: t, value: t === "password" ? "\u2022".repeat(target.value.length) : target.value, placeholder: target.placeholder, checked: target.checked, indeterminate: s.indeterminate, label, start: s.start, end: s.end, disabled: disabledNow(target), readonly: target.readOnly });

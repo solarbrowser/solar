@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>File upload</title>
+<!-- By hand: python3 tests/web-api/upload-server.py, then ./solar http://localhost:8000/upload.html
+     For trying it without the dialog: SOLAR_PICK_FILES=path:path (or cancel). -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; max-width: 640px; }
+  button, input { font: inherit; margin: 0 8px 8px 0; }
+  pre { margin-top: 16px; padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 160px; white-space: pre-wrap; }
+</style>
+<h1>File upload</h1>
+<p>one file: <input type="file" id="one" name="one"></p>
+<p>images, several: <input type="file" id="many" accept="image/*" multiple></p>
+<p><input type="file" id="hidden" style="display:none"><button id="proxy">a button that opens a hidden input</button></p>
+<p><button id="fetch">send "one file" with fetch</button></p>
+<form action="/upload" method="post" enctype="multipart/form-data">
+  <input name="note" value="from a form"> <input type="file" name="formfile" id="formfile"> <button id="submit">submit the form</button>
+</form>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("UP " + text); };
+  const hex = async (file) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()))).slice(0, 6).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const told = async (input) => {
+    for (const f of input.files) log(input.id + ": " + f.name + ", " + f.size + " bytes, type '" + f.type + "', sha " + await hex(f) + ", value " + input.value);
+    if (!input.files.length) log(input.id + ": nothing");
+  };
+  for (const id of ["one", "many", "hidden", "formfile"]) {
+    const input = document.getElementById(id);
+    input.addEventListener("change", () => told(input));
+    input.addEventListener("cancel", () => log(id + ": cancelled"));
+  }
+  document.getElementById("proxy").addEventListener("click", () => document.getElementById("hidden").click());
+  document.getElementById("fetch").addEventListener("click", async () => {
+    const body = new FormData();
+    for (const f of document.getElementById("one").files) body.append("viafetch", f);
+    log("server: " + await (await fetch("/upload", { method: "POST", body })).text());
+  });
+  // (No picking without the user: nothing is to be shown for these.)
+  document.getElementById("one").click();
+  document.getElementById("one").showPicker();
+</script>

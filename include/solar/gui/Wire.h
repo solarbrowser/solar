@@ -36,6 +36,8 @@ enum class ToRenderer : uint8_t {
   Blocking = 36,
   // The answer to a Dialog (U32 id, bool ok, String text): what was typed for a prompt, "granted", "denied" or "prompt" for a permission.
   DialogReply = 38,
+  // The files the user picked for a Dialog of the kind PickFiles, in pieces (U32 id, U8 PickedPart, then what the part has). Only these: the page's process reads no files.
+  Picked = 40,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -62,7 +64,13 @@ enum class ToBrowser : uint8_t {
 
 // (PermissionState asks what has been decided and shows nothing. Position is not shown either: it is where the computer is, answered only to an origin that was allowed
 // "geolocation", as "latitude longitude accuracy", or false with "code message".)
-enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position };
+// (PickFiles: String text is what is accepted, as the input's `accept` says it; String value is "multiple" where more than one may be.)
+enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles };
+// A file begins (String name, String type, U64 when it was changed, in milliseconds); more of its bytes (String); all there is (bool: false where nothing was picked).
+enum class PickedPart : uint8_t { File = 0, Bytes = 1, End = 2 };
+constexpr size_t kPickedPiece = size_t{4} << 20;
+// The most that is taken for one pick.
+constexpr uint64_t kMaxPicked = uint64_t{512} << 20;
 constexpr size_t kMaxDialogText = size_t{1} << 14;
 
 // A document to take: the browser is trusted to fetch it, the page is not trusted to say what it is, so the address is checked there.

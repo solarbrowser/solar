@@ -265,6 +265,8 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   std::map<std::string, std::string> permissions;
   std::atomic<bool> dialogsShown{true};
   Session::Locator locator;
+  std::set<std::pair<uint32_t, uint32_t>> picking;  // the (host, request) a file dialog is open for (the loop's thread)
+  void FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths);
   std::string permissionsFile;
   void OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value);
   void ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text);
@@ -1421,6 +1423,21 @@ bool Session::Impl::TabSoundsLocked(uint32_t tab) const {
   return false;
 }
 
+// The MIME type a file is given by its name's ending ("" where it is not one of the common ones, as browsers say).
+static std::string TypeOfFileName(std::string ending) {
+  for (char& c : ending) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  static const std::map<std::string, std::string> kTypes = {
+      {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"}, {".png", "image/png"}, {".gif", "image/gif"}, {".webp", "image/webp"}, {".avif", "image/avif"}, {".svg", "image/svg+xml"},
+      {".bmp", "image/bmp"}, {".ico", "image/vnd.microsoft.icon"}, {".heic", "image/heic"}, {".pdf", "application/pdf"}, {".txt", "text/plain"}, {".csv", "text/csv"}, {".md", "text/markdown"},
+      {".html", "text/html"}, {".css", "text/css"}, {".js", "text/javascript"}, {".json", "application/json"}, {".xml", "text/xml"}, {".zip", "application/zip"}, {".gz", "application/gzip"},
+      {".mp4", "video/mp4"}, {".webm", "video/webm"}, {".mov", "video/quicktime"}, {".mkv", "video/x-matroska"}, {".mp3", "audio/mpeg"}, {".wav", "audio/wav"}, {".ogg", "audio/ogg"},
+      {".m4a", "audio/mp4"}, {".flac", "audio/flac"}, {".doc", "application/msword"}, {".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+      {".xls", "application/vnd.ms-excel"}, {".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, {".ppt", "application/vnd.ms-powerpoint"},
+      {".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"}, {".wasm", "application/wasm"}};
+  const auto found = kTypes.find(ending);
+  return found == kTypes.end() ? std::string() : found->second;
+}
+
 void Session::Impl::ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text) {
   const std::shared_ptr<Host> host = Find(hostId);
   if (!host || host->gone) return;
@@ -1457,6 +1474,13 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
     }
     for (const Dialog& d : dialogs) waiting += d.host == host->id;
   }
+  if (kind == wire::DialogKind::PickFiles) {
+    // (One dialog for a page at a time; none where there is no one to pick.)
+    const bool open = std::any_of(picking.begin(), picking.end(), [&](const auto& p) { return p.first == host->id; });
+    if (open || !events.pickFiles) return FilesPicked(host->id, request, {});
+    picking.emplace(host->id, request);
+    return events.pickFiles(host->id, request, text, value == "multiple");
+  }
   if (kind == wire::DialogKind::Position) {
     // (The browser's own record says whether it may be told: not the page's process.)
     if (decided != "granted") return ReplyDialog(host->id, request, false, "1 User denied Geolocation");
@@ -1479,6 +1503,49 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
     dialogs.push_back(std::move(dialog));
   }
   PushState();
+}
+
+void Session::Impl::FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths) {
+  picking.erase({hostId, request});
+  const std::shared_ptr<Host> host = Find(hostId);
+  if (!host || host->gone) return;
+  const auto send = [&](wire::PickedPart part, const std::function<void(net::ipc::Writer&)>& fill) {
+    net::ipc::Writer out;
+    out.U32(request);
+    out.U8(static_cast<uint8_t>(part));
+    fill(out);
+    SendTo(*host, wire::ToRenderer::Picked, out.bytes());
+  };
+  uint64_t total = 0;
+  bool any = false;
+  std::string piece(wire::kPickedPiece, '\0');
+  for (const std::string& path : paths) {
+    std::error_code error;
+    const std::filesystem::path file(path);
+    const uint64_t size = std::filesystem::file_size(file, error);
+    std::ifstream in(file, std::ios::binary);
+    if (error || !in || size > wire::kMaxPicked - total) {
+      std::fprintf(stderr, "not given to the page (cannot be read, or too large): %s\n", path.c_str());
+      continue;
+    }
+    total += size;
+    any = true;
+    const auto changed = std::filesystem::last_write_time(file, error);
+    const auto since = std::chrono::duration_cast<std::chrono::milliseconds>(
+        (changed - std::filesystem::file_time_type::clock::now()) + std::chrono::system_clock::now().time_since_epoch()).count();
+    const std::u8string name = file.filename().u8string();
+    send(wire::PickedPart::File, [&](net::ipc::Writer& out) {
+      out.String(std::string(name.begin(), name.end()));
+      out.String(TypeOfFileName(file.extension().string()));
+      out.U64(static_cast<uint64_t>(std::max<int64_t>(0, since)));
+    });
+    while (in) {
+      in.read(piece.data(), static_cast<std::streamsize>(piece.size()));
+      const size_t got = static_cast<size_t>(in.gcount());
+      if (got > 0) send(wire::PickedPart::Bytes, [&](net::ipc::Writer& out) { out.String(piece.substr(0, got)); });
+    }
+  }
+  send(wire::PickedPart::End, [&](net::ipc::Writer& out) { out.Bool(any); });
 }
 
 void Session::Impl::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
@@ -1689,6 +1756,10 @@ void Session::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
 }
 
 void Session::SetDialogsShown(bool shown) { impl_->dialogsShown = shown; }
+
+void Session::FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths) {
+  impl_->services.Post([impl = impl_, host, request, paths] { impl->FilesPicked(host, request, paths); });
+}
 
 void Session::SetLocator(Locator locator) {
   impl_->services.Post([impl = impl_, locator = std::move(locator)] { impl->locator = locator; });
@@ -2126,7 +2197,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const uint8_t kind = in.U8();
       const std::string text = in.String(wire::kMaxDialogText);
       const std::string value = in.String(wire::kMaxDialogText);
-      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::Position)) return false;
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::PickFiles)) return false;
       impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }

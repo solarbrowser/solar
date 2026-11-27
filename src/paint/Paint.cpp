@@ -990,7 +990,7 @@ class Painter {
       return;
     }
     if (view.kind == "input" && (view.type == "file")) {
-      DrawLine(face, size, "Choose File  No file chosen", content.x, baselineIn(content.y, content.height), text);
+      DrawLine(face, size, view.label, content.x, baselineIn(content.y, content.height), text);
       list_->items.push_back(PopClip{});
       return;
     }
