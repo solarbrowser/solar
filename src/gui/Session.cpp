@@ -362,6 +362,16 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   uint32_t NewTab(const std::string& address, bool activate, const std::string& method = "GET", const std::string& body = "", const std::string& bodyType = "");
   void OnOpenWindow(const std::shared_ptr<Host>& host, const std::string& address, const std::string& method, const std::string& body, const std::string& bodyType, bool activate);
   std::deque<std::chrono::steady_clock::time_point> opened;  // when pages had tabs opened, lately (the loop's thread)
+  // Which tab opened which, for those that may talk: the opened one's number to its opener's, and the origin of the frame of the opener that did it (the loop's thread).
+  struct Opening {
+    uint32_t opener = 0;
+    std::string frame;
+  };
+  std::map<uint32_t, Opening> openings;
+  bool MayOpen(const Host& host, const std::string& address);
+  void OnWindowOp(const std::shared_ptr<Host>& host, uint32_t tab, wire::WindowOp op, const std::string& a, const std::string& b);
+  void WindowEvent(uint32_t tab, uint8_t kind, uint32_t from, const std::string& origin, const std::string& data, const std::string& wanted);
+  std::string OriginOfTab(uint32_t tab);
   // The icons of the pages: asked for by the renderer of a tab, fetched here, kept, and given to the interface for the tab.
   void OnFavicon(const std::shared_ptr<Host>& host, const std::string& address);
   void PushIcon(uint32_t tab, const std::string& address, const std::string& data);
@@ -743,15 +753,76 @@ void Session::Impl::Swap(const std::shared_ptr<Host>& host) {
 }
 
 // A page's own wish for a new tab. The address is the web's (or a file's, from a file), and not many are opened in a short while whatever the page's process says.
-void Session::Impl::OnOpenWindow(const std::shared_ptr<Host>& host, const std::string& address, const std::string& method, const std::string& body, const std::string& bodyType, bool activate) {
-  if (host->gone || host->chrome) return;
-  const std::optional<url::Url> parsed = url::Parse(address);
-  if (!parsed || (parsed->scheme != "http" && parsed->scheme != "https" && !(parsed->scheme == "file" && allowFiles && host->site.starts_with("file")))) return;
+bool Session::Impl::MayOpen(const Host& host, const std::string& address) {
+  if (host.gone || host.chrome) return false;
+  if (!address.empty()) {
+    const std::optional<url::Url> parsed = url::Parse(address);
+    if (!parsed || (parsed->scheme != "http" && parsed->scheme != "https" && !(parsed->scheme == "file" && allowFiles && host.site.starts_with("file")))) return false;
+  }
   const auto now = std::chrono::steady_clock::now();
   while (!opened.empty() && now - opened.front() > std::chrono::seconds(10)) opened.pop_front();
-  if (opened.size() >= 8) return;
+  if (opened.size() >= 8) return false;
   opened.push_back(now);
-  NewTab(url::Serialize(*parsed), activate, method == "POST" ? "POST" : "GET", body, bodyType);
+  return true;
+}
+
+void Session::Impl::OnOpenWindow(const std::shared_ptr<Host>& host, const std::string& address, const std::string& method, const std::string& body, const std::string& bodyType, bool activate) {
+  if (!address.empty() && MayOpen(*host, address)) NewTab(url::Serialize(*url::Parse(address)), activate, method == "POST" ? "POST" : "GET", body, bodyType);
+}
+
+std::string Session::Impl::OriginOfTab(uint32_t tab) {
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto found = tabs.find(tab);
+  if (found == tabs.end() || found->second.index < 0 || found->second.index >= static_cast<int>(found->second.entries.size())) return "null";
+  const std::optional<url::Url> at = url::Parse(found->second.entries[static_cast<size_t>(found->second.index)]);
+  return at ? url::SerializeOrigin(*at) : std::string("null");
+}
+
+void Session::Impl::WindowEvent(uint32_t tab, uint8_t kind, uint32_t from, const std::string& origin, const std::string& data, const std::string& wanted) {
+  uint32_t current = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = tabs.find(tab);
+    if (found != tabs.end()) current = found->second.current;
+  }
+  const std::shared_ptr<Host> host = current ? Find(current) : nullptr;
+  if (!host || host->gone) return;
+  net::ipc::Writer out;
+  out.U8(kind);
+  out.U32(from);
+  out.String(origin);
+  out.String(data);
+  out.String(wanted);
+  SendTo(*host, wire::ToRenderer::WindowEvent, out.bytes());
+}
+
+// Only between a tab and the one that opened it. Who a message is from is the browser's to say, and a message goes only where the origin it is for is what is there.
+void Session::Impl::OnWindowOp(const std::shared_ptr<Host>& host, uint32_t tab, wire::WindowOp op, const std::string& a, const std::string& b) {
+  if (host->gone || host->chrome) return;
+  const uint32_t from = host->tab;
+  if (tab == 0) {
+    // (window.close(): a page closes only a tab that a page opened.)
+    if (op == wire::WindowOp::Close && openings.count(from)) CloseTab(from);
+    return;
+  }
+  const auto mine = openings.find(from), theirs = openings.find(tab);
+  const bool toOpener = mine != openings.end() && mine->second.opener == tab;
+  const bool toOpened = theirs != openings.end() && theirs->second.opener == from;
+  if (!toOpener && !toOpened) return;
+  if (op == wire::WindowOp::Close) {
+    if (toOpened) CloseTab(tab);
+    return;
+  }
+  if (op == wire::WindowOp::Navigate) {
+    const std::optional<url::Url> parsed = url::Parse(a);
+    if (toOpened && parsed && (parsed->scheme == "http" || parsed->scheme == "https")) GoNew(tab, url::Serialize(*parsed));
+    return;
+  }
+  // (A frame of the opener that opened the window speaks, and is spoken to, as itself.)
+  const std::string sender = toOpened && !theirs->second.frame.empty() ? theirs->second.frame : OriginOfTab(from);
+  const std::string wanted = b == "/" ? sender : b;
+  if (wanted != "*" && wanted != OriginOfTab(tab) && !(toOpener && wanted == mine->second.frame)) return;
+  WindowEvent(tab, wire::kWindowMessage, from, sender, a, wanted);
 }
 
 uint32_t Session::Impl::NewTab(const std::string& address, bool activate, const std::string& method, const std::string& body, const std::string& bodyType) {
@@ -795,6 +866,15 @@ void Session::Impl::Activate(uint32_t tab) {
 
 void Session::Impl::CloseTab(uint32_t tab) {
   CancelDialogs(tab);
+  // (Those that could talk to it are told it is gone.)
+  std::vector<uint32_t> told;
+  for (auto it = openings.begin(); it != openings.end();) {
+    if (it->first == tab) told.push_back(it->second.opener);
+    else if (it->second.opener == tab) told.push_back(it->first);
+    else { ++it; continue; }
+    it = openings.erase(it);
+  }
+  for (uint32_t other : told) WindowEvent(other, wire::kWindowClosed, tab, "", "", "");
   std::vector<std::shared_ptr<Host>> mine;
   uint32_t next = 0;
   bool wasActive = false, last = false;
@@ -1467,6 +1547,16 @@ void Session::Impl::ReplyDialog(uint32_t hostId, uint32_t request, bool ok, cons
 
 void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value) {
   if (host->gone || host->chrome) return;
+  if (kind == wire::DialogKind::OpenOpener) {
+    if (!MayOpen(*host, text)) return ReplyDialog(host->id, request, false, "0");
+    const uint32_t tab = NewTab(text, true);
+    openings[tab] = Opening{host->tab, value};
+    return ReplyDialog(host->id, request, true, std::to_string(tab));
+  }
+  if (kind == wire::DialogKind::Opener) {
+    const auto found = openings.find(host->tab);
+    return ReplyDialog(host->id, request, true, std::to_string(found == openings.end() ? 0 : found->second.opener));
+  }
   const bool permission = kind == wire::DialogKind::Permission || kind == wire::DialogKind::PermissionState;
   const std::shared_ptr<Host> bar = Find(chromeId.load());
   Dialog dialog;
@@ -2218,6 +2308,15 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       if (wire::Read(in, request)) host->tab_->Storage(std::move(request));
       return true;
     }
+    case wire::ToBrowser::WindowOp: {
+      const uint32_t tab = in.U32();
+      const uint8_t op = in.U8();
+      const std::string a = in.String(wire::kMaxClipboard);
+      const std::string b = in.String(1 << 16);
+      if (!in.ok() || op > static_cast<uint8_t>(wire::WindowOp::Navigate)) return false;
+      impl_->services.Post([impl = impl_, host, tab, op, a, b] { impl->OnWindowOp(host, tab, static_cast<wire::WindowOp>(op), a, b); });
+      return true;
+    }
     case wire::ToBrowser::OpenWindow: {
       const std::string address = in.String(size_t{1} << 16);
       const std::string method = in.String(16);
@@ -2233,7 +2332,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const uint8_t kind = in.U8();
       const std::string text = in.String(wire::kMaxDialogText);
       const std::string value = in.String(wire::kMaxDialogText);
-      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::ClipboardRead)) return false;
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::Opener)) return false;
       impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }

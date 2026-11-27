@@ -115,6 +115,9 @@ void RemoteNavigation::Handle(wire::ToRenderer type, const std::string& bytes) {
     case wire::ToRenderer::Picked:
       if (picked_) picked_(bytes);
       return;
+    case wire::ToRenderer::WindowEvent:
+      if (windows_) windows_(bytes);
+      return;
     case wire::ToRenderer::Blocking:
       css::SetHideProvider(HidesOf);
       css::SetContentHiding(!bytes.empty() && bytes[0] == 1);

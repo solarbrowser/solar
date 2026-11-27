@@ -968,6 +968,7 @@ const char* const kWindowScript = R"JS(
     indexedFrames = count;
   });
   Object.defineProperty(globalThis, "opener", { value: null, writable: true, enumerable: true, configurable: true });
+  if (!("origin" in globalThis)) Object.defineProperty(globalThis, "origin", { get() { return location.origin; }, set(v) { Object.defineProperty(this, "origin", { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
   Object.defineProperty(globalThis, "getSelection", { value: function getSelection() { return getDocument().getSelection(); }, writable: true, enumerable: true, configurable: true });
   // performance.now(), from the clock the page started on, and animation frames: there is no display to wait for,
   // so a frame is a 16 ms timer.

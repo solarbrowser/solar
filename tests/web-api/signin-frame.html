@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="font:15px sans-serif;margin:12px"><button id="b" style="font:inherit;padding:4px 12px">sign in from inside a frame</button><script>
+  // (As the "Sign in with ..." buttons that are another site's frame: the answer is the frame's, not the page's.)
+  const say = (text) => parent.postMessage({ fromFrame: text }, "*");
+  document.getElementById("b").addEventListener("click", () => {
+    const popup = window.open("signin-popup-frame.html", "x");
+    addEventListener("message", (e) => say("got " + JSON.stringify(e.data) + ", source is the popup " + (e.source === popup)));
+  });
+</script>

@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The other side</title>
+<body style="font:16px sans-serif;margin:32px">signing in...<script>
+  // From the other origin to the asking one and back again, as a sign in that goes between sites does: the opener is kept through it.
+  const asked = location.protocol + "//" + (location.hostname === "localhost" ? "127.0.0.1" : "localhost") + ":" + location.port;
+  const log = (text) => console.log("SI popup: " + text);
+  log("at " + location.hash + " on " + location.hostname + ", has an opener " + !!window.opener);
+  const elsewhere = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  if (location.hash === "#first") location.replace(location.protocol + "//" + elsewhere + ":" + location.port + "/signin-popup.html#second");
+  else if (location.hash === "#second") location.replace(location.protocol + "//" + elsewhere + ":" + location.port + "/signin-popup.html#done");
+  else if (window.opener) {
+    window.opener.postMessage({ note: "must not arrive" }, "https://example.org");
+    window.opener.postMessage({ token: "abc123", at: location.hash }, asked);
+    addEventListener("message", (e) => { log("got " + JSON.stringify(e.data) + " from the asker " + (e.origin === asked) + " " + (e.source === window.opener)); setTimeout(() => window.close(), 300); });
+  }
+</script>

@@ -1,0 +1,5 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="font:16px sans-serif">for the frame<script>
+  if (window.opener) { window.opener.postMessage({ credential: "for the frame" }, location.origin); setTimeout(() => window.close(), 500); }
+</script>

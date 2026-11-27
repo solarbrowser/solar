@@ -145,6 +145,50 @@ Value Open(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// The windows' listeners (__solarWindowListen), and the realm each opened window is talked to from (the page's thread).
+std::map<qe::Realm*, std::unique_ptr<qe::Persistent>> g_windowListeners;
+std::map<uint32_t, qe::Realm*> g_openedFrom;
+qe::Realm* g_topWindow = nullptr;
+
+Value WindowOpen(Context& ctx, Value, qe::Args args, Value) {
+  Answer answer;
+  const std::string address = args.size() > 0 ? qe::ToWtf8(ctx, args[0]) : std::string();
+  const std::string origin = args.size() > 1 ? qe::ToWtf8(ctx, args[1]) : std::string();
+  if (!AskAndWait(wire::DialogKind::OpenOpener, address, origin, answer) || !answer.ok) return Value(0.0);
+  const uint32_t tab = static_cast<uint32_t>(std::strtoul(answer.text.c_str(), nullptr, 10));
+  if (tab) g_openedFrom[tab] = qe::Realm::FromContext(ctx);
+  return Value(static_cast<double>(tab));
+}
+
+Value Opener(Context&, Value, qe::Args, Value) {
+  Answer answer;
+  if (!AskAndWait(wire::DialogKind::Opener, "", "", answer)) return Value(0.0);
+  return Value(static_cast<double>(std::strtoul(answer.text.c_str(), nullptr, 10)));
+}
+
+Value WindowAct(Context& ctx, Value, qe::Args args, Value) {
+  if (!g_dialogLink || args.size() < 2) return qe::Undefined();
+  net::ipc::Writer out;
+  out.U32(static_cast<uint32_t>(args[0].to_number()));
+  out.U8(static_cast<uint8_t>(args[1].to_number()));
+  const std::string a = args.size() > 2 ? qe::ToWtf8(ctx, args[2]) : std::string();
+  const std::string b = args.size() > 3 ? qe::ToWtf8(ctx, args[3]) : std::string();
+  if (a.size() > wire::kMaxClipboard) return qe::Undefined();
+  out.String(a);
+  out.String(b);
+  g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::WindowOp), out.bytes());
+  return qe::Undefined();
+}
+
+// __solarWindowListen(listener, top): listener(kind, tab, origin, data, wanted).
+Value WindowListen(Context& ctx, Value, qe::Args args, Value) {
+  if (args.empty()) return qe::Undefined();
+  qe::Realm* realm = qe::Realm::FromContext(ctx);
+  g_windowListeners[realm] = std::make_unique<qe::Persistent>(ctx, args[0]);
+  if (args.size() > 1 && qe::ToBoolean(args[1])) g_topWindow = realm;
+  return qe::Undefined();
+}
+
 Value PermissionState(Context& ctx, Value, qe::Args args, Value) {
   Answer answer;
   if (args.empty() || !AskAndWait(wire::DialogKind::PermissionState, qe::ToWtf8(ctx, args[0]), "", answer)) return qe::FromWtf8(ctx, "prompt");
@@ -190,6 +234,10 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarClipboardWrite", ClipboardWrite, 1);
   qe::DefineGlobalFunction(ctx, "__solarClipboardRead", ClipboardRead, 1);
   qe::DefineGlobalFunction(ctx, "__solarOpenWindow", Open, 4);
+  qe::DefineGlobalFunction(ctx, "__solarWindowOpen", WindowOpen, 2);
+  qe::DefineGlobalFunction(ctx, "__solarWindowOpener", Opener, 0);
+  qe::DefineGlobalFunction(ctx, "__solarWindowAct", WindowAct, 4);
+  qe::DefineGlobalFunction(ctx, "__solarWindowListen", WindowListen, 2);
 }
 
 void OpenWindow(net::ipc::Channel& link, const std::string& address, bool activate) { SendOpenWindow(link, address, "GET", "", "", activate); }
@@ -263,6 +311,25 @@ void DeliverPicked(const std::string& bytes) {
   });
 }
 
+void DeliverWindowEvent(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const uint8_t kind = in.U8();
+  const uint32_t tab = in.U32();
+  const std::string origin = in.String(1 << 16);
+  const std::string data = in.String(wire::kMaxClipboard);
+  const std::string wanted = in.String(1 << 16);
+  if (!in.ok()) return;
+  const auto from = g_openedFrom.find(tab);
+  const auto listener = g_windowListeners.find(from != g_openedFrom.end() ? from->second : g_topWindow);
+  if (listener == g_windowListeners.end()) return;
+  qe::Realm* realm = listener->first;
+  realm->Run([&] {
+    Context& ctx = realm->GetContext();
+    const Value arguments[] = {Value(static_cast<double>(kind)), Value(static_cast<double>(tab)), qe::FromWtf8(ctx, origin), qe::FromWtf8(ctx, data), qe::FromWtf8(ctx, wanted)};
+    qe::Call(ctx, listener->second->Get(), qe::Undefined(), arguments);
+  });
+}
+
 void EndDialogs() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_ended = true;
@@ -272,6 +339,9 @@ void EndDialogs() {
 void ForgetDialogRealm(qe::Realm* realm) {
   std::erase_if(g_asked, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_picking, [realm](const auto& entry) { return entry.second.realm == realm; });
+  g_windowListeners.erase(realm);
+  std::erase_if(g_openedFrom, [realm](const auto& entry) { return entry.second == realm; });
+  if (g_topWindow == realm) g_topWindow = nullptr;
 }
 
 void InstallUiNatives(qe::Realm& realm, net::ipc::Channel& link) {

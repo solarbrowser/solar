@@ -594,25 +594,73 @@ const char* const kFormScript = R"JS(
   setHelper("selectBlock", (el) => { getSelection().selectAllChildren(el); });
   setHelper("clearSelection", () => { getSelection().removeAllRanges(); });
   setHelper("selectedText", () => String(getSelection()));
-  // window.open: a new tab, with nothing to talk to it by yet (no opener). What is returned stands for it: an address given to it later opens then.
-  if (typeof openNative === "function") {
+  // window.open, window.opener and what the two windows may say to each other. The other window is another process's: what stands for it here has postMessage,
+  // close, closed and location, and all of it goes through the browser, which knows who opened whom.
+  const openWithOpener = globalThis.__solarWindowOpen, openerTab = globalThis.__solarWindowOpener, actOn = globalThis.__solarWindowAct, listenWindows = globalThis.__solarWindowListen;
+  for (const name of ["__solarWindowOpen", "__solarWindowOpener", "__solarWindowAct", "__solarWindowListen"]) delete globalThis[name];
+  if (typeof openWithOpener === "function") {
+    const others = new Map(), gone = new Set();
+    // (What a message may be: what JSON holds.)
+    const post = (tab, message, targetOrigin, transfer) => {
+      let target = "/";
+      if (targetOrigin !== null && typeof targetOrigin === "object") target = targetOrigin.targetOrigin === undefined ? "/" : String(targetOrigin.targetOrigin);
+      else if (targetOrigin !== undefined) target = String(targetOrigin);
+      if (target !== "*" && target !== "/") {
+        try { target = new URL(target).origin; } catch (e) { throw new DOMException("Failed to execute 'postMessage' on 'Window': Invalid target origin '" + target + "'.", "SyntaxError"); }
+      }
+      let data;
+      try { data = JSON.stringify([message]); } catch (e) { throw new DOMException("Failed to execute 'postMessage' on 'Window': The object could not be cloned.", "DataCloneError"); }
+      actOn(tab, 0, data, target);
+    };
+    const otherWindow = (tab) => {
+      let other = others.get(tab);
+      if (other) return other;
+      let at = "about:blank";
+      const go = (to) => { const next = new URL(String(to), document.baseURI); if (/^https?:$/.test(next.protocol)) { at = next.href; actOn(tab, 2, next.href); } };
+      const location = { assign: go, replace: go, reload() {}, get href() { return at; }, set href(v) { go(v); } };
+      other = {
+        get closed() { return gone.has(tab); },
+        close() { actOn(tab, 1); gone.add(tab); },
+        focus() {}, blur() {},
+        postMessage(message, targetOrigin, transfer) { post(tab, message, targetOrigin, transfer); },
+        get location() { return location; }, set location(v) { go(v); },
+        opener: null,
+      };
+      others.set(tab, other);
+      return other;
+    };
+    listenWindows((kind, tab, origin, data, wanted) => {
+      if (kind === 1) { gone.add(tab); return; }
+      if (wanted !== "*" && wanted !== location.origin) return;
+      let message;
+      try { message = JSON.parse(data)[0]; } catch (e) { return; }
+      const event = new MessageEvent("message", { data: message, origin });
+      Object.defineProperty(event, "source", { value: otherWindow(tab), enumerable: true, configurable: true });
+      globalThis.dispatchEvent(trusted(event));
+    }, globalThis === globalThis.top);
+
+    // Asked of the browser when it is first looked at.
+    let opener;
+    Object.defineProperty(globalThis, "opener", { enumerable: true, configurable: true,
+      get() {
+        if (opener === undefined) { const tab = globalThis === globalThis.top ? openerTab() : 0; opener = tab ? otherWindow(tab) : null; }
+        return opener;
+      },
+      set(value) { opener = value; },
+    });
+    // window.close(): the browser closes only a tab that a page opened.
+    Object.defineProperty(globalThis, "close", { writable: true, enumerable: true, configurable: true, value: function close() { actOn(0, 1); } });
     Object.defineProperty(globalThis, "open", { writable: true, enumerable: true, configurable: true, value: function open(address = "", target = "_blank", features = "") {
       const url = String(address) === "" || String(address) === "about:blank" ? null : new URL(String(address), document.baseURI);
       const name = String(target).toLowerCase();
       if (url && (name === "_self" || name === "_top" || name === "_parent")) { location.assign(url.href); return globalThis; }
-      const noopener = /(^|[ ,])(noopener|noreferrer)([ ,=]|$)/i.test(String(features));
-      if (url) {
-        if (!/^(https?|file):$/.test(url.protocol) || !openTab(url.href)) return null;
-      } else {
-        const did = document[Symbol.for("solar.activation")];
-        if (typeof did !== "number" || performance.now() - did > 5000) return null;
-      }
-      if (noopener) return null;
-      let at = url ? url.href : "about:blank";
-      const go = (to) => { const next = new URL(String(to), document.baseURI); if (at === "about:blank" && /^(https?|file):$/.test(next.protocol) && openTab(next.href)) at = next.href; };
-      const location = { assign: go, replace: go, get href() { return at; }, set href(v) { go(v); } };
-      let closed = false;
-      return { get closed() { return closed; }, close() { closed = true; }, focus() {}, blur() {}, postMessage() {}, opener: null, get location() { return location; }, set location(v) { go(v); } };
+      if (url && !/^(https?|file):$/.test(url.protocol)) return null;
+      if (/(^|[ ,])(noopener|noreferrer)([ ,=]|$)/i.test(String(features))) { if (url) openTab(url.href); return null; }
+      const did = document[Symbol.for("solar.activation")];
+      if (typeof did !== "number" || performance.now() - did > 5000 || did === openedFor) return null;
+      openedFor = did;
+      const tab = openWithOpener(url ? url.href : "", location.origin);
+      return tab ? otherWindow(tab) : null;
     } });
   }
   // ---- The clipboard (https://w3c.github.io/clipboard-apis/): copy, cut and paste events, document.execCommand and navigator.clipboard. ----

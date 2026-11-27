@@ -41,6 +41,8 @@ class RemoteNavigation {
   void SetPermissionHandler(std::function<void(std::string)> handler) { permission_ = std::move(handler); }
   // Pieces of what the user picked (the bytes of a Picked message), on the page's thread.
   void SetPickedHandler(std::function<void(std::string)> handler) { picked_ = std::move(handler); }
+  // News of a window the page opened, or was opened by (the bytes of a WindowEvent), on the page's thread.
+  void SetWindowHandler(std::function<void(std::string)> handler) { windows_ = std::move(handler); }
   // What a navigation that went to another process ends with (the page stays where it is).
   static constexpr const char* kTransferred = "navigation moved to another process";
   // What the browser said (from any thread: it is put on the loop of the page).
@@ -56,6 +58,7 @@ class RemoteNavigation {
   std::function<void(std::string)> find_;
   std::function<void(std::string)> permission_;
   std::function<void(std::string)> picked_;
+  std::function<void(std::string)> windows_;
   uint32_t next_ = 1;
   std::map<uint32_t, net::FetchHandler*> pending_;  // (the page's thread)
 };

@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sign in through a popup</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/signin.html. The popup is at the other origin (127.0.0.1). -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; max-width: 700px; }
+  button { font: inherit; padding: 4px 12px; margin: 0; }
+  p { margin: 0 0 12px; height: 32px; }
+  iframe { width: 100%; height: 90px; border: 1px solid #8884; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 120px; white-space: pre-wrap; }
+</style>
+<p><button id="go">sign in</button></p>
+<iframe id="frame"></iframe>
+<pre id="log"></pre>
+<script>
+  const other = location.protocol + "//" + (location.hostname === "localhost" ? "127.0.0.1" : "localhost") + ":" + location.port;
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("SI " + text); };
+  let popup = null;
+  document.getElementById("frame").src = other + "/signin-frame.html";
+  document.getElementById("go").addEventListener("click", () => {
+    popup = window.open(other + "/signin-popup.html#first", "signin", "width=500,height=600");
+    log("opened " + !!popup + " closed " + popup.closed);
+    const watch = setInterval(() => { if (popup.closed) { clearInterval(watch); log("popup is closed"); } }, 200);
+  });
+  addEventListener("message", (e) => {
+    if (e.data.fromFrame) { log("the frame says: " + e.data.fromFrame); return; }
+    log("got " + JSON.stringify(e.data) + " from " + (e.origin === other ? "the other origin" : e.origin) + ", source is the popup " + (e.source === popup));
+    if (e.data.token) e.source.postMessage({ thanks: true }, e.origin);
+  });
+  log("opener " + window.opener);
+</script>
