@@ -60,8 +60,9 @@ enum class ToBrowser : uint8_t {
   Dialog = 67,
 };
 
-// (PermissionState asks what has been decided and shows nothing.)
-enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState };
+// (PermissionState asks what has been decided and shows nothing. Position is not shown either: it is where the computer is, answered only to an origin that was allowed
+// "geolocation", as "latitude longitude accuracy", or false with "code message".)
+enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position };
 constexpr size_t kMaxDialogText = size_t{1} << 14;
 
 // A document to take: the browser is trusted to fetch it, the page is not trusted to say what it is, so the address is checked there.

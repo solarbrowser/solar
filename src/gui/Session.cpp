@@ -264,6 +264,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   uint32_t nextDialog = 1;
   std::map<std::string, std::string> permissions;
   std::atomic<bool> dialogsShown{true};
+  Session::Locator locator;
   std::string permissionsFile;
   void OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value);
   void ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text);
@@ -1450,11 +1451,22 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
     if (tab != tabs.end() && tab->second.index >= 0 && tab->second.index < static_cast<int>(tab->second.entries.size())) {
       if (const std::optional<url::Url> at = url::Parse(tab->second.entries[static_cast<size_t>(tab->second.index)])) dialog.origin = url::SerializeOrigin(*at);
     }
-    if (permission) {
-      const auto found = permissions.find(dialog.origin + "\t" + text);
+    if (permission || kind == wire::DialogKind::Position) {
+      const auto found = permissions.find(dialog.origin + "\t" + (kind == wire::DialogKind::Position ? std::string("geolocation") : text));
       if (found != permissions.end()) decided = found->second;
     }
     for (const Dialog& d : dialogs) waiting += d.host == host->id;
+  }
+  if (kind == wire::DialogKind::Position) {
+    // (The browser's own record says whether it may be told: not the page's process.)
+    if (decided != "granted") return ReplyDialog(host->id, request, false, "1 User denied Geolocation");
+    if (!locator) return ReplyDialog(host->id, request, false, "2 There is no location service.");
+    return locator([self = weak_from_this(), id = host->id, request](bool ok, std::string answer) {
+      const std::shared_ptr<Impl> impl = self.lock();
+      if (!impl) return;
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      if (!impl->closing) impl->services.Post([impl, id, request, ok, answer = std::move(answer)] { impl->ReplyDialog(id, request, ok, answer); });
+    });
   }
   if (kind == wire::DialogKind::PermissionState || (kind == wire::DialogKind::Permission && !decided.empty())) return ReplyDialog(host->id, request, true, decided.empty() ? "prompt" : decided);
   // Nothing to show it in (or a page that does nothing but ask): an alert is taken as read, anything else as no.
@@ -1677,6 +1689,10 @@ void Session::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
 }
 
 void Session::SetDialogsShown(bool shown) { impl_->dialogsShown = shown; }
+
+void Session::SetLocator(Locator locator) {
+  impl_->services.Post([impl = impl_, locator = std::move(locator)] { impl->locator = locator; });
+}
 
 void Session::SetPermissionsFile(const std::string& path) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -2110,7 +2126,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const uint8_t kind = in.U8();
       const std::string text = in.String(wire::kMaxDialogText);
       const std::string value = in.String(wire::kMaxDialogText);
-      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::PermissionState)) return false;
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::Position)) return false;
       impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }

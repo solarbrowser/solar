@@ -3,6 +3,8 @@
 (() => {
   "use strict";
   const dialog = globalThis.__solarDialog;
+  // (geolocation.js has taken __solarPosition; a worker, which has no geolocation, is not left with it.)
+  delete globalThis.__solarPosition;
   delete globalThis.__solarDialog;
   if (typeof dialog !== "function" || typeof document === "undefined") return;  // (a worker has none)
   const define = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true });

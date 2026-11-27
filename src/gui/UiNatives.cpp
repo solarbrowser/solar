@@ -91,16 +91,24 @@ Value PermissionState(Context& ctx, Value, qe::Args args, Value) {
   return qe::FromWtf8(ctx, answer.text);
 }
 
-Value PermissionRequest(Context& ctx, Value, qe::Args args, Value) {
-  if (args.size() < 2) return qe::Undefined();
-  const std::string name = qe::ToWtf8(ctx, args[0]);
+// Asks something that is answered later: callback(text, ok).
+void AskLater(Context& ctx, wire::DialogKind kind, const std::string& text, const Value& callback) {
   uint32_t id;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     id = g_nextDialog++;
   }
-  g_asked[id] = Asked{qe::Realm::FromContext(ctx), std::make_unique<qe::Persistent>(ctx, args[1])};
-  SendDialog(id, wire::DialogKind::Permission, name, "");
+  g_asked[id] = Asked{qe::Realm::FromContext(ctx), std::make_unique<qe::Persistent>(ctx, callback)};
+  SendDialog(id, kind, text, "");
+}
+
+Value PermissionRequest(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() >= 2) AskLater(ctx, wire::DialogKind::Permission, qe::ToWtf8(ctx, args[0]), args[1]);
+  return qe::Undefined();
+}
+
+Value Position(Context& ctx, Value, qe::Args args, Value) {
+  if (!args.empty()) AskLater(ctx, wire::DialogKind::Position, "", args[0]);
   return qe::Undefined();
 }
 
@@ -112,6 +120,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarDialog", Dialog, 3);
   qe::DefineGlobalFunction(ctx, "__solarPermission", PermissionState, 1);
   qe::DefineGlobalFunction(ctx, "__solarPermissionRequest", PermissionRequest, 2);
+  qe::DefineGlobalFunction(ctx, "__solarPosition", Position, 1);
 }
 
 bool DeliverDialogReply(const std::string& bytes) {
@@ -132,7 +141,7 @@ bool DeliverDialogReply(const std::string& bytes) {
 void DeliverPermissionReply(const std::string& bytes) {
   net::ipc::Reader in(bytes);
   const uint32_t id = in.U32();
-  in.Bool();
+  const bool ok = in.Bool();
   const std::string text = in.String(wire::kMaxDialogText);
   const auto found = g_asked.find(id);
   if (!in.ok() || found == g_asked.end()) return;
@@ -141,7 +150,7 @@ void DeliverPermissionReply(const std::string& bytes) {
   asked.realm->Run([&] {
     Context& ctx = asked.realm->GetContext();
     const Value argument = qe::FromWtf8(ctx, text);
-    const Value arguments[] = {argument};
+    const Value arguments[] = {argument, Value(ok)};
     qe::Call(ctx, asked.callback->Get(), qe::Undefined(), arguments);
   });
 }

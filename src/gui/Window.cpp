@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/gui/Location.h"
 #include "solar/gui/Window.h"
 
 #include <unistd.h>
@@ -637,6 +638,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     session.SetPermissionsFile(given ? std::string(given) : (std::filesystem::path(Settings::Path()).parent_path() / "permissions").string());
   }
   // (A run that only takes a picture has no one to answer.)
+  session.SetLocator(LocatePosition);
   session.SetDialogsShown(!noBar && (!std::getenv("SOLAR_GUI_SHOT") || std::getenv("SOLAR_BROWSER_SCRIPT")));
   session.Open(address);
   sendGeometry();

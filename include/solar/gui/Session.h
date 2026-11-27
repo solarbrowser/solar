@@ -57,6 +57,9 @@ class Session {
   void SetPermissionsFile(const std::string& path);
   // Whether there is anywhere to show a question: not in a full screen page, which has no interface.
   void SetDialogsShown(bool shown);
+  // What finds where the computer is (LocatePosition), for the origins allowed to know.
+  using Locator = std::function<void(std::function<void(bool, std::string)>)>;
+  void SetLocator(Locator locator);
   void Back();
   void Forward();
   void Reload();

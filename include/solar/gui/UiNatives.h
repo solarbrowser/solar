@@ -18,7 +18,7 @@ namespace solar::gui {
 void InstallUiNatives(Quanta::Embed::Realm& realm, net::ipc::Channel& link);
 
 // What a page asks of the user, through the browser (src/web-api/js/prompts.js takes them): __solarDialog(kind, message, value), which waits and gives what was answered (null for
-// no); __solarPermission(name), what has been decided; __solarPermissionRequest(name, callback), which asks and calls back.
+// no); __solarPermission(name), what has been decided; __solarPermissionRequest(name, callback), which asks and calls back; __solarPosition(callback), where the computer is (callback(text, ok)).
 void InstallDialogNatives(Quanta::Embed::Realm& realm, net::ipc::Channel& link);
 // A DialogReply as it came (any thread). True where something was waiting for it; otherwise it is the page thread's, for DeliverPermissionReply.
 bool DeliverDialogReply(const std::string& bytes);

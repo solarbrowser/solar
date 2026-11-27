@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Geolocation</title>
+<!-- By hand: serve this folder (python3 -m http.server 8000 -d tests/web-api), then ./solar http://localhost:8000/geolocation.html
+     The system's location service answers (GeoClue on Linux); without it, see geoclue-standin.py. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; max-width: 640px; }
+  button { font: inherit; padding: 6px 14px; margin: 0 8px 8px 0; }
+  pre { margin-top: 16px; padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 160px; white-space: pre-wrap; }
+</style>
+<h1>Geolocation</h1>
+<p><button id="once">where am I</button><button id="watch">watch</button><button id="stop">stop watching</button></p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("GEO " + text); };
+  const found = (p) => log("latitude " + p.coords.latitude + ", longitude " + p.coords.longitude + ", accuracy " + p.coords.accuracy + " m");
+  const failed = (e) => log("error " + e.code + ": " + e.message);
+  let watching = 0;
+  document.getElementById("once").addEventListener("click", () => navigator.geolocation.getCurrentPosition(found, failed, { timeout: 25000 }));
+  document.getElementById("watch").addEventListener("click", () => { watching = navigator.geolocation.watchPosition(found, failed); log("watching"); });
+  document.getElementById("stop").addEventListener("click", () => { navigator.geolocation.clearWatch(watching); log("stopped"); });
+  if (location.hash === "#now") navigator.geolocation.getCurrentPosition(found, failed);
+  if (location.hash === "#watch") navigator.geolocation.watchPosition(found, failed);
+</script>
