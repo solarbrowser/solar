@@ -530,11 +530,11 @@ class Painter {
         scrollY_ = found->second.second;
       }
     }
-    // The canvas: white, then the background of the root element, or of the body when the root has none.
+    // The canvas: white (dark for a root that is), then the background of the root element, or of the body when the root has none.
     const layout::Rect extent = layout::ScrollableOverflow(tree_, *tree_.root, html->element());
     out.width = F(std::max(tree_.viewportWidth, extent.Right()));
     out.height = F(std::max(tree_.viewportHeight, extent.Bottom()));
-    if (!g_transparentCanvas.load()) Fill(RectF{0, 0, out.width, out.height}, Color{255, 255, 255, 255});
+    if (!g_transparentCanvas.load()) Fill(RectF{0, 0, out.width, out.height}, css::UsedColorScheme(ctx_, html->element()) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
     Color canvas = BackgroundOf(*html);
     const Box* body = nullptr;
     for (const auto& child : html->children) {
@@ -831,22 +831,26 @@ class Painter {
     const double ascent = std::round(face->metrics().ascent * size);
     const RectF frame{F(g.x), F(g.y), F(g.width), F(g.height)};
     FillRound(RectF{frame.x - 1, frame.y - 1, frame.width + 2, frame.height + 2}, 2, Rgb(118, 118, 118));
-    FillRound(frame, 1, Rgb(255, 255, 255));
+    const bool dark = css::UsedColorScheme(ctx_, g_popup.select) == "dark";
+    FillRound(frame, 1, FieldColor(g_popup.select));
     for (size_t row = 0; row < g.rows; ++row) {
       const size_t i = g_popup.top + row;
       if (i >= view.options.size()) break;
       const html::ControlView::Option& option = view.options[i];
       const double y = g.y + static_cast<double>(row) * g.rowHeight;
-      Color ink = option.disabled || option.group ? Rgb(110, 110, 110) : Rgb(0, 0, 0);
+      Color ink = option.disabled || option.group ? Rgb(dark ? 160 : 110, dark ? 160 : 110, dark ? 160 : 110) : dark ? Rgb(255, 255, 255) : Rgb(0, 0, 0);
       if (i == g_popup.hover && !option.disabled && !option.group) {
         Fill(RectF{frame.x, F(y), frame.width, F(g.rowHeight)}, Rgb(0, 117, 255));
         ink = Rgb(255, 255, 255);
       } else if (option.selected) {
-        Fill(RectF{frame.x, F(y), frame.width, F(g.rowHeight)}, Rgb(224, 224, 224));
+        Fill(RectF{frame.x, F(y), frame.width, F(g.rowHeight)}, dark ? Rgb(85, 85, 85) : Rgb(224, 224, 224));
       }
       DrawLine(face, size, option.label, g.x + (option.indented ? 20 : 4), y + 1 + ascent, ink);
     }
   }
+
+  // The face of the platform's fields and boxes, as the element's color scheme has it.
+  Color FieldColor(dom::Element* element) { return css::UsedColorScheme(ctx_, element) == "dark" ? Rgb(59, 59, 59) : Rgb(255, 255, 255); }
 
   // Whether a control looks as the platform draws it (nothing of its border or background was written by a style), and if so draws its frame.
   bool NativeFrame(const Box& box, const PaintProps& props, const RectF& borderBox) {
@@ -863,23 +867,25 @@ class Painter {
     const Color ink = ParseColor(box.style->color);
     const auto inkBorder = [&] { return props.borderColors[0].r == ink.r && props.borderColors[0].g == ink.g && props.borderColors[0].b == ink.b && props.borderColors[0].a == ink.a; };
     const bool disabled = view.disabled;
+    const bool dark = css::UsedColorScheme(ctx_, element) == "dark";
+    const Color field = disabled ? Rgb(239, 239, 239, 77) : FieldColor(element);
     if (buttonLike) {
       if (!all(layout::BorderStyle::Outset)) return false;
       FillRound(borderBox, 3, disabled ? Rgb(118, 118, 118, 77) : Rgb(118, 118, 118));
       FillRound(RectF{borderBox.x + 1, borderBox.y + 1, std::max(0.0f, borderBox.width - 2), std::max(0.0f, borderBox.height - 2)}, 2,
-                disabled ? Rgb(239, 239, 239, 77) : Rgb(239, 239, 239));
+                disabled ? Rgb(239, 239, 239, 77) : dark ? Rgb(107, 107, 107) : Rgb(239, 239, 239));
       return true;
     }
     if (fieldLike && all(layout::BorderStyle::Inset)) {
       FillRound(borderBox, 2, disabled ? Rgb(118, 118, 118, 77) : Rgb(118, 118, 118));
       FillRound(RectF{borderBox.x + 1, borderBox.y + 1, std::max(0.0f, borderBox.width - 2), std::max(0.0f, borderBox.height - 2)}, 1,
-                disabled ? Rgb(239, 239, 239, 77) : Rgb(255, 255, 255));
+                field);
       return true;
     }
     if ((view.kind == "textarea" || view.kind == "select" || (view.kind == "input" && view.type == "color")) && all(layout::BorderStyle::Solid) && inkBorder()) {
       FillRound(borderBox, 2, disabled ? Rgb(118, 118, 118, 77) : Rgb(118, 118, 118));
       FillRound(RectF{borderBox.x + 1, borderBox.y + 1, std::max(0.0f, borderBox.width - 2), std::max(0.0f, borderBox.height - 2)}, 1,
-                disabled ? Rgb(239, 239, 239, 77) : Rgb(255, 255, 255));
+                field);
       return true;
     }
     return false;
@@ -937,7 +943,7 @@ class Painter {
         }
       } else {
         FillRound(square, radio ? side / 2 : 2.5f, edge);
-        FillRound(RectF{square.x + 1, square.y + 1, side - 2, side - 2}, radio ? (side - 2) / 2 : 1.5f, view.disabled ? Rgb(239, 239, 239) : Rgb(255, 255, 255));
+        FillRound(RectF{square.x + 1, square.y + 1, side - 2, side - 2}, radio ? (side - 2) / 2 : 1.5f, view.disabled ? Rgb(239, 239, 239) : FieldColor(element));
       }
       return;
     }

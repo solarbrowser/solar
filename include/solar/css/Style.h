@@ -69,6 +69,8 @@ struct ViewportAuto {
 };
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos = nullptr);
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo = "");
+// "light" or "dark": what the system colors of the element come to.
+std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element);
 
 // Many computed values of one element (or one of its pseudo-elements) in a row: the same as ComputedValue, without what each call does around the lookup.
 // The element a style is inherited from (the parent in the flat tree), or none.

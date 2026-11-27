@@ -2590,6 +2590,7 @@ void NoteInitial(const PropertyDefinition& definition, const std::string& comput
 
 class Resolver {
  public:
+  std::string UsedScheme(dom::Element* element, const std::string& pseudo);
   explicit Resolver(Quanta::Context& ctx) : ctx_(ctx) {}
 
   std::string Compute(dom::Element* element, const std::string& property, const std::string& pseudo = "");
@@ -3551,6 +3552,28 @@ Parent ParentOf(dom::Element* element, const std::string& pseudo) {
   return {FlatParent(element), ""};
 }
 
+// Dark only for what says it can be dark (the color-scheme property, and where that says nothing the document's meta) when the user asks for dark, or can only be dark.
+std::string Resolver::UsedScheme(dom::Element* element, const std::string& pseudo) {
+  std::string supported = Compute(element, "color-scheme", pseudo);
+  if (supported.empty() || supported == "normal") {
+    supported.clear();
+    dom::Element* root = element->nodeDocument ? element->nodeDocument->DocumentElement() : nullptr;
+    for (dom::Node* head = root ? root->firstChild : nullptr; head && supported.empty(); head = head->nextSibling) {
+      if (!head->IsElement() || !static_cast<dom::Element*>(head)->IsHtml("head")) continue;
+      for (dom::Node* child = head->firstChild; child && supported.empty(); child = child->nextSibling) {
+        if (!child->IsElement() || !static_cast<dom::Element*>(child)->IsHtml("meta")) continue;
+        const dom::Element* meta = static_cast<const dom::Element*>(child);
+        std::string name = dom::GetAttribute(meta, "name").value_or("");
+        for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (name == "color-scheme") supported = dom::GetAttribute(meta, "content").value_or("");
+      }
+    }
+  }
+  const std::string words = " " + supported + " ";
+  const bool dark = words.find(" dark ") != std::string::npos, light = words.find(" light ") != std::string::npos;
+  return dark && (!light || CurrentMediaEnvironment().colorScheme == "dark") ? "dark" : "light";
+}
+
 ComputeContext Resolver::ContextFor(dom::Element* element, const std::string& property, const std::string& pseudo, const std::string& text) {
   ComputeContext c;
   // What the value needs to be worked out: the sizes and the color only when it says something about them.
@@ -3572,7 +3595,16 @@ ComputeContext Resolver::ContextFor(dom::Element* element, const std::string& pr
     c.viewportWidth -= barWidth;
     c.viewportHeight -= bar;
   }
-  c.colorScheme = media.colorScheme;
+  // (Which of light and dark the system colors and light-dark() are: looked for only for a value that says one of them.)
+  c.colorScheme = "light";
+  if (property != "color-scheme") {
+    for (const char* word : {"canvas", "text", "field", "button", "mark", "highlight", "accentcolor", "selecteditem", "light-dark"}) {
+      if (lowered.find(word) != std::string::npos) {
+        c.colorScheme = UsedScheme(element, pseudo);
+        break;
+      }
+    }
+  }
   dom::Document* document = element->nodeDocument;
   dom::Element* root = document ? document->DocumentElement() : nullptr;
   if (root) {
@@ -5418,6 +5450,16 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
     }
   }
   return result;
+}
+
+std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element) {
+  ComputedValue(ctx, element, "color-scheme");  // (what a style flush has to do is done)
+  Quanta::Context* saved = g_activeContext;
+  g_activeContext = &ctx;
+  dom::CommittedViewScope view;
+  std::string used = Resolver(ctx).UsedScheme(element, "");
+  g_activeContext = saved;
+  return used;
 }
 
 namespace {

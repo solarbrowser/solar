@@ -1,4 +1,5 @@
   :root {
+    color-scheme: light dark;
     --strip: #e4e7ee;
     --tab-hover: rgba(255, 255, 255, 0.55);
     --bar: #f3f4f7;
