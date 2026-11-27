@@ -109,6 +109,9 @@ void RemoteNavigation::Handle(wire::ToRenderer type, const std::string& bytes) {
     case wire::ToRenderer::Find:
       if (find_) find_(bytes);
       return;
+    case wire::ToRenderer::DialogReply:
+      if (permission_) permission_(bytes);
+      return;
     case wire::ToRenderer::Blocking:
       css::SetHideProvider(HidesOf);
       css::SetContentHiding(!bytes.empty() && bytes[0] == 1);

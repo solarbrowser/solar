@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "quanta/Embed.h"
 #include "solar/net/Ipc.h"
 
@@ -14,5 +16,15 @@ namespace solar::gui {
 // The one native of the browser's interface page (and of no other page): __solarUiSend(text), which asks the browser for something (a command: its verb, and what it is for after a tab).
 // The browser tells the page its state by calling globalThis.__solarUiState(state).
 void InstallUiNatives(Quanta::Embed::Realm& realm, net::ipc::Channel& link);
+
+// What a page asks of the user, through the browser (src/web-api/js/prompts.js takes them): __solarDialog(kind, message, value), which waits and gives what was answered (null for
+// no); __solarPermission(name), what has been decided; __solarPermissionRequest(name, callback), which asks and calls back.
+void InstallDialogNatives(Quanta::Embed::Realm& realm, net::ipc::Channel& link);
+// A DialogReply as it came (any thread). True where something was waiting for it; otherwise it is the page thread's, for DeliverPermissionReply.
+bool DeliverDialogReply(const std::string& bytes);
+void DeliverPermissionReply(const std::string& bytes);
+// The page is going: what waits is told no (any thread), and the callbacks of a realm are let go of (the page's thread).
+void EndDialogs();
+void ForgetDialogRealm(Quanta::Embed::Realm* realm);
 
 }  // namespace solar::gui

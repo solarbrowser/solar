@@ -34,6 +34,8 @@ enum class ToRenderer : uint8_t {
   StorageReply = 24,
   // Whether the content blocker hides what the lists' cosmetic rules name (U8: 1 on, 0 off): sent when a page's process starts and when the setting changes.
   Blocking = 36,
+  // The answer to a Dialog (U32 id, bool ok, String text): what was typed for a prompt, "granted", "denied" or "prompt" for a permission.
+  DialogReply = 38,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -53,7 +55,14 @@ enum class ToBrowser : uint8_t {
   Favicon = 65,
   // How many matches the page has for the words it was asked to find, and which is the one that is selected (U32 count, U32 index from 1; 0 for none).
   FindResult = 66,
+  // The page asks something of the user (U32 id, U8 DialogKind, String text: the message, or the permission's name; String value: what a prompt starts with). The browser shows
+  // it in its interface, under the address it knows the page to be on, and answers with DialogReply.
+  Dialog = 67,
 };
+
+// (PermissionState asks what has been decided and shows nothing.)
+enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState };
+constexpr size_t kMaxDialogText = size_t{1} << 14;
 
 // A document to take: the browser is trusted to fetch it, the page is not trusted to say what it is, so the address is checked there.
 struct Navigate {

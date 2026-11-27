@@ -19,6 +19,7 @@
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
 #include "include/encode/SkPngEncoder.h"
+#include "solar/gui/UiNatives.h"
 #include "solar/gui/FrameBuffer.h"
 #include "solar/media/Player.h"
 #include "solar/paint/SkiaPainter.h"
@@ -530,12 +531,19 @@ std::thread StartWindowLink(Shared& shared, net::ipc::Channel& link) {
           break;
         }
         case wire::ToRenderer::StorageReply: DeliverStorageReply(bytes); break;
-        case wire::ToRenderer::Shutdown: shared.quit = true; break;
+        case wire::ToRenderer::DialogReply:
+          if (!DeliverDialogReply(bytes)) shared.DeliverNavigation(wire::ToRenderer::DialogReply, bytes);
+          break;
+        case wire::ToRenderer::Shutdown:
+          shared.quit = true;
+          EndDialogs();
+          break;
         default: break;  // (A message that is none is not taken.)
       }
     }
     // The window is gone: the page has nothing to show to.
     shared.quit = true;
+    EndDialogs();
     shared.WakeWindow();
     shared.WakePage();
   });

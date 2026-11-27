@@ -254,6 +254,21 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
     bool asking = false;  // the user is being asked where it is to be kept (it is in a file of its own until then)
     std::string chosen;   // where the user said
   };
+  // What pages ask of the user that is not answered yet (under the lock; the oldest first), and what was decided before, as "origin\tname" -> "granted" or "denied".
+  struct Dialog {
+    uint32_t id = 0, host = 0, request = 0, tab = 0;
+    wire::DialogKind kind = wire::DialogKind::Alert;
+    std::string origin, text, value;
+  };
+  std::vector<Dialog> dialogs;
+  uint32_t nextDialog = 1;
+  std::map<std::string, std::string> permissions;
+  std::atomic<bool> dialogsShown{true};
+  std::string permissionsFile;
+  void OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value);
+  void ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text);
+  void AnswerDialog(uint32_t id, bool ok, const std::string& text);
+  void CancelDialogs(uint32_t tab);
   std::vector<Download> downloads;  // (under the lock; the oldest first)
   uint32_t nextDownload = 1;
   std::map<std::string, double> siteZoom;  // what the user chose for a site (its host), for the pages of it
@@ -759,6 +774,7 @@ void Session::Impl::Activate(uint32_t tab) {
 }
 
 void Session::Impl::CloseTab(uint32_t tab) {
+  CancelDialogs(tab);
   std::vector<std::shared_ptr<Host>> mine;
   uint32_t next = 0;
   bool wasActive = false, last = false;
@@ -1404,6 +1420,94 @@ bool Session::Impl::TabSoundsLocked(uint32_t tab) const {
   return false;
 }
 
+void Session::Impl::ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text) {
+  const std::shared_ptr<Host> host = Find(hostId);
+  if (!host || host->gone) return;
+  net::ipc::Writer out;
+  out.U32(request);
+  out.Bool(ok);
+  out.String(text);
+  SendTo(*host, wire::ToRenderer::DialogReply, out.bytes());
+}
+
+void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value) {
+  if (host->gone || host->chrome) return;
+  const bool permission = kind == wire::DialogKind::Permission || kind == wire::DialogKind::PermissionState;
+  const std::shared_ptr<Host> bar = Find(chromeId.load());
+  Dialog dialog;
+  dialog.host = host->id;
+  dialog.request = request;
+  dialog.tab = host->tab;
+  dialog.kind = kind;
+  dialog.text = text;
+  dialog.value = value;
+  std::string decided;
+  size_t waiting = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    // (The address is the one the browser has for the tab: the page is not asked who it is.)
+    const auto tab = tabs.find(host->tab);
+    if (tab != tabs.end() && tab->second.index >= 0 && tab->second.index < static_cast<int>(tab->second.entries.size())) {
+      if (const std::optional<url::Url> at = url::Parse(tab->second.entries[static_cast<size_t>(tab->second.index)])) dialog.origin = url::SerializeOrigin(*at);
+    }
+    if (permission) {
+      const auto found = permissions.find(dialog.origin + "\t" + text);
+      if (found != permissions.end()) decided = found->second;
+    }
+    for (const Dialog& d : dialogs) waiting += d.host == host->id;
+  }
+  if (kind == wire::DialogKind::PermissionState || (kind == wire::DialogKind::Permission && !decided.empty())) return ReplyDialog(host->id, request, true, decided.empty() ? "prompt" : decided);
+  // Nothing to show it in (or a page that does nothing but ask): an alert is taken as read, anything else as no.
+  if (!bar || bar->gone || !dialogsShown.load() || waiting >= 16 || (permission && (dialog.origin.empty() || dialog.origin == "null"))) {
+    return ReplyDialog(host->id, request, kind == wire::DialogKind::Alert, permission ? "prompt" : "");
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    dialog.id = nextDialog++;
+    dialogs.push_back(std::move(dialog));
+  }
+  PushState();
+}
+
+void Session::Impl::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
+  std::vector<Dialog> answered;
+  std::string state;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = std::find_if(dialogs.begin(), dialogs.end(), [id](const Dialog& d) { return d.id == id; });
+    if (found == dialogs.end()) return;
+    const Dialog first = *found;
+    if (first.kind == wire::DialogKind::Permission) {
+      state = ok ? "granted" : "denied";
+      permissions[first.origin + "\t" + first.text] = state;
+      if (!permissionsFile.empty()) {
+        std::ofstream out(permissionsFile, std::ios::trunc);
+        for (const auto& [key, decided] : permissions) out << key << '\t' << decided << '\n';
+      }
+      // (The same question asked again meanwhile has the same answer.)
+      for (const Dialog& d : dialogs) if (d.kind == first.kind && d.origin == first.origin && d.text == first.text) answered.push_back(d);
+    } else {
+      answered.push_back(first);
+    }
+    std::erase_if(dialogs, [&](const Dialog& d) { return std::any_of(answered.begin(), answered.end(), [&](const Dialog& a) { return a.id == d.id; }); });
+  }
+  for (const Dialog& d : answered) ReplyDialog(d.host, d.request, ok, d.kind == wire::DialogKind::Permission ? state : text.substr(0, wire::kMaxDialogText));
+  PushState();
+}
+
+// The user goes elsewhere: what a page of the tab waits on is told no, and nothing is remembered.
+void Session::Impl::CancelDialogs(uint32_t tab) {
+  std::vector<Dialog> cancelled;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const Dialog& d : dialogs) if (d.tab == tab) cancelled.push_back(d);
+    std::erase_if(dialogs, [tab](const Dialog& d) { return d.tab == tab; });
+  }
+  if (cancelled.empty()) return;
+  for (const Dialog& d : cancelled) ReplyDialog(d.host, d.request, false, d.kind == wire::DialogKind::Permission ? "prompt" : "");
+  PushState();
+}
+
 void Session::Impl::PushState() {
   // The page of the downloads is told them all, whether there is an interface or not.
   std::vector<std::shared_ptr<Host>> pages;
@@ -1436,6 +1540,14 @@ void Session::Impl::PushState() {
               ",\"loading\":" + (t->loading ? "true" : "false");
     }
     json += ",\"downloads\":" + DownloadsJsonLocked(8);
+    // (The first of what the page in front asks, and that of the host which is still there.)
+    const auto asks = std::find_if(dialogs.begin(), dialogs.end(), [this](const Dialog& d) { return d.tab == active && hosts.count(d.host); });
+    if (asks == dialogs.end()) {
+      json += ",\"dialog\":null";
+    } else {
+      json += ",\"dialog\":{\"id\":" + std::to_string(asks->id) + ",\"kind\":" + std::to_string(static_cast<int>(asks->kind)) + ",\"origin\":" + JsonString(asks->origin) +
+              ",\"text\":" + JsonString(asks->text) + ",\"value\":" + JsonString(asks->value) + "}";
+    }
     if (const TabState* t = ActiveTab()) json += ",\"zoom\":" + std::to_string(static_cast<int>(std::lround(t->zoom * 100)));
     json += std::string(",\"controls\":") + (windowControls ? "true" : "false") + ",\"maximized\":" + (maximized ? "true" : "false") + "}";
   }
@@ -1560,6 +1672,24 @@ void Session::CycleTab(int delta) {
   });
 }
 
+void Session::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
+  impl_->services.Post([impl = impl_, id, ok, text] { impl->AnswerDialog(id, ok, text); });
+}
+
+void Session::SetDialogsShown(bool shown) { impl_->dialogsShown = shown; }
+
+void Session::SetPermissionsFile(const std::string& path) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->permissionsFile = path;
+  std::ifstream in(path);
+  for (std::string line; std::getline(in, line);) {
+    const size_t last = line.rfind('\t');
+    if (last == std::string::npos) continue;
+    const std::string state = line.substr(last + 1);
+    if (state == "granted" || state == "denied") impl_->permissions[line.substr(0, last)] = state;
+  }
+}
+
 void Session::Go(const std::string& address) {
   impl_->services.Post([impl = impl_, address] {
     uint32_t tab;
@@ -1567,12 +1697,19 @@ void Session::Go(const std::string& address) {
       std::lock_guard<std::mutex> lock(impl->mutex);
       tab = impl->active;
     }
+    impl->CancelDialogs(tab);
     impl->GoNew(tab, address);
   });
 }
 
 void Session::Back() {
   impl_->services.Post([impl = impl_] {
+    uint32_t front;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      front = impl->active;
+    }
+    impl->CancelDialogs(front);
     uint32_t tab;
     int target;
     {
@@ -1588,6 +1725,12 @@ void Session::Back() {
 
 void Session::Forward() {
   impl_->services.Post([impl = impl_] {
+    uint32_t front;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      front = impl->active;
+    }
+    impl->CancelDialogs(front);
     uint32_t tab;
     int target;
     {
@@ -1603,6 +1746,12 @@ void Session::Forward() {
 
 void Session::Reload() {
   impl_->services.Post([impl = impl_] {
+    uint32_t front;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      front = impl->active;
+    }
+    impl->CancelDialogs(front);
     uint32_t tab;
     int target;
     {
@@ -1954,6 +2103,15 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
     case wire::ToBrowser::Storage: {
       wire::StorageRequest request;
       if (wire::Read(in, request)) host->tab_->Storage(std::move(request));
+      return true;
+    }
+    case wire::ToBrowser::Dialog: {
+      const uint32_t request = in.U32();
+      const uint8_t kind = in.U8();
+      const std::string text = in.String(wire::kMaxDialogText);
+      const std::string value = in.String(wire::kMaxDialogText);
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::PermissionState)) return false;
+      impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }
     case wire::ToBrowser::Favicon: {

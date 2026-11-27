@@ -1,9 +1,11 @@
-// What the user has allowed an origin to do: kept as one text for the origin ({"notifications":"granted", ...}), read when asked, so that every page and worker of the
-// origin sees one answer. There is no prompt in the program yet: what was never decided is "prompt" (and Notification.permission "default"), and asking does not change it;
-// whatever will ask the user writes the decision with __solarPermissions.set. The Permissions API (storage.js), Notification.permission and push use this.
+// What the user has allowed an origin to do. In a window the browser keeps it and asks the user (__solarPermission, __solarPermissionRequest); where there is no browser to ask (the tests' programs, whose
+// harness writes decisions with __solarPermissions.set) it is one text for the origin ({"notifications":"granted", ...}). The Permissions API (storage.js), Notification and push use this.
 (() => {
   "use strict";
   const read = globalThis.__solarKvRead, write = globalThis.__solarKvWrite;
+  const asked = globalThis.__solarPermission, ask = globalThis.__solarPermissionRequest;
+  delete globalThis.__solarPermission;
+  delete globalThis.__solarPermissionRequest;
   const KEY = "permissions";
   const origin = () => (typeof location === "object" && location ? location.origin : "null");
   const all = () => {
@@ -12,7 +14,16 @@
   };
   const api = {
     // "granted", "denied" or "prompt".
-    get(name) { const state = all()[name]; return state === "granted" || state === "denied" ? state : "prompt"; },
+    get(name) {
+      const state = typeof asked === "function" ? asked(name) : all()[name];
+      return state === "granted" || state === "denied" ? state : "prompt";
+    },
+    // Asks the user where nothing is decided: a promise of what it is then.
+    request(name) {
+      const state = api.get(name);
+      if (state !== "prompt" || typeof ask !== "function") return Promise.resolve(state);
+      return new Promise((resolve) => ask(name, resolve));
+    },
     set(name, state) {
       if (typeof write !== "function") return false;
       const current = all();
@@ -27,9 +38,11 @@
     Object.defineProperty(Notification, "permission", { get() { return legacy(api.get("notifications")); }, configurable: true, enumerable: true });
     Object.defineProperty(Notification, "requestPermission", {
       value: function requestPermission(callback) {
-        const state = legacy(api.get("notifications"));
-        if (typeof callback === "function") callback(state);
-        return Promise.resolve(state);
+        return api.request("notifications").then((answer) => {
+          const state = legacy(answer);
+          if (typeof callback === "function") callback(state);
+          return state;
+        });
       },
       writable: true, configurable: true, enumerable: true,
     });

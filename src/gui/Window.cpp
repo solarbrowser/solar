@@ -127,6 +127,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // The interface may be taller than its bar for a while (a menu that comes down over the page): how many points more.
   int overlay = 0;
   int overlayLeft = 0, overlayRight = 0;  // where it is, across the window (none: all of it, as a menu is)
+  bool overlayFull = false;  // all the way down, however tall the window is
   // Where the tabs are: along the top (the bar is the top of the window, 88 points), or in a column at the side (the bar of the address is 48 points high at the top, and the column 240 wide at the left; the
   // picture of the interface is then the whole window, clear where the page is).
   const auto layoutOf = [](const std::string& name) { return name == "sidebar" ? 2 : name == "side" ? 1 : 0; };
@@ -166,6 +167,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     SDL_GetWindowSize(window, &w, &h);
     SDL_GetWindowSizeInPixels(window, &pw, &ph);
     const float density = SDL_GetWindowPixelDensity(window);
+    if (overlayFull) overlay = std::max(0, h - kChromeHeight);
     Writer out;
     if (sideTabs) {
       wire::Write(out, wire::Geometry{w, std::max(1, h), pw, std::max(1, ph), density, dark()});
@@ -372,6 +374,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       case wire::ToBrowser::Fullscreen:
         if (shown) {
           fullscreen = !message.bytes.empty() && message.bytes[0] != 0;
+          session.SetDialogsShown(!fullscreen && !noBar);
           {
             std::lock_guard<std::mutex> lock(g_hit.mutex);
             g_hit.fullscreen = fullscreen;
@@ -495,6 +498,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
                 layout = wantLayout;
                 sideTabs = layout != 0;
                 overlay = 0;
+                overlayFull = false;
                 barFocused = false;
                 capture = 0;
                 if (barTexture) SDL_DestroyTexture(barTexture);
@@ -555,7 +559,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         } else if (verb == "settings") session.ShowPage(kSettingsAddress);
         else if (verb == "overlay") {
           // The interface asks to be taller (a menu) or to be as it was: it takes the keys while it is, and the window tells the pages and it how large they are.
-          const int wanted = std::clamp(std::atoi(rest.c_str()), 0, 600);
+          overlayFull = rest.starts_with("full");
+          int w = 0, h = 0;
+          SDL_GetWindowSize(window, &w, &h);
+          const int wanted = overlayFull ? std::max(0, h - kChromeHeight) : std::clamp(std::atoi(rest.c_str()), 0, 600);
           int left = 0, right = 0;
           const size_t first = rest.find('\t');
           if (first != std::string::npos) std::sscanf(rest.c_str() + first + 1, "%d\t%d", &left, &right);
@@ -566,6 +573,11 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             barFocused = wanted > 0;
             if (!sideTabs) sendGeometry();
           }
+        }
+        else if (verb == "dialog") {
+          // (id, 1 or 0, and what was typed.)
+          const size_t first = rest.find('\t'), second = first == std::string::npos ? first : rest.find('\t', first + 1);
+          if (second != std::string::npos) session.AnswerDialog(static_cast<uint32_t>(std::max(0, std::atoi(rest.c_str()))), rest[first + 1] == '1', rest.substr(second + 1));
         }
         else if (verb == "newtab") {
           session.NewTab("");
@@ -620,6 +632,12 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
 
   if (!noBar) session.OpenChrome(chromeGeometry(), chromeAddress());
   session.SetWindowFlags(borderless, false);
+  {
+    const char* given = std::getenv("SOLAR_PERMISSIONS_FILE");
+    session.SetPermissionsFile(given ? std::string(given) : (std::filesystem::path(Settings::Path()).parent_path() / "permissions").string());
+  }
+  // (A run that only takes a picture has no one to answer.)
+  session.SetDialogsShown(!noBar && (!std::getenv("SOLAR_GUI_SHOT") || std::getenv("SOLAR_BROWSER_SCRIPT")));
   session.Open(address);
   sendGeometry();
   // (SOLAR_BROWSER_SCRIPT="wait:ms;go:address;back;forward": what the user would do with the history and the address bar, for trying the browser's side without a window to click in.)

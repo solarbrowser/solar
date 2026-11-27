@@ -52,6 +52,11 @@ class Session {
   void Open(const std::string& url);
   // The user asks for an address, or a step along the history (the page's own back and forward come to the same).
   void Go(const std::string& url);
+  // What the user answered to what a page asked (the id of the state's "dialog"), and where the permissions decided are kept.
+  void AnswerDialog(uint32_t id, bool ok, const std::string& text);
+  void SetPermissionsFile(const std::string& path);
+  // Whether there is anywhere to show a question: not in a full screen page, which has no interface.
+  void SetDialogsShown(bool shown);
   void Back();
   void Forward();
   void Reload();

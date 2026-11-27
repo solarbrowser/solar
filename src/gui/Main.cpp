@@ -243,6 +243,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     realm->DropGlobalState();
     if (pageRealm_ == realm) pageRealm_ = nullptr;
     solar::webapi::ReleaseOwnedWorkers(realm);
+    solar::gui::ForgetDialogRealm(realm);
     for (auto it = bundles_.begin(); it != bundles_.end(); ++it) {
       if ((*it)->realm.get() == realm) {
         bundles_.erase(it);
@@ -282,6 +283,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::webapi::InstallCompressionNatives(realm);
       solar::webapi::InstallMediaNatives(realm);
       solar::webapi::InstallWebAudioNatives(realm);
+      if (uiLink_) solar::gui::InstallDialogNatives(realm, *uiLink_);
       // (The browser's own interface page, and no other, can ask the browser for things.)
       if (uiLink_ && (solar::gui::IsInterfaceAddress(pageUrl_) || pageUrl_ == solar::gui::kSettingsAddress || pageUrl_ == solar::gui::kDownloadsAddress || pageUrl_ == solar::gui::kTaskManagerAddress)) solar::gui::InstallUiNatives(realm, *uiLink_);
       solar::webapi::InstallCanvasNatives(realm);
@@ -1602,6 +1604,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   // Puts the document that came for `where` in a new realm, and runs its scripts (what it fetches is waited for, with the window kept alive).
   qe::Realm* realm = nullptr;
   solar::dom::Document* document = nullptr;
+  navigator.SetPermissionHandler([](std::string bytes) { solar::gui::DeliverPermissionReply(bytes); });
   // (The browser tells its interface page how things are: the state is handed to a function the page has.)
   navigator.SetUiHandler([&realm](std::string state) {
     if (!realm) return;

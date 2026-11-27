@@ -92,6 +92,7 @@
       return;
     }
     if (next.downloads && globalThis.__solarDownloads) globalThis.__solarDownloads(next.downloads);
+    if (next.dialog !== undefined && globalThis.__solarAskUi) globalThis.__solarAskUi(next.dialog);
     const before = state.active;
     state = Object.assign(state, next);
     render();
@@ -186,10 +187,47 @@
   const barTop = Number(document.body.dataset.top || 88);
   const FIND_WIDTH = 372;
   let findOpen = false, dlOpen = false, dlOverlay = 0;
+  // What the page in front asks of the user (an alert, a confirm, a prompt, or a permission): a box under the address the browser has for it.
+  let asking = null;
+  const ask = document.createElement("div");
+  ask.id = "ask";
+  ask.innerHTML = '<div class="box"><div class="who"></div><div class="what"></div><input type="text" spellcheck="false" autocomplete="off"><div class="buttons"><button class="no"></button><button class="yes"></button></div></div>';
+  document.body.appendChild(ask);
+  const askPart = (selector) => ask.querySelector(selector);
+  const PERMISSIONS = { geolocation: "know your location", notifications: "show notifications", camera: "use your camera", microphone: "use your microphone", "clipboard-read": "read what you have copied" };
+  const answer = (ok) => {
+    if (!asking) return;
+    send("dialog\t" + asking.id + "\t" + (ok ? "1" : "0") + "\t" + (asking.kind === 2 && ok ? askPart("input").value : ""));
+  };
+  const showDialog = (next) => {
+    if ((next && next.id) === (asking && asking.id)) return;
+    asking = next;
+    ask.className = asking ? "open" : "";
+    if (asking) {
+      const host = asking.origin.replace(/^https?:\/\//, "") || "This page";
+      const permission = asking.kind === 3;
+      askPart(".who").textContent = permission ? host + " wants to" : host + " says";
+      askPart(".what").textContent = permission ? (PERMISSIONS[asking.text] || "use " + asking.text) : asking.text;
+      askPart("input").style.display = asking.kind === 2 ? "block" : "none";
+      askPart("input").value = asking.value;
+      askPart(".no").style.display = asking.kind === 0 ? "none" : "";
+      askPart(".no").textContent = permission ? "Block" : "Cancel";
+      askPart(".yes").textContent = permission ? "Allow" : "OK";
+      setTimeout(() => (asking && asking.kind === 2 ? askPart("input") : askPart(".yes")).focus(), 0);
+    }
+    syncOverlay();
+  };
+  askPart(".yes").addEventListener("click", () => answer(true));
+  askPart(".no").addEventListener("click", () => answer(false));
+  ask.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); answer(false); }
+    else if (e.key === "Enter") { e.preventDefault(); answer(e.target !== askPart(".no")); }
+  });
+  globalThis.__solarAskUi = showDialog;
   const syncOverlay = () => {
-    // (A menu has the window; the find box has only the place it is in.)
-    let wanted = menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen ? 62 : 0;
-    const place = !menuOpen && !tabMenuFor && !dlOpen && findOpen ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8) : "";
+    // (A menu or a question has the window; the find box has only the place it is in. A question darkens all of the page.)
+    let wanted = asking ? "full" : menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen ? 62 : 0;
+    const place = !asking && !menuOpen && !tabMenuFor && !dlOpen && findOpen ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8) : "";
     const key = wanted + place;
     if (key !== lastOverlay) { lastOverlay = key; send("overlay\t" + wanted + place); }
   };

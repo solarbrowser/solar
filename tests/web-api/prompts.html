@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dialogs and permissions</title>
+<!-- By hand: serve this folder (python3 -m http.server 8000 -d tests/web-api), then ./solar http://localhost:8000/prompts.html
+     A permission is asked once for an origin; to be asked again delete the line from ~/.config/solar/permissions and restart. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 32px; max-width: 640px; }
+  button { font: inherit; padding: 6px 14px; margin: 0 8px 8px 0; }
+  pre { margin-top: 16px; padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 200px; white-space: pre-wrap; }
+</style>
+<h1>Dialogs and permissions</h1>
+<p>
+  <button id="alert">alert</button>
+  <button id="confirm">confirm</button>
+  <button id="prompt">prompt</button>
+  <button id="long">long message</button>
+  <button id="three">three in a row</button>
+</p>
+<p>
+  <button id="ask">ask for notifications</button>
+  <button id="state">what is decided</button>
+</p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; };
+  const on = (id, run) => document.getElementById(id).addEventListener("click", run);
+  on("alert", () => { alert("Hello from the page."); log("alert: closed"); });
+  on("confirm", () => log("confirm: " + confirm("Delete the file?")));
+  on("prompt", () => log("prompt: " + JSON.stringify(prompt("What is your name?", "Solar"))));
+  on("long", () => alert("A long message. ".repeat(60) + "\nSecond line."));
+  on("three", () => log("three: " + confirm("First?") + " " + confirm("Second?") + " " + confirm("Third?")));
+  on("ask", () => Notification.requestPermission().then((answer) => log("notifications: " + answer)));
+  on("state", async () => {
+    const queried = await navigator.permissions.query({ name: "notifications" });
+    log("Notification.permission = " + Notification.permission + ", permissions.query = " + queried.state);
+  });
+</script>
