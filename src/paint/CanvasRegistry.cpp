@@ -12,6 +12,8 @@
 
 namespace solar::paint {
 
+float (*g_svgPathLength)(const char* data) = nullptr;
+
 namespace {
 std::mutex g_mutex;
 std::unordered_map<const void*, std::shared_ptr<CanvasSurface>>& Surfaces() {

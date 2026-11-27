@@ -192,7 +192,7 @@ double WidthOf(const TextData& data, size_t b, size_t e) {
     std::vector<long double> before(size + 2, 0);
     for (const Run& run : data.runs) {
       for (const font::Glyph& g : run.glyphs) {
-        if (g.cluster <= size) before[g.cluster + 1] += g.advance * data.size + data.letterSpacing;
+        if (g.cluster <= size) before[g.cluster + 1] += g.advance * data.size;
       }
     }
     for (size_t i = 1; i < before.size(); ++i) before[i] += before[i - 1];
@@ -569,10 +569,11 @@ struct Collector {
       }
     }
     flush(text.size());
-    // Word spacing goes on the spaces.
-    if (data.wordSpacing != 0) {
+    // Letter spacing goes on every glyph and word spacing on the spaces: in the advances, so that what is measured is what is drawn.
+    if (data.letterSpacing != 0 || data.wordSpacing != 0) {
       for (Run& run : data.runs) {
         for (font::Glyph& g : run.glyphs) {
+          g.advance += data.letterSpacing / data.size;
           if (g.cluster < text.size() && (text[g.cluster] == ' ' || static_cast<unsigned char>(text[g.cluster]) == 0xA0)) g.advance += data.wordSpacing / data.size;
         }
       }

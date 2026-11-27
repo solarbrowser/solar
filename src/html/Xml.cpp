@@ -1273,7 +1273,8 @@ struct Serialization {
       }
       result += attribute->localName + "=\"" + AttributeValue(attribute->value) + "\"";
     }
-    if (!extra.empty()) result += " style=\"" + AttributeValue(extra + styleValue) + "\"";
+    // (After the element's own: what is computed has that in it already, and the last of two declarations is the one taken.)
+    if (!extra.empty()) result += " style=\"" + AttributeValue(styleValue.empty() ? extra : styleValue + ";" + extra) + "\"";
     return result;
   }
 };

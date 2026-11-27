@@ -22,6 +22,9 @@ void AttachCanvas(const void* element, std::shared_ptr<CanvasSurface> surface);
 void DetachCanvas(const void* element);
 std::shared_ptr<CanvasSurface> CanvasOf(const void* element);
 
+// The length of an svg path's data, for what painting makes of `pathLength`; set by the program that has Skia, null elsewhere.
+extern float (*g_svgPathLength)(const char* data);
+
 }  // namespace solar::paint
 
 namespace solar::webapi {

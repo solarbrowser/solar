@@ -1322,6 +1322,61 @@ class Painter {
     return out;
   }
 
+  // `pathLength` says what length the dashes of a shape are written in (Skia does not read it): they are given in the lengths of the shape itself.
+  std::string PathLengthDashes(dom::Element* part) {
+    const auto attribute = [part](std::string_view name) {
+      for (const dom::Attr* a : part->attributes)
+        if (a->namespaceUri.empty() && a->localName == name) return a->value;
+      return std::string();
+    };
+    const double said = std::strtod(attribute("pathLength").c_str(), nullptr);
+    if (said <= 0 || !g_svgPathLength) return std::string();
+    // (What the style says, and where it says nothing the presentation attribute.)
+    std::string pseudo;
+    const auto value = [&](const char* name, std::string_view initial) {
+      std::string styled = css::ComputedValue(ctx_, part, name, pseudo);
+      if (styled.empty() || styled == initial) {
+        if (const std::string said = attribute(name); !said.empty()) return said.find("var(") != std::string::npos ? ResolveVars(part, said) : said;
+      }
+      return styled;
+    };
+    const std::string dashes = value("stroke-dasharray", "none");
+    if (dashes.empty() || dashes == "none" || dashes.find('%') != std::string::npos) return std::string();
+
+    const auto number = [&](std::string_view name) { return std::strtod(attribute(name).c_str(), nullptr); };
+    const std::string& tag = part->localName;
+    std::string data;
+    if (tag == "path") data = attribute("d");
+    else if (tag == "line") data = "M" + std::to_string(number("x1")) + " " + std::to_string(number("y1")) + "L" + std::to_string(number("x2")) + " " + std::to_string(number("y2"));
+    else if (tag == "polyline" || tag == "polygon") data = "M" + attribute("points") + (tag == "polygon" ? "z" : "");
+    else if (tag == "rect") data = "M0 0h" + std::to_string(number("width")) + "v" + std::to_string(number("height")) + "h" + std::to_string(-number("width")) + "z";
+    else if (tag == "circle" || tag == "ellipse") {
+      const std::string rx = std::to_string(number(tag == "circle" ? "r" : "rx")), ry = std::to_string(number(tag == "circle" ? "r" : "ry"));
+      const std::string across = std::to_string(2 * number(tag == "circle" ? "r" : "rx"));
+      data = "M0 0a" + rx + " " + ry + " 0 0 0 " + across + " 0a" + rx + " " + ry + " 0 0 0 -" + across + " 0";
+    }
+    if (data.empty()) return std::string();
+    const double scale = g_svgPathLength(data.c_str()) / said;
+    if (scale <= 0) return std::string();
+
+    const auto scaled = [scale](const std::string& list) {
+      std::string out;
+      const char* at = list.c_str();
+      while (*at) {
+        char* end = nullptr;
+        const double value = std::strtod(at, &end);
+        if (end == at) { ++at; continue; }
+        out += (out.empty() ? "" : " ") + std::to_string(value * scale);
+        at = end;
+      }
+      return out;
+    };
+    std::string out = "stroke-dasharray:" + scaled(dashes) + ";";
+    const std::string offset = scaled(value("stroke-dashoffset", "0px"));
+    if (!offset.empty()) out += "stroke-dashoffset:" + offset + ";";
+    return out;
+  }
+
   // The paint properties of a part of an inline svg as a declaration list, for those that differ from what the picture takes when it is not told.
   std::string SvgStyleOf(dom::Element* part) {
     if (!part || part->namespaceUri != dom::kSvgNamespace) return std::string();
@@ -1330,8 +1385,11 @@ class Painter {
         {"fill", "rgb(0, 0, 0)"}, {"fill-opacity", "1"}, {"fill-rule", "nonzero"}, {"stroke", "none"}, {"stroke-width", "1px"}, {"stroke-opacity", "1"},
         {"stroke-linecap", "butt"}, {"stroke-linejoin", "miter"}, {"stroke-miterlimit", "4"}, {"stroke-dasharray", "none"}, {"stroke-dashoffset", "0px"},
         {"stop-color", "rgb(0, 0, 0)"}, {"stop-opacity", "1"}, {"opacity", "1"}, {"clip-rule", "nonzero"}};
-    std::string out, pseudo;
+    // (Skia takes the first of two declarations of a property: what replaces one comes instead of it.)
+    std::string out = PathLengthDashes(part), pseudo;
+    const bool dashed = !out.empty();
     for (const Property& property : kProperties) {
+      if (dashed && (std::string_view(property.name) == "stroke-dasharray" || std::string_view(property.name) == "stroke-dashoffset")) continue;
       // A presentation attribute that holds var() is not worked out by the style, and the picture cannot (it has no custom properties): it is here.
       std::string value;
       for (const dom::Attr* attribute : part->attributes) {

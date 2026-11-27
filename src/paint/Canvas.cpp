@@ -11,7 +11,11 @@
 #include <regex>
 
 #include "solar/paint/CanvasSurface.h"
+#include "include/core/SkContourMeasure.h"
 #include "include/core/SkData.h"
+#include "include/core/SkPath.h"
+#include "include/utils/SkParsePath.h"
+#include "solar/paint/Canvas.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
 #include "modules/svg/include/SkSVGDOM.h"
@@ -748,5 +752,19 @@ sk_sp<SkImage> CanvasSurface::Latest() const {
   std::lock_guard lock(latestMutex_);
   return latest_;
 }
+
+namespace {
+const bool kMeasuresSvgPaths = [] {
+  g_svgPathLength = [](const char* data) -> float {
+    const std::optional<SkPath> path = SkParsePath::FromSVGString(data);
+    if (!path) return 0;
+    float length = 0;
+    SkContourMeasureIter contours(*path, false);
+    while (const auto contour = contours.next()) length += contour->length();
+    return length;
+  };
+  return true;
+}();
+}  // namespace
 
 }  // namespace solar::paint
