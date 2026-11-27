@@ -1376,7 +1376,14 @@ class Painter {
       // (The picture is drawn from its own source, away from the page: what the style sheets say of its parts, and what var() comes to, goes into it as style.)
       std::optional<std::string> source = html::SerializeSvgPicture(
           svg, [this](const dom::Element* part) { return SvgStyleOf(const_cast<dom::Element*>(part)); },
-          [this](const dom::Element* part, const dom::Element* use) { return SvgUseStyleOf(const_cast<dom::Element*>(part), const_cast<dom::Element*>(use)); });
+          [this](const dom::Element* part, const dom::Element* use) { return SvgUseStyleOf(const_cast<dom::Element*>(part), const_cast<dom::Element*>(use)); },
+          [svg](const std::string& address) -> std::shared_ptr<const std::string> {
+            // (Only a file of the document's own origin may be shown by a <use>.)
+            const std::string absolute = layout::AbsoluteAddress(address, dom::DocumentBaseUri(svg->nodeDocument));
+            const std::string origin = html::OriginOfDocument(svg->nodeDocument);
+            const bool own = origin == "null" ? absolute.starts_with("file:") && dom::DocumentBaseUri(svg->nodeDocument).starts_with("file:") : absolute.starts_with(origin + "/");
+            return own ? layout::ImageDataOf(absolute, "") : nullptr;
+          });
       if (!source || source->compare(0, 4, "<svg") != 0) return;
       std::string pseudo;
       const std::string color = css::ComputedValue(ctx_, svg, "color", pseudo);

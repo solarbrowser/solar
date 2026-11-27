@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <memory>
 #include <functional>
 #include <optional>
 #include <string>
@@ -37,8 +38,10 @@ std::optional<std::string> SerializeXml(const dom::Node* node, bool requireWellF
 // The same for the children of a node, which is what innerHTML is in an XML document.
 // An inline svg as a picture of its own: what `extraStyle` says of an element (a declaration list, or nothing) is put in front of its style attribute, and what it
 // refers to elsewhere in its document (<use>, url(#...)) is brought along. `useStyle` is asked instead for the elements a <use> shows.
+// `fileAt` gives the text of another file a <use> names, or null while there is none.
+using SvgFileLoader = std::function<std::shared_ptr<const std::string>(const std::string& address)>;
 std::optional<std::string> SerializeSvgPicture(const dom::Element* svg, const std::function<std::string(const dom::Element*)>& extraStyle,
-                                               const std::function<std::string(const dom::Element*, const dom::Element*)>& useStyle);
+                                               const std::function<std::string(const dom::Element*, const dom::Element*)>& useStyle, const SvgFileLoader& fileAt);
 std::optional<std::string> SerializeXmlChildren(const dom::Node* node, bool requireWellFormed);
 
 }  // namespace solar::html

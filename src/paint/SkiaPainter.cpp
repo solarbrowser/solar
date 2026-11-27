@@ -206,6 +206,11 @@ struct SkiaPainter::Impl {
         } else {
           decoded.ratio = decoded.width / decoded.height;
         }
+        // (A root with a view box is as big as it is asked to be drawn: its own width and height are only its natural size.)
+        if (decoded.svg->getRoot()->getViewBox()) {
+          decoded.svg->getRoot()->setWidth(SkSVGLength(100, SkSVGLength::Unit::kPercentage));
+          decoded.svg->getRoot()->setHeight(SkSVGLength(100, SkSVGLength::Unit::kPercentage));
+        }
       } else {
         decoded.failed = true;
       }

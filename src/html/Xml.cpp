@@ -7,6 +7,9 @@
 #include "solar/html/Xml.h"
 
 #include <algorithm>
+#include <memory>
+#include <initializer_list>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <optional>
@@ -794,6 +797,124 @@ class XmlParser {
 
 // ---- The serializer ----
 
+// The elements that have an id in the text of an svg file, found without making a document of it: the file only ever goes into a picture.
+struct SvgFileElement {
+  std::string name, id;
+  size_t start = 0, inner = 0, innerEnd = 0, end = 0;
+};
+
+std::vector<SvgFileElement> ElementsOfSvgFile(const std::string& text) {
+  std::vector<SvgFileElement> found;
+  std::vector<std::pair<std::string, int>> open;  // the name, and the entry of `found` or -1
+  size_t at = 0;
+  const auto past = [&](const char* mark, size_t from) {
+    const size_t end = text.find(mark, from);
+    return end == std::string::npos ? text.size() : end + std::strlen(mark);
+  };
+  while ((at = text.find('<', at)) != std::string::npos) {
+    if (text.compare(at, 4, "<!--") == 0) { at = past("-->", at + 4); continue; }
+    if (text.compare(at, 9, "<![CDATA[") == 0) { at = past("]]>", at + 9); continue; }
+    if (text.compare(at, 2, "<?") == 0 || text.compare(at, 2, "<!") == 0) { at = past(">", at + 2); continue; }
+    const bool closing = at + 1 < text.size() && text[at + 1] == '/';
+    size_t i = at + (closing ? 2 : 1);
+    const size_t nameAt = i;
+    while (i < text.size() && !std::strchr(" \t\r\n/>", text[i])) ++i;
+    const std::string name = text.substr(nameAt, i - nameAt);
+    std::string id;
+    bool empty = false;
+    while (i < text.size() && text[i] != '>') {
+      if (text[i] == '"' || text[i] == '\'') {
+        const size_t quote = text.find(text[i], i + 1);
+        if (quote == std::string::npos) return found;
+        size_t equals = i;
+        while (equals > nameAt && (text[equals - 1] == ' ' || text[equals - 1] == '=')) --equals;
+        if (equals >= 3 && text.compare(equals - 2, 2, "id") == 0 && std::strchr(" \t\r\n", text[equals - 3])) id = text.substr(i + 1, quote - i - 1);
+        i = quote + 1;
+        continue;
+      }
+      empty = text[i] == '/';
+      ++i;
+    }
+    if (i >= text.size()) break;
+    ++i;
+    if (closing) {
+      if (!open.empty()) {
+        if (const int entry = open.back().second; entry >= 0) { found[entry].innerEnd = at; found[entry].end = i; }
+        open.pop_back();
+      }
+    } else {
+      int entry = -1;
+      if (!id.empty()) {
+        entry = static_cast<int>(found.size());
+        found.push_back({name, id, at, i, i, empty ? i : 0});
+      }
+      if (!empty) open.emplace_back(name, entry);
+    }
+    at = i;
+  }
+  return found;
+}
+
+// The attributes of an open tag but those named, as they are written.
+std::string AttributesBut(const std::string& tag, std::initializer_list<std::string_view> left, std::map<std::string, std::string>* kept) {
+  std::string out;
+  size_t i = tag.find_first_of(" \t\r\n");
+  while (i != std::string::npos && i < tag.size()) {
+    const size_t nameAt = tag.find_first_not_of(" \t\r\n/>", i);
+    if (nameAt == std::string::npos) break;
+    const size_t equals = tag.find('=', nameAt);
+    if (equals == std::string::npos) break;
+    const size_t quoteAt = tag.find_first_of("\"'", equals);
+    if (quoteAt == std::string::npos) break;
+    const size_t quoteEnd = tag.find(tag[quoteAt], quoteAt + 1);
+    if (quoteEnd == std::string::npos) break;
+    std::string name = tag.substr(nameAt, equals - nameAt);
+    while (!name.empty() && std::strchr(" \t\r\n", name.back())) name.pop_back();
+    if (std::find(left.begin(), left.end(), name) == left.end()) out += " " + name + "=" + tag.substr(quoteAt, quoteEnd - quoteAt + 1);
+    if (kept) (*kept)[name] = tag.substr(quoteAt + 1, quoteEnd - quoteAt - 1);
+    i = quoteEnd + 1;
+  }
+  return out;
+}
+
+// What the element `id` of the file is in a picture (a symbol as an svg of the size the <use> says), with the definitions of the file it names after it.
+std::string FromSvgFile(const std::string& file, const std::string& id, const std::string& width, const std::string& height) {
+  const std::vector<SvgFileElement> elements = ElementsOfSvgFile(file);
+  const auto find = [&](const std::string& wanted) -> const SvgFileElement* {
+    for (const SvgFileElement& e : elements)
+      if (e.id == wanted && e.end > e.start) return &e;
+    return nullptr;
+  };
+  const SvgFileElement* target = find(id);
+  if (!target) return std::string();
+  std::string out;
+  if (target->name == "symbol" || target->name == "svg") {
+    std::map<std::string, std::string> own;
+    const std::string rest = AttributesBut(file.substr(target->start, target->inner - target->start), {"id", "width", "height", "x", "y", "xmlns"}, &own);
+    const std::string w = !width.empty() ? width : own.count("width") ? own["width"] : "100%";
+    const std::string h = !height.empty() ? height : own.count("height") ? own["height"] : "100%";
+    out = "<svg width=\"" + w + "\" height=\"" + h + "\"" + rest + ">" + file.substr(target->inner, target->innerEnd - target->inner) + "</svg>";
+  } else {
+    out = file.substr(target->start, target->end - target->start);
+  }
+  std::set<std::string> have{id};
+  std::string definitions;
+  for (size_t at = 0; at < out.size() + definitions.size() && have.size() < 64;) {
+    const std::string& in = at < out.size() ? out : definitions;
+    const size_t offset = at < out.size() ? 0 : out.size();
+    const size_t hash = in.find('#', at - offset);
+    if (hash == std::string::npos) { at = offset + in.size(); continue; }
+    at = offset + hash + 1;
+    const std::string before = in.substr(hash >= 6 ? hash - 6 : 0, hash >= 6 ? 6 : hash);
+    if (before.find("url(") == std::string::npos && before.find("href=") == std::string::npos) continue;
+    const std::string named = in.substr(hash + 1, in.find_first_of(" \"')", hash + 1) - hash - 1);
+    if (!have.insert(named).second) continue;
+    if (const SvgFileElement* e = find(named); e && e->name != "symbol") definitions += file.substr(e->start, e->end - e->start);
+  }
+  if (!definitions.empty()) out += "<defs>" + definitions + "</defs>";
+  return out;
+}
+
 struct Serialization {
   using PrefixMap = std::map<std::string, std::vector<std::string>>;
   static std::string Key(const std::optional<std::string>& ns) { return ns ? "+" + *ns : "-"; }
@@ -1001,6 +1122,7 @@ struct Serialization {
   std::function<std::string(const Element*, const Element* use)> useStyle;  // for what a <use> shows: it takes the style of the <use>, not that of where it stands
   const Element* shownBy = nullptr;
   std::vector<const Element*> expanding;
+  SvgFileLoader fileAt;
   std::vector<std::string> wanted;
   std::set<std::string> present;
 
@@ -1028,11 +1150,21 @@ struct Serialization {
       if (attribute->namespaceUri.empty()) { href = attribute->value; break; }
       if (attribute->namespaceUri == "http://www.w3.org/1999/xlink") href = attribute->value;
     }
-    if (href.size() < 2 || href[0] != '#') return std::nullopt;
-    const Element* target = dom::ElementById(use->nodeDocument, href.substr(1));
-    if (!target || target->namespaceUri != dom::kSvgNamespace || expanding.size() >= 8 || std::find(expanding.begin(), expanding.end(), target) != expanding.end()) return std::string();
-    for (const dom::Node* above = use; above; above = dom::ParentOf(const_cast<dom::Node*>(above)))
-      if (above == target) return std::string();
+    const size_t hash = href.find('#');
+    if (hash == std::string::npos || hash + 1 >= href.size()) return std::nullopt;
+    const Element* target = nullptr;
+    std::string fromFile;
+    if (hash > 0) {
+      const std::shared_ptr<const std::string> file = fileAt ? fileAt(href.substr(0, hash)) : nullptr;
+      if (!file) return std::string();
+      fromFile = FromSvgFile(*file, href.substr(hash + 1), AttributeValue(PlainAttribute(use, "width")), AttributeValue(PlainAttribute(use, "height")));
+      if (fromFile.empty()) return std::string();
+    } else {
+      target = dom::ElementById(use->nodeDocument, href.substr(1));
+      if (!target || target->namespaceUri != dom::kSvgNamespace || expanding.size() >= 8 || std::find(expanding.begin(), expanding.end(), target) != expanding.end()) return std::string();
+      for (const dom::Node* above = use; above; above = dom::ParentOf(const_cast<dom::Node*>(above)))
+        if (above == target) return std::string();
+    }
 
     std::string out = "<g";
     std::string style = shownBy ? useStyle(use, shownBy) : extraStyle(use);
@@ -1050,6 +1182,7 @@ struct Serialization {
     Want(style);
     if (!style.empty()) out += " style=\"" + AttributeValue(style) + "\"";
     out += ">";
+    if (!target) return out + fromFile + "</g>";
 
     const Element* before = shownBy;
     if (!shownBy) shownBy = use;
@@ -1169,8 +1302,9 @@ std::optional<std::string> SerializeXml(const dom::Node* node, bool requireWellF
 }
 
 std::optional<std::string> SerializeSvgPicture(const dom::Element* svg, const std::function<std::string(const dom::Element*)>& extraStyle,
-                                               const std::function<std::string(const dom::Element*, const dom::Element*)>& useStyle) {
+                                               const std::function<std::string(const dom::Element*, const dom::Element*)>& useStyle, const SvgFileLoader& fileAt) {
   Serialization serialization;
+  serialization.fileAt = fileAt;
   serialization.requireWellFormed = false;
   serialization.picture = true;
   serialization.extraStyle = extraStyle;
