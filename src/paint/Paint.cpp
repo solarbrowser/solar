@@ -45,6 +45,10 @@ void SetTransparentCanvas(bool transparent) { g_transparentCanvas = transparent;
 namespace {
 
 std::atomic<bool> g_caretOn{true};  // the caret blinks: it is drawn in the frames that are made while this is set
+struct Ghost {
+  dom::Element* element = nullptr;
+  double dx = 0, dy = 0;
+} g_ghost;
 Popup g_popup;  // the drop-down list that is open, if any (set and read on the thread that makes the frames)
 
 using layout::Box;
@@ -555,6 +559,7 @@ class Painter {
     PaintContext(*html);
     EnsureClips({});
     --transformDepth_;
+    if (g_ghost.element) PaintGhost();
     if (g_popup.select) PaintPopup();
     return out;
   }
@@ -815,6 +820,29 @@ class Painter {
     }
     list_->items.push_back(std::move(run));
     return pen;
+  }
+
+  void PaintGhost() {
+    const auto found = tree_.boxesOf.find(g_ghost.element);
+    if (found == tree_.boxesOf.end()) return;
+    const Box* box = nullptr;
+    for (const Box* candidate : found->second) {
+      if (candidate->kind == Box::Kind::Block && candidate->style) { box = candidate; break; }
+    }
+    if (!box) return;
+    PushLayer layer;
+    layer.opacity = 0.7f;
+    list_->items.push_back(layer);
+    ++transformDepth_;
+    PushTransformOf(g_ghost.dx, g_ghost.dy);
+    // (Not cut by what holds it: it has left there.)
+    clipFloor_ = box;
+    PaintContext(*box);
+    EnsureClips({});
+    clipFloor_ = nullptr;
+    list_->items.push_back(PopTransform{});
+    --transformDepth_;
+    list_->items.push_back(PopLayer{});
   }
 
   void PaintPopup() {
@@ -1733,6 +1761,11 @@ class Painter {
     const size_t base = frames_.empty() ? 0 : frames_.back().base;
     std::vector<const Box*> want;
     for (const Box* c : chain) {
+      if (clipFloor_) {
+        const Box* up = c;
+        while (up && up != clipFloor_) up = up->parent;
+        if (!up) continue;
+      }
       if (std::find(clipStack_.begin(), clipStack_.begin() + static_cast<std::ptrdiff_t>(base), c) == clipStack_.begin() + static_cast<std::ptrdiff_t>(base)) want.push_back(c);
     }
     size_t keep = 0;
@@ -1947,6 +1980,7 @@ class Painter {
   const Box* canvasFrom_ = nullptr;
   std::vector<Frame> frames_;
   std::vector<const Box*> clipStack_;
+  const Box* clipFloor_ = nullptr;  // clips above this box are left out (the drag ghost's)
   std::vector<DrawOutline> outlines_;
   std::unordered_map<const Box*, std::vector<Shadow>> textShadows_;
   std::unordered_map<std::string, ImageRef> images_;
@@ -1999,6 +2033,7 @@ DisplayList BuildDisplayList(Quanta::Context& ctx, layout::Tree& tree, double ov
 void SetCaretVisible(bool visible) { g_caretOn = visible; }
 
 void SetPopup(const Popup& popup) { g_popup = popup; }
+void SetDragGhost(dom::Element* element, double dx, double dy) { g_ghost = Ghost{element, dx, dy}; }
 
 bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint32_t& offset, dom::Element** block) {
   using layout::Box;

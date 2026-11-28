@@ -718,20 +718,6 @@ const char* const kFormScript = R"JS(
     drag.allowed = !!target && !dragEvent(target, "dragover", x, y, "protected", true) && drag.data.dropEffect !== "none";
     return drag.allowed;
   };
-  const dragEnd = (x, y, drop) => {
-    if (!drag) return false;
-    let done = false;
-    if (drag.target) {
-      if (drop && drag.allowed) { dragEvent(drag.target, "drop", x, y, "readonly", true); done = drag.data.dropEffect !== "none"; }
-      else dragEvent(drag.target, "dragleave", x, y, "protected", false);
-    }
-    if (drag.source) {
-      if (!done) drag.data.dropEffect = "none";
-      dragEvent(drag.source, "dragend", x, y, "protected", false);
-    }
-    drag = null;
-    return done;
-  };
   // What of the pressed thing is dragged: the nearest that says draggable, or a link or a picture that does not say otherwise.
   const draggableOf = (e) => {
     for (let p = e; p instanceof Element; p = p.parentElement) {
@@ -742,48 +728,82 @@ const char* const kFormScript = R"JS(
     }
     return null;
   };
-  // The program's: phase "start" (true where a drag begins), "over", "drop", "cancel"; and "files" / "fileleave" for files dragged in from outside.
-  setHelper("drag", (phase, target, x, y, files) => {
+  // The program's, one call a document: "start" in the one the drag begins in (what it carries comes back, "" where none begins), "tick" there as the pointer
+  // moves, "over" and "leave" in the one under the pointer (`extra` is what is carried, for a document the drag did not begin in), "drop" there (the effect comes
+  // back), "end" in the first with that effect; "fileover" and "filedrop" (`extra` the files) for files dragged in from outside.
+  const carried = (extra) => {
+    const made = new DataTransfer();
+    try {
+      const what = JSON.parse(extra);
+      for (const [type, value] of what.s) dragData.get(made).strings.set(type, value);
+      made.effectAllowed = what.e;
+    } catch (e) {}
+    return made;
+  };
+  setHelper("drag", (phase, target, x, y, extra) => {
     if (phase === "start") {
       const source = draggableOf(target);
-      if (!source) return false;
+      if (!source) return "";
       drag = { source, data: new DataTransfer(), target: null, allowed: false };
       const link = source instanceof HTMLAnchorElement ? source.href : source instanceof HTMLImageElement ? source.src : "";
       if (link) { drag.data.setData("text/uri-list", link); drag.data.setData("text/plain", link); }
-      if (!dragEvent(source, "dragstart", x, y, "readwrite", true)) { drag = null; return false; }
+      if (!dragEvent(source, "dragstart", x, y, "readwrite", true)) { drag = null; return ""; }
       source.dispatchEvent(trusted(pointerEvent("pointercancel", x, y, 0, 0)));
-      return true;
+      return JSON.stringify({ s: [...dragData.get(drag.data).strings], e: drag.data.effectAllowed });
     }
+    if (phase === "tick") { if (drag && drag.source) dragEvent(drag.source, "drag", x, y, "protected", true); return ""; }
     if (phase === "over") {
-      if (!drag) return false;
-      dragEvent(drag.source, "drag", x, y, "protected", true);
-      return dragOver(target, x, y);
+      if (!drag) drag = { source: null, data: carried(extra), target: null, allowed: false };
+      return dragOver(target, x, y) ? "yes" : "";
     }
-    if (phase === "drop") return dragEnd(x, y, true);
-    if (phase === "cancel") return dragEnd(x, y, false);
+    if (phase === "leave") {
+      if (!drag) return "";
+      if (drag.target) dragEvent(drag.target, "dragleave", x, y, "protected", false);
+      drag.target = null;
+      drag.allowed = false;
+      if (!drag.source) drag = null;
+      return "";
+    }
+    if (phase === "drop") {
+      if (!drag) return "none";
+      let effect = "none";
+      if (drag.target && drag.allowed) { dragEvent(drag.target, "drop", x, y, "readonly", true); effect = drag.data.dropEffect; }
+      else if (drag.target) dragEvent(drag.target, "dragleave", x, y, "protected", false);
+      drag.target = null;
+      if (!drag.source) drag = null;
+      return effect;
+    }
+    if (phase === "end") {
+      if (drag && drag.source) {
+        drag.data.dropEffect = extra || "none";
+        dragEvent(drag.source, "dragend", x, y, "protected", false);
+      }
+      drag = null;
+      return "";
+    }
     if (phase === "fileover" || phase === "filedrop") {
       if (!drag) {
         drag = { source: null, data: new DataTransfer(), target: null, allowed: false };
         // (What is coming is not known until it is dropped: that it is files is.)
         dragData.get(drag.data).files.push(new File([], ""));
       }
-      if (phase === "filedrop") { const held = dragData.get(drag.data).files; held.length = 0; held.push(...files); }
+      if (phase === "filedrop") { const held = dragData.get(drag.data).files; held.length = 0; held.push(...extra); }
       const allowed = dragOver(target, x, y);
-      if (phase !== "filedrop") return allowed;
-      if (dragEnd(x, y, true)) return true;
+      if (phase !== "filedrop") return allowed ? "yes" : "";
+      if (drag.target && drag.allowed) { dragEvent(drag.target, "drop", x, y, "readonly", true); drag = null; return "copy"; }
+      if (drag.target) dragEvent(drag.target, "dragleave", x, y, "protected", false);
+      drag = null;
       // (A file input that a page did not stop takes what is dropped on it.)
       const input = target instanceof HTMLLabelElement ? target.control : target;
-      if (!allowed && input instanceof HTMLInputElement && typeOf(input) === "file" && !disabledNow(input) && files.length) {
-        stateOf(input).files = listOf(input.multiple ? files : [files[0]]);
+      if (input instanceof HTMLInputElement && typeOf(input) === "file" && !disabledNow(input) && extra.length) {
+        stateOf(input).files = listOf(input.multiple ? extra : [extra[0]]);
         formChanged(input);
         input.dispatchEvent(trusted(new Event("input", { bubbles: true, composed: true })));
         input.dispatchEvent(trusted(new Event("change", { bubbles: true })));
-        return true;
+        return "copy";
       }
-      return false;
     }
-    if (phase === "fileleave") { if (drag && !drag.source) dragEnd(x, y, false); return false; }
-    return false;
+    return "";
   });
   // ---- The clipboard (https://w3c.github.io/clipboard-apis/): copy, cut and paste events, document.execCommand and navigator.clipboard. ----
   const clipboardEvent = (target, type, text) => {

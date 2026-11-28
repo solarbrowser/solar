@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="margin:8px;font:15px sans-serif;user-select:none">
+<style>.column{display:inline-block;vertical-align:top;width:180px;height:70px;padding:6px;margin-right:12px;border:2px solid #8886;border-radius:8px}.card{padding:4px 10px;margin-bottom:4px;background:#f6a53b55;border-radius:6px}</style>
+<div class="column" id="left"><div class="card" draggable="true" id="inner">card in the frame</div></div><div class="column" id="right"></div>
+<script>
+  const say = (text) => parent.postMessage(text, "*");
+  const card = document.getElementById("inner");
+  card.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", "inner"); say("frame dragstart"); });
+  card.addEventListener("dragend", (e) => say("frame dragend " + e.dataTransfer.dropEffect));
+  for (const column of document.querySelectorAll(".column")) {
+    column.addEventListener("dragover", (e) => e.preventDefault());
+    column.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const id = e.dataTransfer.getData("text/plain"), own = document.getElementById(id);
+      if (own) column.appendChild(own);
+      else { const copy = document.createElement("div"); copy.className = "card"; copy.textContent = id + " from the page"; column.appendChild(copy); }
+      say("frame drop " + id + " in " + column.id);
+    });
+  }
+</script>

@@ -19,6 +19,7 @@
 <p style="height:24px;margin:0 0 12px"><a id="link" href="https://example.org/">a link to drag</a></p>
 <div class="box" id="drop">drop the link, or files, here</div>
 <p style="height:32px;margin:0 0 8px"><input type="file" id="file" multiple></p>
+<iframe src="dragdrop-frame.html" style="width:460px;height:110px;border:1px solid #8886;display:block;margin-bottom:8px"></iframe>
 <pre id="log"></pre>
 <script>
   const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("DD " + text); };
@@ -53,5 +54,6 @@
       for (const f of e.dataTransfer.files) f.text().then((t) => log("file " + f.name + " " + f.size + " bytes '" + f.type + "': " + t.slice(0, 30).trim()));
     } else log("dropped text " + e.dataTransfer.getData("text/uri-list"));
   });
+  addEventListener("message", (e) => log(e.data));
   document.getElementById("file").addEventListener("change", (e) => log("input has " + Array.from(e.target.files, (f) => f.name).join(", ")));
 </script>

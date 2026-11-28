@@ -812,6 +812,23 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             SDL_PushEvent(&drop);
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
           }
+        } else if (step.rfind("down:", 0) == 0 || step.rfind("up:", 0) == 0) {
+          // down:x,y and up:x,y: the left button alone, for a picture in the middle of a drag.
+          const bool down = step[0] == 'd';
+          float x = 0, y = 0;
+          std::sscanf(step.c_str() + (down ? 5 : 3), "%f,%f", &x, &y);
+          SDL_Event motion{};
+          motion.type = SDL_EVENT_MOUSE_MOTION;
+          motion.motion.x = x;
+          motion.motion.y = y;
+          SDL_PushEvent(&motion);
+          SDL_Event press{};
+          press.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+          press.button.button = SDL_BUTTON_LEFT;
+          press.button.down = down;
+          press.button.x = x;
+          press.button.y = y;
+          SDL_PushEvent(&press);
         } else if (step.rfind("drag:", 0) == 0) {
           // drag:x1,y1,x2,y2: the button goes down at the first place, the pointer goes to the second in steps, and the button is let go.
           float x1 = 0, y1 = 0, x2 = 0, y2 = 0;

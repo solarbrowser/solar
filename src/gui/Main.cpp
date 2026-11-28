@@ -2424,7 +2424,13 @@ int PageMain(Shared& shared, int argc, char** argv) {
   bool pageSelecting = false;
   // A drag and drop: what was pressed with the left button and has not moved far yet (it may be draggable), and whether one is going on.
   solar::dom::Element* dragCandidate = nullptr;
+  solar::dom::Document* dragCandidateDoc = nullptr;  // the document it is in (the page's, or a frame's)
+  double candidateX = 0, candidateY = 0;             // where it was pressed, in that document
   bool dragging = false;
+  solar::dom::Document* dragFrom = nullptr;  // the document a drag began in, and what it carries
+  solar::dom::Document* dragAt = nullptr;    // the one under the pointer that has heard of it (a drag, or files from outside)
+  std::string dragCarries;
+  solar::dom::Element* dragGhost = nullptr;
   solar::dom::Node* pageAnchor = nullptr;
   uint32_t pageAnchorOffset = 0;
   double pressStartX = 0, pressStartY = 0;
@@ -2567,18 +2573,6 @@ int PageMain(Shared& shared, int argc, char** argv) {
   bool pointerKnown = false, hoverStale = false;
   bool suppressText = false;  // a script cancelled the key that is about to give a character
   Clock::time_point lastScrollInput = Clock::now() - std::chrono::seconds(10);
-  // (Files dropped from outside come when they have been read: to what is under where they were let go.)
-  const auto dropFiles = [&](int x, int y, const std::function<Quanta::Value(Quanta::Context&)>& make) {
-    solar::layout::Tree* tree = currentTree();
-    if (!tree || !document) return;
-    const std::vector<solar::dom::Element*> elements = solar::layout::ElementsAtPoint(*tree, x, y);
-    solar::html::RunInRealm(*realm, [&] {
-      const Quanta::Value files = make(realm->GetContext());
-      solar::html::DispatchDrag(document, "filedrop", elements.empty() ? nullptr : elements.front(), x, y, &files);
-    });
-    dirty = true;
-  };
-  solar::gui::SetDropHandler(dropFiles);
   const auto updateHover = [&] {
     hoverStale = false;
     if (!pointerKnown) return;
@@ -2634,6 +2628,107 @@ int PageMain(Shared& shared, int argc, char** argv) {
     }
     return chain;
   };
+  // ---- Drag and drop ----
+  // The document under a point (the page's, or the innermost frame's), what is there, and the point as that document has it.
+  struct DragPlace {
+    solar::dom::Document* doc = nullptr;
+    qe::Realm* realm = nullptr;
+    solar::dom::Element* element = nullptr;
+    double x = 0, y = 0;
+  };
+  const auto dragPlaceAt = [&](double px, double py) -> DragPlace {
+    const std::vector<FrameHit> chain = frameChainAt(px, py);
+    solar::layout::Tree* tree = chain.empty() ? currentTree() : chain.back().tree;
+    if (!tree) return {};
+    DragPlace place{document, realm, nullptr, px, py};
+    if (!chain.empty()) place = {chain.back().doc, chain.back().realm, nullptr, chain.back().x, chain.back().y};
+    const std::vector<solar::dom::Element*> elements = solar::layout::ElementsAtPoint(*tree, place.x, place.y);
+    if (!elements.empty()) place.element = elements.front();
+    return place;
+  };
+  // The realm of a document that is still the page's or a frame's of it: a document kept over events is not read before it is found again (its frame may be gone).
+  const auto dragRealmOf = [&](const solar::dom::Document* wanted) -> qe::Realm* {
+    std::function<qe::Realm*(solar::dom::Document*, qe::Realm*, int)> find = [&](solar::dom::Document* doc, qe::Realm* its, int depth) -> qe::Realm* {
+      if (doc == wanted) return its;
+      if (depth < 4) {
+        for (solar::dom::Element* frame : *solar::dom::IframeElementsOf(doc)) {
+          solar::dom::Document* inner = frame->contentDocument;
+          if (!inner || inner->frameElement != frame || !inner->realm) continue;
+          if (qe::Realm* found = find(inner, inner->realm, depth + 1)) return found;
+        }
+      }
+      return nullptr;
+    };
+    return document ? find(document, realm, 0) : nullptr;
+  };
+  const auto dragCall = [&](solar::dom::Document* doc, const char* phase, solar::dom::Element* target, double x, double y, const std::string& extra) {
+    std::string answer;
+    if (qe::Realm* its = doc ? dragRealmOf(doc) : nullptr) solar::html::RunInRealm(*its, [&] { answer = solar::html::DispatchDrag(doc, phase, target, x, y, extra); });
+    return answer;
+  };
+  const auto leaveDrag = [&] { dragCall(dragAt, "leave", nullptr, 0, 0, ""); };
+  const auto startDrag = [&] {
+    solar::dom::Element* const from = dragCandidate;
+    dragCandidate = nullptr;
+    dragCarries = dragCall(dragCandidateDoc, "start", from, candidateX, candidateY, "");
+    if (dragCarries.empty()) return;
+    dragging = true;
+    dragFrom = dragCandidateDoc;
+    dragAt = nullptr;
+    dragField = nullptr;
+    dragRange = nullptr;
+    pageSelecting = false;
+    solar::dom::SetPressedElement(dragFrom, nullptr);
+    if (qe::Realm* its = dragRealmOf(dragFrom)) solar::html::RunInRealm(*its, [&] { solar::html::ClearSelection(dragFrom); });
+    // (The ghost is of the nearest thing that is dragged, as the page's script picks it.)
+    for (solar::dom::Node* n = from; n && n->IsElement(); n = n->parentNode) {
+      solar::dom::Element* element = static_cast<solar::dom::Element*>(n);
+      const solar::dom::Attr* says = element->FindAttribute("", "draggable");
+      if ((says && says->value == "true") || ((!says || says->value != "false") && element->IsHtml("img"))) {
+        dragGhost = element;
+        break;
+      }
+    }
+    dirty = true;
+  };
+  const auto moveDrag = [&] {
+    updateHover();
+    const DragPlace place = dragPlaceAt(pointerX, pointerY);
+    if (dragAt && dragAt != place.doc) leaveDrag();
+    dragAt = place.doc;
+    dragCall(dragFrom, "tick", nullptr, pointerX, pointerY, "");
+    dragCall(place.doc, "over", place.element, place.x, place.y, dragCarries);
+    solar::paint::SetDragGhost(dragGhost, pointerX - pressStartX, pointerY - pressStartY);
+    dirty = true;
+  };
+  const auto endDrag = [&](bool drop) {
+    std::string effect = "none";
+    if (drop) {
+      moveDrag();
+      const DragPlace place = dragPlaceAt(pointerX, pointerY);
+      effect = dragCall(place.doc, "drop", place.element, place.x, place.y, "");
+    } else {
+      leaveDrag();
+    }
+    dragCall(dragFrom, "end", nullptr, pointerX, pointerY, effect);
+    dragging = false;
+    dragFrom = dragAt = nullptr;
+    dragGhost = nullptr;
+    solar::paint::SetDragGhost(nullptr, 0, 0);
+    dirty = true;
+  };
+  // (Files dropped from outside come when they have been read: to what is under where they were let go.)
+  const auto dropFiles = [&](int x, int y, const std::function<Quanta::Value(Quanta::Context&)>& make) {
+    const DragPlace place = dragPlaceAt(x, y);
+    if (!place.doc) return;
+    solar::html::RunInRealm(*place.realm, [&] {
+      const Quanta::Value files = make(place.realm->GetContext());
+      solar::html::DispatchDrag(place.doc, "filedrop", place.element, place.x, place.y, &files);
+    });
+    dragAt = nullptr;
+    dirty = true;
+  };
+  solar::gui::SetDropHandler(dropFiles);
   // A link clicked in the page of a frame goes where its target says: the frame itself (no target, _self, or the name of a frame, which is taken to be it),
   // the page above it (_parent) or the window (_top). A link that opens a window of its own (_blank) goes nowhere: there are no other windows.
   const auto followFrameLink = [&](const std::vector<FrameHit>& chain, size_t at, solar::dom::Element* from) {
@@ -2702,6 +2797,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   // The frame a press began in (the release and the click go to it).
   FrameHit framePress;
   solar::dom::Element* framePressElement = nullptr;
+  solar::dom::Element* frameCandidate = nullptr;  // what was pressed in a frame and may be dragged
   // The page that has the keyboard: the one whose focused element is a frame, down the chain; the document itself when its focus is not in a frame.
   const auto keyboardDocument = [&]() -> solar::dom::Document* {
     solar::dom::Document* doc = document;
@@ -2872,11 +2968,11 @@ int PageMain(Shared& shared, int argc, char** argv) {
           suppressText = false;
           caretReset();
           if (dragging && event.key.key == SDLK_ESCAPE) {
-            dragging = false;
+            endDrag(false);
             pressTarget = nullptr;
+            framePressElement = nullptr;
+            framePress = FrameHit{};
             swallowRelease = true;
-            solar::html::RunInRealm(*realm, [&] { solar::html::DispatchDrag(document, "cancel", nullptr, pointerX, pointerY); });
-            dirty = true;
             break;
           }
           if (solar::dom::Document* typing = keyboardDocument(); typing && typing != document && typing->realm && typing->DocumentElement()) {
@@ -3113,22 +3209,10 @@ int PageMain(Shared& shared, int argc, char** argv) {
             break;
           }
           if (dragCandidate && !dragging && (std::fabs(pointerX - pressStartX) > 4 || std::fabs(pointerY - pressStartY) > 4)) {
-            solar::dom::Element* from = dragCandidate;
-            dragCandidate = nullptr;
-            solar::html::RunInRealm(*realm, [&] { dragging = solar::html::DispatchDrag(document, "start", from, pressStartX, pressStartY); });
-            if (dragging) {
-              dragField = nullptr;
-              dragRange = nullptr;
-              pageSelecting = false;
-              solar::dom::SetPressedElement(document, nullptr);
-              solar::html::RunInRealm(*realm, [&] { solar::html::ClearSelection(document); });
-              dirty = true;
-            }
+            startDrag();
           }
           if (dragging) {
-            updateHover();
-            solar::html::RunInRealm(*realm, [&] { solar::html::DispatchDrag(document, "over", document->hoverElement, pointerX, pointerY); });
-            dirty = true;
+            moveDrag();
             break;
           }
           if (dragField) {
@@ -3165,16 +3249,21 @@ int PageMain(Shared& shared, int argc, char** argv) {
           }
           break;
         }
-        case SDL_EVENT_DROP_POSITION:
+        case SDL_EVENT_DROP_POSITION: {
           pointerX = event.drop.x;
           pointerY = event.drop.y;
           pointerKnown = true;
           updateHover();
-          solar::html::RunInRealm(*realm, [&] { solar::html::DispatchDrag(document, "fileover", document->hoverElement, pointerX, pointerY); });
+          const DragPlace place = dragPlaceAt(pointerX, pointerY);
+          if (dragAt && dragAt != place.doc) leaveDrag();
+          dragAt = place.doc;
+          if (place.doc) solar::html::RunInRealm(*place.realm, [&] { solar::html::DispatchDrag(place.doc, "fileover", place.element, place.x, place.y); });
           dirty = true;
           break;
+        }
         case SDL_EVENT_DROP_COMPLETE:
-          solar::html::RunInRealm(*realm, [&] { solar::html::DispatchDrag(document, "fileleave", nullptr, pointerX, pointerY); });
+          leaveDrag();
+          dragAt = nullptr;
           dirty = true;
           break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN: {
@@ -3201,6 +3290,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           }
           updateHover();
           pressTarget = document->hoverElement;
+          frameCandidate = nullptr;
           framePressElement = nullptr;
           framePress = FrameHit{};
           if (pressTarget && pressTarget->IsHtml("iframe")) {
@@ -3223,8 +3313,17 @@ int PageMain(Shared& shared, int argc, char** argv) {
                   }
                 }
                 solar::dom::Element* target = framePressElement;
-                solar::html::RunInRealm(*hit.realm, [&] { solar::html::DispatchPointer(hit.doc, target, "mousedown", hit.x, hit.y, button, 1 << button); });
+                bool proceed = true;
+                solar::html::RunInRealm(*hit.realm, [&] { proceed = solar::html::DispatchPointer(hit.doc, target, "mousedown", hit.x, hit.y, button, 1 << button); });
                 if (event.button.button == SDL_BUTTON_LEFT) solar::dom::SetPressedElement(hit.doc, target);
+                if (proceed && event.button.button == SDL_BUTTON_LEFT) {
+                  frameCandidate = target;
+                  dragCandidateDoc = hit.doc;
+                  candidateX = hit.x;
+                  candidateY = hit.y;
+                  pressStartX = pointerX;
+                  pressStartY = pointerY;
+                }
                 dirty = true;
               }
             }
@@ -3237,6 +3336,10 @@ int PageMain(Shared& shared, int argc, char** argv) {
             swallowRelease = true;
             break;
           }
+          if (frameCandidate) {
+            // (A press in a frame: what may be dragged is in the frame's document, not the frame.)
+            dragCandidate = frameCandidate;
+          }
           if (pressTarget) {
             bool proceed = true;
             document->focusByKeyboard = false;
@@ -3244,9 +3347,12 @@ int PageMain(Shared& shared, int argc, char** argv) {
             dirty = true;  // (a script may have changed the page for any button: the right one too)
             // (A script may have taken the element away.)
             if (proceed && event.button.button == SDL_BUTTON_LEFT && document->hoverElement) solar::dom::SetPressedElement(document, document->hoverElement);
-            dragCandidate = proceed && event.button.button == SDL_BUTTON_LEFT && pressCount < 2 ? pressTarget : nullptr;
-            pressStartX = pointerX;
-            pressStartY = pointerY;
+            if (!frameCandidate) {
+              dragCandidate = proceed && event.button.button == SDL_BUTTON_LEFT && pressCount < 2 ? pressTarget : nullptr;
+              dragCandidateDoc = document;
+              candidateX = pressStartX = pointerX;
+              candidateY = pressStartY = pointerY;
+            }
             if (proceed && event.button.button == SDL_BUTTON_LEFT && pressTarget) {
               // Presses close together on one place are a double and a triple click.
               const auto now = Clock::now();
@@ -3357,17 +3463,13 @@ int PageMain(Shared& shared, int argc, char** argv) {
           dragCandidate = nullptr;
           if (dragging) {
             // (The release of a drag is a drop: no mouseup, and no click.)
-            dragging = false;
             pointerX = event.button.x;
             pointerY = event.button.y;
-            updateHover();
-            solar::html::RunInRealm(*realm, [&] {
-              solar::html::DispatchDrag(document, "over", document->hoverElement, pointerX, pointerY);
-              solar::html::DispatchDrag(document, "drop", document->hoverElement, pointerX, pointerY);
-            });
+            endDrag(true);
             pressTarget = nullptr;
+            framePressElement = nullptr;
+            framePress = FrameHit{};
             pageSelecting = false;
-            dirty = true;
             break;
           }
           if (dragField) dragField = nullptr;

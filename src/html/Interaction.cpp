@@ -242,12 +242,18 @@ void ClearSelection(dom::Document* document) {
   CallHelper(document, "clearSelection", nullptr, 0);
 }
 
-bool DispatchDrag(dom::Document* document, const char* phase, dom::Element* target, double x, double y, const Quanta::Value* files) {
-  if (!document || !document->context) return false;
+std::string DispatchDrag(dom::Document* document, const char* phase, dom::Element* target, double x, double y, const Quanta::Value* extra) {
+  if (!document || !document->context) return std::string();
   Context& ctx = *document->context;
-  Value arguments[] = {qe::FromUtf8(ctx, phase), target ? qe::FromObject(target) : qe::Null(), qe::FromNumber(x), qe::FromNumber(y), files ? *files : qe::Undefined()};
+  Value arguments[] = {qe::FromUtf8(ctx, phase), target ? qe::FromObject(target) : qe::Null(), qe::FromNumber(x), qe::FromNumber(y), extra ? *extra : qe::Undefined()};
   const Value result = CallHelper(document, "drag", arguments, 5);
-  return !qe::IsUndefined(result) && qe::ToBoolean(result);
+  return qe::IsString(result) ? qe::ToWtf8(ctx, result) : std::string();
+}
+
+std::string DispatchDrag(dom::Document* document, const char* phase, dom::Element* target, double x, double y, const std::string& extra) {
+  if (!document || !document->context) return std::string();
+  const Value text = qe::FromWtf8(*document->context, extra);
+  return DispatchDrag(document, phase, target, x, y, &text);
 }
 
 std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Element* target, const char* type, const std::string& text) {
