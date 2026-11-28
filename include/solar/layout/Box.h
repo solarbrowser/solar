@@ -234,6 +234,14 @@ struct Box {
   double ContentHeight() const { return height - border.Vertical() - padding.Vertical(); }
 };
 
+// Whether the box is painted as a stacking context: what its style says, and a flex or grid item with a z-index, positioned or not (the style alone does not know it is one).
+inline bool IsStackingContext(const Box& box) {
+  if (box.style->stackingContext) return true;
+  if (!box.parent || !box.parent->style || box.style->zIndex.empty() || box.style->zIndex == "auto") return false;
+  const Display display = box.parent->style->display;
+  return display == Display::Flex || display == Display::InlineFlex || display == Display::Grid || display == Display::InlineGrid;
+}
+
 // The layout of a document.
 inline uint64_t NextTreeSerial() {
   static uint64_t last = 0;

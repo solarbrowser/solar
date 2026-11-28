@@ -1713,7 +1713,7 @@ class Painter {
           ensure();
           PaintText(owner, item, origin);
         } else if (item.kind == LineItem::Kind::Atomic && item.box) {
-          PaintStackingChild(*item.box);
+          PaintStackingChild(*item.box, !layout::IsStackingContext(*item.box));
           ensured = false;  // (what is painted of it leaves the clips as they are for it)
         }
       }
@@ -1845,7 +1845,24 @@ class Painter {
   };
 
   // `parentAbs` is where the border box of `parent` is, `blockAbs` where that of the block it is in (or it) is.
-  void Collect(const Box& parent, const Rect& parentAbs, const Rect& blockAbs, Lists& lists) {
+  // The positioned descendants of a box that is only painted as if it were a stacking context belong to the context above it.
+  void Hoist(const Box& parent, Lists& lists) {
+    for (const auto& child : parent.children) {
+      const Box& c = *child;
+      if (!c.style) continue;
+      const bool context = layout::IsStackingContext(c);
+      if (c.kind == Box::Kind::Block && !c.inlineLevel && (Positioned(c) || context)) AddByZ(c, lists);
+      if (!context) Hoist(c, lists);
+    }
+  }
+
+  static void AddByZ(const Box& c, Lists& lists) {
+    const int z = ZIndexOf(c);
+    (z < 0 ? lists.negative : z > 0 ? lists.positive : lists.zero).push_back({z, &c});
+  }
+
+  // (`pseudo`: of a box that is positioned without a z-index, floats or is an atomic inline.)
+  void Collect(const Box& parent, const Rect& parentAbs, const Rect& blockAbs, Lists& lists, bool pseudo) {
     // (The text of a text area is drawn by the control from its value, not from the text it was made with.)
     const bool areaText = parent.formControl && parent.element() && parent.element()->IsHtml("textarea");
     if (parent.kind == Box::Kind::Block && parent.hasInlineContent && !parent.lines.empty() && !areaText) lists.inlineOwners.push_back({&parent, parentAbs});
@@ -1853,32 +1870,36 @@ class Painter {
       const Box& c = *child;
       if (!c.style) continue;
       if (c.kind == Box::Kind::Block) {
+        const bool context = layout::IsStackingContext(c);
         if (c.inlineLevel) {
-          // An atomic inline is painted with the line it is in; what is positioned in it is its own.
+          // An atomic inline is painted with the line it is in.
+          if (!pseudo && !context) Hoist(c, lists);
           continue;
         }
-        if (Positioned(c) || c.style->stackingContext) {
-          const int z = ZIndexOf(c);
-          (z < 0 ? lists.negative : z > 0 ? lists.positive : lists.zero).push_back({z, &c});
+        if (Positioned(c) || context) {
+          if (pseudo) continue;
+          AddByZ(c, lists);
+          if (!context) Hoist(c, lists);
           continue;
         }
         if (c.style->IsFloating()) {
           lists.floats.push_back(&c);
+          if (!pseudo) Hoist(c, lists);
           continue;
         }
         if (c.outsideMarker && !c.hasInlineContent && c.children.empty()) continue;
         const Rect childAbs{c.x + parentAbs.x, c.y + parentAbs.y, c.width, c.height};
         lists.blocks.push_back({&c, childAbs});
-        Collect(c, childAbs, childAbs, lists);
+        Collect(c, childAbs, childAbs, lists, pseudo);
       } else if (c.kind == Box::Kind::Inline) {
         const Rect inlineAbs{c.x + blockAbs.x, c.y + blockAbs.y, c.width, c.height};
-        Collect(c, inlineAbs, blockAbs, lists);  // (what is positioned or floating in an inline box)
+        Collect(c, inlineAbs, blockAbs, lists, pseudo);  // (what is positioned or floating in an inline box)
       }
     }
   }
 
   // The effects of a box on what is painted of it, then the box as a stacking context (its own, or for the purpose of the one it is in).
-  void PaintStackingChild(const Box& box) {
+  void PaintStackingChild(const Box& box, bool pseudo = false) {
     if (!box.style || box.kind != Box::Kind::Block) return;
     EnsureClipsFor(box);
     const Rect absolute = layout::AbsoluteBorderBox(box);
@@ -1928,7 +1949,7 @@ class Painter {
     }
     if (!masks.empty()) list_->items.push_back(PushMask{});
     frames_.push_back(Frame{clipStack_.size()});
-    PaintContext(box);
+    PaintContext(box, pseudo);
     EnsureClips({});
     frames_.pop_back();
     if (!masks.empty()) {
@@ -1951,9 +1972,9 @@ class Painter {
     if (layer) list_->items.push_back(PopLayer{});
   }
 
-  void PaintContext(const Box& root) {
+  void PaintContext(const Box& root, bool pseudo = false) {
     const size_t outlinesFrom = outlines_.size();
-    PaintContextContents(root);
+    PaintContextContents(root, pseudo);
     // Outlines are over everything of the context.
     if (outlines_.size() > outlinesFrom) {
       EnsureClipsFor(root);
@@ -1962,7 +1983,7 @@ class Painter {
     }
   }
 
-  void PaintContextContents(const Box& root) {
+  void PaintContextContents(const Box& root, bool pseudo) {
     if (root.style && root.style->visibility == layout::Visibility::Visible) {
       EnsureClipsFor(root);
       PaintDecoration(root, layout::AbsoluteBorderBox(root), true, true);
@@ -1970,7 +1991,7 @@ class Painter {
     Lists lists;
     {
       const Rect rootAbs = layout::AbsoluteBorderBox(root);
-      Collect(root, rootAbs, rootAbs, lists);
+      Collect(root, rootAbs, rootAbs, lists, pseudo);
     }
     const auto inside = [&](const Box& b) { EnsureClipsFor(b); };
     const auto byZ = [](const std::pair<int, const Box*>& a, const std::pair<int, const Box*>& b) { return a.first < b.first; };
@@ -1984,11 +2005,11 @@ class Painter {
       inside(*placed.box);
       PaintDecoration(*placed.box, absolute, true, true);
     }
-    for (const Box* f : lists.floats) PaintStackingChild(*f);
+    for (const Box* f : lists.floats) PaintStackingChild(*f, true);
     for (const Placed& o : lists.inlineOwners) {
       PaintLines(*o.box, o.absolute);
     }
-    for (const auto& z : lists.zero) PaintStackingChild(*z.second);
+    for (const auto& z : lists.zero) PaintStackingChild(*z.second, !layout::IsStackingContext(*z.second));
     for (const auto& p : lists.positive) PaintStackingChild(*p.second);
   }
 

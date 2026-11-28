@@ -860,24 +860,46 @@ int ZOf(const Box& b) {
   return std::atoi(z.c_str());
 }
 
-// Boxes in the order they are painted, bottom first, for the stacking context (or pseudo one) rooted at `root`.
-void PaintOrder(const Box& root, std::vector<const Box*>& out) {
+// Boxes in the order they are painted, bottom first, for the stacking context rooted at `root`; with `pseudo`, for a box that is only painted as if it were one (positioned
+// without a z-index, a float, an atomic inline), whose positioned descendants belong to the context above.
+void PaintOrder(const Box& root, std::vector<const Box*>& out, bool pseudo = false) {
   std::vector<std::pair<int, const Box*>> negative, positive;
   std::vector<const Box*> zero, blocks, floats, inlines;
-  std::vector<const Box*> stack;
+  const auto place = [&](const Box& c, bool context) {
+    const int z = ZOf(c);
+    if (z < 0 && context) negative.push_back({z, &c});
+    else if (z > 0 && context) positive.push_back({z, &c});
+    else zero.push_back(&c);
+  };
+  // The positioned descendants of a box that is no context of its own.
+  const std::function<void(const Box&)> hoist = [&](const Box& b) {
+    for (const auto& childPtr : b.children) {
+      const Box& c = *childPtr;
+      const bool context = IsStackingContext(c);
+      if (c.kind == Box::Kind::Block && c.inlineLevel) {
+        if (!context) hoist(c);
+        continue;
+      }
+      if (IsPositionedBox(c) || context) place(c, context);
+      if (!context) hoist(c);
+    }
+  };
   const std::function<void(const Box&)> walk = [&](const Box& b) {
     for (const auto& childPtr : b.children) {
       const Box& c = *childPtr;
-      const bool context = c.style->stackingContext;
+      const bool context = IsStackingContext(c);
       if (IsPositionedBox(c) || context) {
-        const int z = ZOf(c);
-        if (z < 0 && context) negative.push_back({z, &c});
-        else if (z > 0 && context) positive.push_back({z, &c});
-        else zero.push_back(&c);
+        if (pseudo) continue;
+        place(c, context);
+        if (!context) hoist(c);
         continue;
       }
-      if (c.style->IsFloating()) { floats.push_back(&c); continue; }
-      if (c.kind == Box::Kind::Block && c.inlineLevel) { inlines.push_back(&c); continue; }  // an atomic inline paints as a whole
+      const bool atomic = c.kind == Box::Kind::Block && c.inlineLevel;
+      if (c.style->IsFloating() || atomic) {
+        (c.style->IsFloating() ? floats : inlines).push_back(&c);  // an atomic inline paints as a whole
+        if (!pseudo) hoist(c);
+        continue;
+      }
       if (c.kind == Box::Kind::Block) blocks.push_back(&c);
       else inlines.push_back(&c);
       walk(c);
@@ -889,12 +911,12 @@ void PaintOrder(const Box& root, std::vector<const Box*>& out) {
   std::stable_sort(positive.begin(), positive.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
   for (const auto& n : negative) PaintOrder(*n.second, out);
   for (const Box* b : blocks) out.push_back(b);
-  for (const Box* f : floats) PaintOrder(*f, out);
+  for (const Box* f : floats) PaintOrder(*f, out, true);
   for (const Box* i : inlines) {
-    if (i->kind == Box::Kind::Block) PaintOrder(*i, out);
+    if (i->kind == Box::Kind::Block) PaintOrder(*i, out, !IsStackingContext(*i));
     else out.push_back(i);
   }
-  for (const Box* z : zero) PaintOrder(*z, out);
+  for (const Box* z : zero) PaintOrder(*z, out, !IsStackingContext(*z));
   for (const auto& p : positive) PaintOrder(*p.second, out);
 }
 
