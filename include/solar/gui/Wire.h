@@ -39,6 +39,8 @@ enum class ToRenderer : uint8_t {
   // The files the user picked for a Dialog of the kind PickFiles, in pieces (U32 id, U8 PickedPart, then what the part has). Only these: the page's process reads no files.
   Picked = 40,
   WindowEvent = 42,
+  // A picture of a camera the page opened (U32 stream, I32 width, I32 height, then B, G, R, A in memory).
+  Camera = 44,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -66,6 +68,8 @@ enum class ToBrowser : uint8_t {
   // What a page does to a window it opened, or to the one that opened it (U32 tab, 0 for its own; U8 WindowOp; String a, String b): a message (its data, the origin it is
   // for), closing, an address to go to. The browser knows which tabs opened which and does nothing for others.
   WindowOp = 69,
+  // The page is done with a camera (U32 stream).
+  CameraClose = 70,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).
@@ -77,7 +81,9 @@ constexpr uint8_t kWindowMessage = 0, kWindowClosed = 1;
 // (ClipboardRead is answered only to an origin that was allowed "clipboard-read", with what the clipboard holds.)
 // (OpenOpener: window.open with a window to talk to, String text the address or empty, String value the origin of the frame that asks; the answer is the new tab's number.
 // Opener: the number of the tab that opened this one, or 0.)
-enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles, ClipboardRead, OpenOpener, Opener };
+// (OpenCamera, String text the device or empty: answered only to an origin that was allowed "camera", with the stream's number, or false with a DOMException's name.
+// Cameras: the devices, a line "id\tlabel" each; the labels only to an origin that was allowed.)
+enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles, ClipboardRead, OpenOpener, Opener, OpenCamera, Cameras };
 constexpr size_t kMaxClipboard = size_t{4} << 20;
 // A file begins (String name, String type, U64 when it was changed, in milliseconds); more of its bytes (String); all there is (bool: false where nothing was picked).
 enum class PickedPart : uint8_t { File = 0, Bytes = 1, End = 2 };

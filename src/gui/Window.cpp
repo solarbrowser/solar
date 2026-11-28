@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/gui/Capture.h"
 #include "solar/gui/Location.h"
 #include "solar/gui/Window.h"
 
@@ -44,7 +45,7 @@ struct Message {
   std::string bytes;
   int fd = -1;
 };
-constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA;
+constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListCameras = 0xF8;
 
 // What the window knows of one page's process: the pictures it can make, mapped to be read.
 struct View {
@@ -145,6 +146,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   events.shown = [&](uint32_t host) { push(Message{host, kShown, "", -1}); };
   // A download is asked about: the window asks the user where it is to be kept (the number is in `host`, the suggested path in the bytes).
   events.askSave = [&](uint32_t id, const std::string& suggested) { push(Message{id, kAskSave, suggested, -1}); };
+  events.openCamera = [&](uint32_t host, uint32_t request, const std::string& device) { push(Message{host, kOpenCamera, std::to_string(request) + "\t" + device, -1}); };
+  events.listCameras = [&](uint32_t host, uint32_t request, bool named) { push(Message{host, kListCameras, std::to_string(request) + "\t" + (named ? "1" : "0"), -1}); };
   events.readClipboard = [&](uint32_t host, uint32_t request) { push(Message{host, kReadClipboard, std::to_string(request), -1}); };
   events.pickFiles = [&](uint32_t host, uint32_t request, const std::string& accept, bool multiple) {
     push(Message{host, kPickFiles, std::to_string(request) + "\t" + (multiple ? "1" : "0") + "\t" + accept, -1});
@@ -162,6 +165,9 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   std::map<uint32_t, Uint64> heardAt;  // the page, and when a stream of it last had something to play (SDL_GetTicks)
   std::map<uint32_t, bool> soundTold;  // what the interface was last told of the page
   std::map<uint64_t, Stream> audio;
+  // The cameras that run for pages, by the host and the stream's number.
+  std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<CameraCapture>> cameras;
+  uint32_t nextCamera = 1;
   SDL_TimerID audioTimer = 0;
   constexpr size_t kMostStreams = 16;
   const auto streamKey = [](uint32_t host, uint32_t id) { return (static_cast<uint64_t>(host) << 32) | id; };
@@ -263,6 +269,19 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     session.Broadcast(wire::ToRenderer::Resize, out.bytes());
     session.SendChrome(wire::ToRenderer::Resize, chromeGeometry());
   };
+  const auto closeCameras = [&](uint32_t host, uint32_t stream) {
+    bool left = false, closed = false;
+    for (auto it = cameras.begin(); it != cameras.end();) {
+      if (it->first.first == host && (!stream || it->first.second == stream)) {
+        it = cameras.erase(it);
+        closed = true;
+      } else {
+        left = left || it->first.first == host;
+        ++it;
+      }
+    }
+    if (closed && !left) session.SetCapturing(host, false);
+  };
   const auto stopAudioOf = [&](uint32_t host) {
     for (auto it = audio.begin(); it != audio.end();) it = (it->first >> 32) == host ? audio.erase(it) : std::next(it);
     heardAt.erase(host);
@@ -294,7 +313,44 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       views.erase(message.host);
       titles.erase(message.host);
       stopAudioOf(message.host);
+      closeCameras(message.host, 0);
       if (!message.bytes.empty() && message.bytes[0] != 0) running = false;
+      return;
+    }
+    if (message.type == kOpenCamera) {
+      const size_t tab = message.bytes.find('\t');
+      const uint32_t host = message.host, request = static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10));
+      const uint32_t stream = nextCamera++;
+      std::unique_ptr<CameraCapture> camera;
+      if (cameras.size() < 4) {
+        // (The device, and the size wanted: "id width height".)
+        std::string device;
+        int wide = 640, tall = 480;
+        std::stringstream wanted(message.bytes.substr(tab + 1));
+        std::getline(wanted, device, ' ');
+        wanted >> wide >> tall;
+        camera = CameraCapture::Start(device, std::clamp(wide, 16, 1920), std::clamp(tall, 16, 1080),
+            [&session, host, stream](int width, int height, const std::string& pixels) {
+              Writer out;
+              out.U32(stream);
+              out.I32(width);
+              out.I32(height);
+              out.String(pixels);
+              session.Send(host, wire::ToRenderer::Camera, out.bytes());
+            },
+            nullptr);
+      }
+      if (!camera) return session.DialogAnswered(host, request, false, "NotFoundError");
+      cameras[{host, stream}] = std::move(camera);
+      session.SetCapturing(host, true);
+      session.DialogAnswered(host, request, true, std::to_string(stream));
+      return;
+    }
+    if (message.type == kListCameras) {
+      const bool named = message.bytes.ends_with("\t1");
+      std::string list;
+      for (const CaptureDevice& device : Cameras()) list += device.id + "\t" + (named ? device.label : std::string()) + "\n";
+      session.DialogAnswered(message.host, static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10)), true, list);
       return;
     }
     if (message.type == kReadClipboard) {
@@ -441,6 +497,11 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         session.SetTitle(message.host, titles[message.host]);
         if (shown) SDL_SetWindowTitle(window, titles[message.host].c_str());
         break;
+      case wire::ToBrowser::CameraClose: {
+        const uint32_t stream = in.U32();
+        if (in.ok() && stream) closeCameras(message.host, stream);
+        break;
+      }
       case wire::ToBrowser::Clipboard:
         // (The page in front, or the interface: the address bar's own copy and cut.)
         if (shown || message.host == session.chrome()) SDL_SetClipboardText(message.bytes.c_str());

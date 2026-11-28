@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Camera</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/camera.html. With no camera, OBS Studio's "Start Virtual Camera" is one. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+  button { font: inherit; padding: 4px 12px; margin: 0 8px 8px 0; }
+  video, canvas { width: 320px; height: 240px; background: #8883; border-radius: 8px; vertical-align: top; margin-right: 8px; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 90px; white-space: pre-wrap; }
+</style>
+<p><button id="start">start the camera</button><button id="shot">take a picture</button><button id="stop">stop</button><button id="list">which cameras</button><button id="leave">leave (the camera must go off)</button></p>
+<p><video id="view" autoplay playsinline muted></video><canvas id="picture" width="320" height="240"></canvas></p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("CAM " + text); };
+  const view = document.getElementById("view"), picture = document.getElementById("picture").getContext("2d");
+  let stream = null;
+  view.addEventListener("loadedmetadata", () => log("video " + view.videoWidth + "x" + view.videoHeight));
+  document.getElementById("start").addEventListener("click", () => navigator.mediaDevices.getUserMedia({ video: true }).then((s) => {
+    stream = s;
+    view.srcObject = s;
+    log("got " + s.getTracks().map((t) => t.kind + " '" + t.label + "' " + t.readyState).join(", "));
+  }, (e) => log(e.name + ": " + e.message)));
+  document.getElementById("shot").addEventListener("click", () => {
+    picture.drawImage(view, 0, 0, 320, 240);
+    const data = picture.getImageData(0, 0, 320, 240).data;
+    let sum = 0, colors = new Set();
+    for (let i = 0; i < data.length; i += 4 * 97) { sum += data[i] + data[i + 1] + data[i + 2]; colors.add((data[i] >> 4) + "," + (data[i + 1] >> 4) + "," + (data[i + 2] >> 4)); }
+    log("picture taken: " + (sum ? "has light" : "all black") + ", " + colors.size + " shades");
+  });
+  document.getElementById("stop").addEventListener("click", () => { for (const t of stream ? stream.getTracks() : []) { t.stop(); log("stopped, " + t.readyState); } });
+  document.getElementById("leave").addEventListener("click", () => location.assign("camera.html?left"));
+  if (location.search) log("back, camera off");
+  document.getElementById("list").addEventListener("click", () => navigator.mediaDevices.enumerateDevices().then((d) => log(d.length + " camera(s): " + d.map((x) => x.kind + " '" + x.label + "'").join(", "))));
+</script>

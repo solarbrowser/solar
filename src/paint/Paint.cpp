@@ -1296,7 +1296,7 @@ class Painter {
     dom::Element* element = box.element();
     if (!element || !element->IsHtml("video")) return;
     DrawVideo item;
-    item.player = media::PlayerOf(element);
+    item.player = media::SourceOf(element);
     if (!box.imageUrl.empty()) item.poster = ImageFor(box.imageUrl);  // (the poster attribute, made absolute by layout)
     if (!item.player && !item.poster && media::CaptionsOf(element).empty()) return;
     item.controls = element->FindAttribute("controls") != nullptr;

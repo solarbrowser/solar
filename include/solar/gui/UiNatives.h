@@ -32,6 +32,8 @@ void DeliverPicked(const std::string& bytes);
 void SetDropHandler(std::function<void(int x, int y, const std::function<Quanta::Value(Quanta::Context&)>& files)> handler);
 // A WindowEvent as it came (the page's thread): given to the listener of the realm that opened the window, or the page's own.
 void DeliverWindowEvent(const std::string& bytes);
+// A picture of a camera (a Camera message; any thread).
+void DeliverCamera(const std::string& bytes);
 // The page is going: what waits is told no (any thread), and the callbacks of a realm are let go of (the page's thread).
 void EndDialogs();
 void ForgetDialogRealm(Quanta::Embed::Realm* realm);

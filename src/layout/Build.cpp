@@ -382,7 +382,7 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
         if (!poster->Value().empty()) box.imageUrl = AbsoluteAddress(poster->Value(), base);
       }
       // A video that has its first pictures is as large as they are.
-      if (auto player = media::PlayerOf(element)) {
+      if (auto player = media::SourceOf(element)) {
         const media::PlayerState state = player->State();
         if (state.videoWidth > 0 && state.videoHeight > 0) {
           box.naturalWidth = state.videoWidth;

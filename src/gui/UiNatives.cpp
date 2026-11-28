@@ -6,13 +6,16 @@
 
 #include "solar/gui/UiNatives.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include "solar/dom/NodeBindingsInternal.h"
 #include "solar/gui/Wire.h"
+#include "solar/media/Player.h"
 #include "solar/web/FetchBindingsInternal.h"
 
 namespace solar::gui {
@@ -196,6 +199,97 @@ Value WindowListen(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// A camera's pictures as a video element shows them: the latest one (the link's thread puts it, the drawing takes it).
+class LiveCamera final : public media::VideoSource {
+ public:
+  LiveCamera() { media::AddLivePictures(1); }
+  ~LiveCamera() override { End(); }
+  void End() {
+    if (!ended_.exchange(true)) media::AddLivePictures(-1);
+  }
+  void Put(std::shared_ptr<const media::VideoFrame> frame) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    frame_ = std::move(frame);
+  }
+  std::shared_ptr<const media::VideoFrame> Frame() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return frame_;
+  }
+  media::PlayerState State() override {
+    media::PlayerState state;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (frame_) {
+      state.readyState = media::kHaveEnoughData;
+      state.hasVideo = state.playing = true;
+      state.videoWidth = frame_->width;
+      state.videoHeight = frame_->height;
+    }
+    return state;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::shared_ptr<const media::VideoFrame> frame_;
+  std::atomic<bool> ended_{false};
+};
+std::mutex g_camerasMutex;
+std::map<uint32_t, std::shared_ptr<LiveCamera>> g_cameras;  // by the stream's number (under g_camerasMutex)
+uint64_t g_nextPicture = 1;
+
+std::shared_ptr<LiveCamera> CameraOf(uint32_t stream) {
+  std::lock_guard<std::mutex> lock(g_camerasMutex);
+  const auto found = g_cameras.find(stream);
+  return found == g_cameras.end() ? nullptr : found->second;
+}
+
+// __solarCameraShow(element or null, stream): the element shows the camera, or no longer does.
+Value CameraShow(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 2) return qe::Undefined();
+  dom::Element* element = dom::ThisElement(ctx, args[0]);
+  if (!element) {
+    ctx.clear_exception();
+    return qe::Undefined();
+  }
+  const uint32_t stream = static_cast<uint32_t>(args[1].to_number());
+  std::shared_ptr<LiveCamera> camera;
+  if (stream) {
+    std::lock_guard<std::mutex> lock(g_camerasMutex);
+    auto& slot = g_cameras[stream];
+    if (!slot) slot = std::make_shared<LiveCamera>();
+    camera = slot;
+  }
+  media::AttachLive(element, camera);
+  return qe::Undefined();
+}
+
+// [width, height] of the pictures that come, [0, 0] before the first.
+Value CameraSize(Context& ctx, Value, qe::Args args, Value) {
+  const std::shared_ptr<LiveCamera> camera = args.empty() ? nullptr : CameraOf(static_cast<uint32_t>(args[0].to_number()));
+  const media::PlayerState state = camera ? camera->State() : media::PlayerState{};
+  const Value size[] = {Value(static_cast<double>(state.videoWidth)), Value(static_cast<double>(state.videoHeight))};
+  return qe::NewArray(ctx, size);
+}
+
+void CloseStream(uint32_t stream) {
+  if (!g_dialogLink) return;
+  {
+    std::lock_guard<std::mutex> lock(g_camerasMutex);
+    const auto found = g_cameras.find(stream);
+    if (found != g_cameras.end()) {
+      found->second->End();
+      g_cameras.erase(found);
+    }
+  }
+  net::ipc::Writer out;
+  out.U32(stream);
+  g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::CameraClose), out.bytes());
+}
+
+Value CameraClose(Context&, Value, qe::Args args, Value) {
+  if (!args.empty()) CloseStream(static_cast<uint32_t>(args[0].to_number()));
+  return qe::Undefined();
+}
+
 Value PermissionState(Context& ctx, Value, qe::Args args, Value) {
   Answer answer;
   if (args.empty() || !AskAndWait(wire::DialogKind::PermissionState, qe::ToWtf8(ctx, args[0]), "", answer)) return qe::FromWtf8(ctx, "prompt");
@@ -223,6 +317,16 @@ Value ClipboardRead(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+Value CameraOpen(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() >= 2) AskLater(ctx, wire::DialogKind::OpenCamera, qe::ToWtf8(ctx, args[0]), args[1]);
+  return qe::Undefined();
+}
+
+Value CameraList(Context& ctx, Value, qe::Args args, Value) {
+  if (!args.empty()) AskLater(ctx, wire::DialogKind::Cameras, "", args[0]);
+  return qe::Undefined();
+}
+
 Value Position(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Position, "", args[0]);
   return qe::Undefined();
@@ -245,6 +349,11 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarWindowOpener", Opener, 0);
   qe::DefineGlobalFunction(ctx, "__solarWindowAct", WindowAct, 4);
   qe::DefineGlobalFunction(ctx, "__solarWindowListen", WindowListen, 2);
+  qe::DefineGlobalFunction(ctx, "__solarCameraOpen", CameraOpen, 2);
+  qe::DefineGlobalFunction(ctx, "__solarCameraList", CameraList, 1);
+  qe::DefineGlobalFunction(ctx, "__solarCameraShow", CameraShow, 2);
+  qe::DefineGlobalFunction(ctx, "__solarCameraSize", CameraSize, 1);
+  qe::DefineGlobalFunction(ctx, "__solarCameraClose", CameraClose, 1);
 }
 
 void OpenWindow(net::ipc::Channel& link, const std::string& address, bool activate) { SendOpenWindow(link, address, "GET", "", "", activate); }
@@ -339,6 +448,30 @@ void DeliverWindowEvent(const std::string& bytes) {
 
 void SetDropHandler(std::function<void(int, int, const std::function<Value(Context&)>&)> handler) { g_drop = std::move(handler); }
 
+void DeliverCamera(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const uint32_t stream = in.U32();
+  const int width = in.I32(), height = in.I32();
+  const std::string pixels = in.String(size_t{64} << 20);
+  if (!in.ok() || width <= 0 || height <= 0 || width > 8192 || height > 8192 || pixels.size() != static_cast<size_t>(width) * static_cast<size_t>(height) * 4) return;
+  std::shared_ptr<LiveCamera> camera;
+  {
+    std::lock_guard<std::mutex> lock(g_camerasMutex);
+    auto& slot = g_cameras[stream];
+    if (!slot) slot = std::make_shared<LiveCamera>();
+    camera = slot;
+  }
+  auto frame = std::make_shared<media::VideoFrame>();
+  frame->width = width;
+  frame->height = height;
+  frame->bgra.assign(pixels.begin(), pixels.end());
+  {
+    std::lock_guard<std::mutex> lock(g_camerasMutex);
+    frame->serial = g_nextPicture++;
+  }
+  camera->Put(std::move(frame));
+}
+
 void EndDialogs() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_ended = true;
@@ -350,7 +483,16 @@ void ForgetDialogRealm(qe::Realm* realm) {
   std::erase_if(g_picking, [realm](const auto& entry) { return entry.second.realm == realm; });
   g_windowListeners.erase(realm);
   std::erase_if(g_openedFrom, [realm](const auto& entry) { return entry.second == realm; });
-  if (g_topWindow == realm) g_topWindow = nullptr;
+  if (g_topWindow == realm) {
+    // (The page is left, in a process that may go on: its cameras are not.)
+    std::vector<uint32_t> running;
+    {
+      std::lock_guard<std::mutex> lock(g_camerasMutex);
+      for (const auto& [stream, camera] : g_cameras) running.push_back(stream);
+    }
+    for (uint32_t stream : running) CloseStream(stream);
+    g_topWindow = nullptr;
+  }
 }
 
 void InstallUiNatives(qe::Realm& realm, net::ipc::Channel& link) {

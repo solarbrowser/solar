@@ -198,6 +198,11 @@ uint64_t FrameCounter();  // changes when any player has a new picture
 void AttachPlayer(const void* element, std::shared_ptr<Player> player);
 void DetachPlayer(const void* element);
 std::shared_ptr<Player> PlayerOf(const void* element);
+// A source of pictures that is not a player (a camera's) shown by a video element, and what an element shows, of either kind.
+void AttachLive(const void* element, std::shared_ptr<VideoSource> source);
+std::shared_ptr<VideoSource> SourceOf(const void* element);
+// A live source began (1) or ended (-1): the program keeps drawing while there is one.
+void AddLivePictures(int change);
 // The text of the captions that show on a video now (its lines are separated by newlines): a script keeps it, the painter draws it.
 void SetCaptions(const void* element, std::string text);
 std::string CaptionsOf(const void* element);

@@ -541,6 +541,7 @@ std::thread StartWindowLink(Shared& shared, net::ipc::Channel& link) {
           break;
         }
         case wire::ToRenderer::StorageReply: DeliverStorageReply(bytes); break;
+        case wire::ToRenderer::Camera: DeliverCamera(bytes); break;
         case wire::ToRenderer::DialogReply:
           if (!DeliverDialogReply(bytes)) shared.DeliverNavigation(wire::ToRenderer::DialogReply, bytes);
           break;

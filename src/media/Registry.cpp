@@ -20,6 +20,10 @@ std::unordered_map<const void*, std::shared_ptr<Player>>& Players() {
   static std::unordered_map<const void*, std::shared_ptr<Player>> players;
   return players;
 }
+std::unordered_map<const void*, std::shared_ptr<VideoSource>>& Live() {
+  static std::unordered_map<const void*, std::shared_ptr<VideoSource>> live;
+  return live;
+}
 }  // namespace
 
 namespace {
@@ -56,12 +60,38 @@ void DetachPlayer(const void* element) {
   {
     std::lock_guard lock(g_mutex);
     Captions().erase(element);
+    if (Live().erase(element)) --dom::g_mediaAttached;
     const auto found = Players().find(element);
     if (found == Players().end()) return;
     old = std::move(found->second);
     Players().erase(found);
     --dom::g_mediaAttached;
   }
+}
+
+void AttachLive(const void* element, std::shared_ptr<VideoSource> source) {
+  std::lock_guard lock(g_mutex);
+  const auto found = Live().find(element);
+  if (source) {
+    if (found == Live().end()) {
+      ++dom::g_mediaAttached;
+      dom::g_mediaDetach = &DetachPlayer;
+      Live()[element] = std::move(source);
+    } else {
+      found->second = std::move(source);
+    }
+  } else if (found != Live().end()) {
+    Live().erase(found);
+    --dom::g_mediaAttached;
+  }
+}
+
+std::shared_ptr<VideoSource> SourceOf(const void* element) {
+  std::lock_guard lock(g_mutex);
+  const auto live = Live().find(element);
+  if (live != Live().end()) return live->second;
+  const auto found = Players().find(element);
+  return found == Players().end() ? nullptr : std::static_pointer_cast<VideoSource>(found->second);
 }
 
 std::shared_ptr<Player> PlayerOf(const void* element) {

@@ -474,7 +474,7 @@ Value ImageFromVideo(Context& ctx, Value, qe::Args args, Value) {
     ctx.clear_exception();
     return qe::Undefined();
   }
-  const std::shared_ptr<media::Player> player = media::PlayerOf(element);
+  const std::shared_ptr<media::VideoSource> player = media::SourceOf(element);
   if (!player) return qe::Undefined();
   const std::shared_ptr<const media::VideoFrame> frame = player->Frame();
   if (!frame || frame->width <= 0 || frame->height <= 0) return qe::Undefined();
