@@ -260,6 +260,12 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
         if (b->kind != Box::Kind::Block) continue;
         environment.width = std::max(0.0, b->width - b->border.Horizontal() - b->padding.Horizontal());
         environment.height = std::max(0.0, b->height - b->border.Vertical() - b->padding.Vertical());
+        if (environment.width != document->frameViewportWidth || environment.height != document->frameViewportHeight) {
+          document->frameViewportWidth = environment.width;
+          document->frameViewportHeight = environment.height;
+          // (Told from a task: no script runs from inside layout.)
+          if (Quanta::Embed::Realm* realm = document->realm) realm->EnqueueTask("resize", [realm] { realm->Evaluate("dispatchEvent(new Event(\"resize\"))", "resize"); });
+        }
         break;
       }
     }

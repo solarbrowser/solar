@@ -2947,10 +2947,17 @@ int PageMain(Shared& shared, int argc, char** argv) {
       switch (event.type) {
         case SDL_EVENT_QUIT: running = false; break;
         case SDL_EVENT_WINDOW_RESIZED:
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+          const solar::css::MediaEnvironment before = solar::css::CurrentMediaEnvironment();
           setViewport();
+          const solar::css::MediaEnvironment& after = solar::css::CurrentMediaEnvironment();
+          if (realm && (before.width != after.width || before.height != after.height)) {
+            qe::Realm* resized = realm;
+            resized->EnqueueTask("resize", [resized] { resized->Evaluate("dispatchEvent(new Event(\"resize\"))", "resize"); });
+          }
           dirty = true;
           break;
+        }
         case SDL_EVENT_KEY_UP: {
           const KeyInfo info = DescribeKey(event.key);
           if (!info.key.empty() && document && document->DocumentElement()) {

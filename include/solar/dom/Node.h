@@ -537,6 +537,8 @@ struct Document : Node {
   // window's are, which is as custom elements if they are defined.
   bool customElementsEnabled = false;
   Element* frameElement = nullptr;
+  // The room its frame had when it was last laid out (less than 0: it has not been): what its media queries and innerWidth are of.
+  double frameViewportWidth = -1, frameViewportHeight = -1;
   // How many of the frames in it are still loading, and what to do when that has come to none after the
   // document is done being parsed: the load event waits for them.
   uint32_t pendingFrameLoads = 0;

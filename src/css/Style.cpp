@@ -5685,7 +5685,12 @@ MediaEnvironment EnvironmentFor(const dom::Document* document) {
   MediaEnvironment environment = CurrentMediaEnvironment();
   dom::Element* frame = document ? document->frameElement : nullptr;
   if (!frame || !frame->nodeDocument || !frame->nodeDocument->context || frame->nodeDocument == document) return environment;
-  // The size of the frame: its width and height as its style attribute gives them in px, or its attributes, or 300 by 150.
+  if (document->frameViewportWidth >= 0) {
+    environment.width = document->frameViewportWidth;
+    environment.height = document->frameViewportHeight;
+    return environment;
+  }
+  // Until it has been laid out, the size of the frame is its width and height as its style attribute gives them in px, or its attributes, or 300 by 150.
   // (Not through the cascade: this is asked while a style is being worked out.)
   std::vector<DeclarationEntry> inlineStyle;
   if (const dom::Attr* attribute = frame->FindAttribute("", "style")) inlineStyle = ParseDeclarationList(attribute->Value());
