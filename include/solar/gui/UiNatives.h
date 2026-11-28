@@ -38,6 +38,9 @@ void DeliverCamera(const std::string& bytes);
 void DeliverMicrophone(const std::string& bytes);
 // What became of a notification (a Notification message; the page's thread).
 void DeliverNotification(const std::string& bytes);
+// Whether the page is to be printed (it is not asked twice), and that it is (the user's Print command). The page's thread.
+bool TakePrintRequest();
+void RequestPrint();
 // The page is going: what waits is told no (any thread), and the callbacks of a realm are let go of (the page's thread).
 void EndDialogs();
 void ForgetDialogRealm(Quanta::Embed::Realm* realm);

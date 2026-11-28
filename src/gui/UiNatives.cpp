@@ -432,6 +432,15 @@ Value WakeLock(Context&, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+bool g_printWanted = false;  // the user said yes to window.print() (the page's thread)
+
+// __solarPrint(): asks the user, and where the answer is yes the page is printed once the script is done.
+Value PrintAsked(Context&, Value, qe::Args, Value) {
+  Answer answer;
+  if (AskAndWait(wire::DialogKind::Print, "", "", answer) && answer.ok) g_printWanted = true;
+  return qe::Undefined();
+}
+
 Value CameraList(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Devices, "", args[0]);
   return qe::Undefined();
@@ -468,6 +477,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarMicEnable", MicrophoneEnable, 2);
   qe::DefineGlobalFunction(ctx, "__solarNotify", Notify, 6);
   qe::DefineGlobalFunction(ctx, "__solarWakeLock", WakeLock, 1);
+  qe::DefineGlobalFunction(ctx, "__solarPrint", PrintAsked, 0);
   qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordStart", RecordStart, 5);
   qe::DefineGlobalFunction(ctx, "__solarRecord", Record, 2);
@@ -582,6 +592,9 @@ void DeliverCamera(const std::string& bytes) {
   }
   camera->Put(std::move(frame));
 }
+
+bool TakePrintRequest() { return std::exchange(g_printWanted, false); }
+void RequestPrint() { g_printWanted = true; }
 
 void DeliverNotification(const std::string& bytes) {
   net::ipc::Reader in(bytes);

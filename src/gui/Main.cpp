@@ -69,6 +69,7 @@
 #include "solar/net/RemoteNetwork.h"
 #include "solar/net/PageFetch.h"
 #include "solar/paint/Paint.h"
+#include "solar/gui/Print.h"
 #include "solar/gui/Wire.h"
 #include "solar/gui/Navigation.h"
 #include "solar/gui/RemoteAudio.h"
@@ -1633,6 +1634,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   navigator.SetPickedHandler([](std::string bytes) { solar::gui::DeliverPicked(bytes); });
   navigator.SetWindowHandler([](std::string bytes) { solar::gui::DeliverWindowEvent(bytes); });
   navigator.SetNotificationHandler([](std::string bytes) { solar::gui::DeliverNotification(bytes); });
+  navigator.SetPrintHandler([](std::string) { solar::gui::RequestPrint(); });
   navigator.SetStorageHandler([](std::string bytes) {
     solar::net::ipc::Reader in(bytes);
     const bool session = in.U8() != 0;
@@ -3756,6 +3758,22 @@ int PageMain(Shared& shared, int argc, char** argv) {
     if (version != lastVersion) {
       if (timing) std::fprintf(stderr, "version: tree %llu style %llu\n", (unsigned long long)solar::dom::TreeVersion(), (unsigned long long)solar::css::StyleVersion());
       lastVersion = version;
+      dirty = true;
+    }
+    if (realm && document && shared.browserLink && solar::gui::TakePrintRequest()) {
+      std::string title, pdf;
+      realm->Run([&] {
+        realm->Evaluate("dispatchEvent(new Event('beforeprint'))", "print.js");
+        title = DocumentTitle(document);
+        pdf = solar::gui::PrintToPdf(realm->GetContext(), document, title);
+        realm->Evaluate("dispatchEvent(new Event('afterprint'))", "print.js");
+      });
+      if (!pdf.empty() && pdf.size() < (size_t{256} << 20)) {
+        solar::net::ipc::Writer out;
+        out.String(title);
+        out.String(pdf);
+        shared.browserLink->SendRaw(static_cast<uint8_t>(solar::gui::wire::ToBrowser::Printed), out.bytes());
+      }
       dirty = true;
     }
     if (!dirty) continue;

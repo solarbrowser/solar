@@ -75,6 +75,8 @@ class Session {
   void Back();
   void Forward();
   void Reload();
+  // The page in front is printed to a PDF in the downloads.
+  void Print();
   // The tabs: a new one (for an address, or the browser's page for a new tab when it is empty) which is shown at once, the one with this number ended (the last one ends the window: `gone` is told
   // with `fatal`), the one with this number shown, and the next or the one before it shown (`delta` 1 or -1).
   void NewTab(const std::string& address);

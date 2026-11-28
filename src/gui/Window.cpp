@@ -1288,6 +1288,9 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           } else if (alt && input.key == SDLK_RIGHT) {
             session.Forward();
             forward = false;
+          } else if (ctrl && input.key == SDLK_P) {
+            session.Print();
+            forward = false;
           } else if ((ctrl && input.key == SDLK_R) || input.key == SDLK_F5) {
             session.Reload();
             forward = false;

@@ -121,6 +121,9 @@ void RemoteNavigation::Handle(wire::ToRenderer type, const std::string& bytes) {
     case wire::ToRenderer::Notification:
       if (notifications_) notifications_(bytes);
       return;
+    case wire::ToRenderer::Print:
+      if (print_) print_(bytes);
+      return;
     case wire::ToRenderer::StorageChanged:
       if (storage_) storage_(bytes);
       return;

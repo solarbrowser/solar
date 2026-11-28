@@ -1496,6 +1496,7 @@ uint64_t DocumentSignature(dom::Document* document) {
   mix(static_cast<uint64_t>(e.height * 8));
   mix(static_cast<uint64_t>(e.resolution * 100));
   mix(std::hash<std::string>()(e.colorScheme));
+  mix(std::hash<std::string>()(e.type));
   mix(document->hasPreferredSheetSet ? std::hash<std::string>()(document->preferredSheetSet) : 7);
   const size_t hash = document->url.find('#');  // (:target)
   mix(hash == std::string::npos ? 3 : std::hash<std::string>()(document->url.substr(hash)));
@@ -3033,7 +3034,7 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     {
       const MediaEnvironment& m = gatherer.media;
       snapshotVersion = (snapshotVersion * 31 + static_cast<uint64_t>(m.width * 8)) * 31 + static_cast<uint64_t>(m.height * 8);
-      snapshotVersion = (snapshotVersion * 31 + static_cast<uint64_t>(m.resolution * 100)) * 31 + std::hash<std::string>()(m.colorScheme);
+      snapshotVersion = (snapshotVersion * 31 + static_cast<uint64_t>(m.resolution * 100)) * 31 + std::hash<std::string>()(m.colorScheme) + std::hash<std::string>()(m.type);
       snapshotVersion = (snapshotVersion * 31 + static_cast<uint64_t>(m.deviceWidth)) * 31 + static_cast<uint64_t>(m.deviceHeight);
     }
     auto snapshot = snapshots.find(treeRoot);
@@ -3155,7 +3156,7 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
       {
         const MediaEnvironment& m = g.media;
         version = (version * 31 + static_cast<uint64_t>(m.width * 8)) * 31 + static_cast<uint64_t>(m.height * 8);
-        version = (version * 31 + static_cast<uint64_t>(m.resolution * 100)) * 31 + std::hash<std::string>()(m.colorScheme);
+        version = (version * 31 + static_cast<uint64_t>(m.resolution * 100)) * 31 + std::hash<std::string>()(m.colorScheme) + std::hash<std::string>()(m.type);
         version = (version * 31 + static_cast<uint64_t>(m.deviceWidth)) * 31 + static_cast<uint64_t>(m.deviceHeight);
       }
       const auto key = std::make_pair(static_cast<const dom::Node*>(tree), static_cast<int>(g.mode));

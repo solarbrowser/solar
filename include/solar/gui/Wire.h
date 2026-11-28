@@ -47,6 +47,8 @@ enum class ToRenderer : uint8_t {
   Notification = 46,
   // Another page changed localStorage or sessionStorage (U8 1 for the session's, String origin, String the change).
   StorageChanged = 47,
+  // The page in front is to be printed (the user asked for it).
+  Print = 48,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -80,11 +82,14 @@ enum class ToBrowser : uint8_t {
   Notify = 71,
   // Whether the page holds a screen wake lock (U8).
   WakeLock = 72,
+  // A page as a PDF (String title, String the file): kept in the downloads, and only where the user asked for it (Print, or a "yes" to the question).
+  Printed = 73,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).
 constexpr uint8_t kWindowMessage = 0, kWindowClosed = 1;
 
+// (Print is window.print(): a question, and a yes lets the page send one PDF.)
 // (PermissionState asks what has been decided and shows nothing. Position is not shown either: it is where the computer is, answered only to an origin that was allowed
 // "geolocation", as "latitude longitude accuracy", or false with "code message".)
 // (PickFiles: String text is what is accepted, as the input's `accept` says it; String value is "multiple" where more than one may be.)
@@ -93,7 +98,7 @@ constexpr uint8_t kWindowMessage = 0, kWindowClosed = 1;
 // Opener: the number of the tab that opened this one, or 0.)
 // (OpenCamera, String text the device or empty: answered only to an origin that was allowed "camera", with the stream's number, or false with a DOMException's name.
 // OpenMicrophone is as OpenCamera, for "microphone". Devices: a line "kind\tid\tlabel" for each camera ("videoinput") and microphone ("audioinput"); the labels of a kind only to an origin allowed it.)
-enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles, ClipboardRead, OpenOpener, Opener, OpenCamera, Devices, OpenMicrophone };
+enum class DialogKind : uint8_t { Alert = 0, Confirm, Prompt, Permission, PermissionState, Position, PickFiles, ClipboardRead, OpenOpener, Opener, OpenCamera, Devices, OpenMicrophone, Print };
 constexpr size_t kMaxClipboard = size_t{4} << 20;
 // A file begins (String name, String type, U64 when it was changed, in milliseconds); more of its bytes (String); all there is (bool: false where nothing was picked).
 enum class PickedPart : uint8_t { File = 0, Bytes = 1, End = 2 };

@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Print test: invoice</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/print.html; press the button, or Ctrl+P. The PDF is in the downloads. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; }
+  button { font: inherit; padding: 4px 12px; }
+  .only-print { display: none; }
+  .box { width: 220px; height: 60px; background: linear-gradient(90deg, #4a8, #48a); border-radius: 10px; color: white; padding: 12px; }
+  table { border-collapse: collapse; width: 100%; } td, th { border: 1px solid #999; padding: 4px 8px; text-align: left; }
+  .newpage { break-before: page; }
+  @media print { .only-print { display: block; color: #a00; } button { display: none; } }
+</style>
+<button id="print">print this page</button>
+<h1>Invoice 2026-1128</h1>
+<p class="only-print">This line is only on paper.</p>
+<div class="box">Solar</div>
+<h2>Items</h2>
+<table id="items"><tr><th>#</th><th>Item</th><th>Price</th></tr></table>
+<h2 class="newpage">Terms</h2>
+<div id="terms"></div>
+<script>
+  for (let i = 1; i <= 60; i++) document.getElementById("items").insertAdjacentHTML("beforeend", "<tr><td>" + i + "</td><td>Thing number " + i + "</td><td>" + (i * 3) + " TL</td></tr>");
+  for (let i = 1; i <= 8; i++) document.getElementById("terms").insertAdjacentHTML("beforeend", "<p>Paragraph " + i + ". " + "Payment is due within thirty days of the date of this invoice. ".repeat(4) + "</p>");
+  addEventListener("beforeprint", () => console.log("PR beforeprint"));
+  addEventListener("afterprint", () => console.log("PR afterprint, width back " + (innerWidth > 800)));
+  document.getElementById("print").addEventListener("click", () => { print(); console.log("PR print() returned"); });
+</script>

@@ -382,7 +382,7 @@ bool MediaQueryMatches(const std::string& query, const MediaEnvironment& e) {
   static bool haveLast = false;
   static std::unordered_map<std::string, bool> answers;
   if (!haveLast || last.width != e.width || last.height != e.height || last.deviceWidth != e.deviceWidth || last.deviceHeight != e.deviceHeight || last.resolution != e.resolution ||
-      last.colorScheme != e.colorScheme) {
+      last.colorScheme != e.colorScheme || last.type != e.type) {
     last = e;
     haveLast = true;
     answers.clear();
@@ -414,7 +414,7 @@ static bool MediaQueryMatchesUncached(const std::string& query, const MediaEnvir
     const std::string type = Lower(items[i].token.value);
     if (type != "and" && type != "or" && type != "not") {
       hasType = true;
-      typeMatches = type == "all" || type == "screen";
+      typeMatches = type == "all" || type == e.type;
       ++i;
     }
   }

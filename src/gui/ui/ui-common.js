@@ -207,14 +207,14 @@
     ask.className = asking ? "open" : "";
     if (asking) {
       const host = asking.origin.replace(/^https?:\/\//, "") || "This page";
-      const permission = asking.kind === 3;
-      askPart(".who").textContent = permission ? host + " wants to" : host + " says";
-      askPart(".what").textContent = permission ? (PERMISSIONS[asking.text] || "use " + asking.text) : asking.text;
+      const permission = asking.kind === 3, printing = asking.kind === 13;
+      askPart(".who").textContent = permission || printing ? host + " wants to" : host + " says";
+      askPart(".what").textContent = permission ? (PERMISSIONS[asking.text] || "use " + asking.text) : printing ? "print this page, as a PDF in your downloads" : asking.text;
       askPart("input").style.display = asking.kind === 2 ? "block" : "none";
       askPart("input").value = asking.value;
       askPart(".no").style.display = asking.kind === 0 ? "none" : "";
       askPart(".no").textContent = permission ? "Block" : "Cancel";
-      askPart(".yes").textContent = permission ? "Allow" : "OK";
+      askPart(".yes").textContent = permission ? "Allow" : printing ? "Save as PDF" : "OK";
       setTimeout(() => (asking && asking.kind === 2 ? askPart("input") : askPart(".yes")).focus(), 0);
     }
     syncOverlay();
