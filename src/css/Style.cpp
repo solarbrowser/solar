@@ -1407,6 +1407,11 @@ struct ShareFeatures {
   std::unordered_set<uint64_t> structureKeys;
   std::vector<ComplexSelector> structureSelectors;
   bool structureAny = false;
+  // The elements whose place among their siblings (or being empty) a selector asks where they are above its subject (".a:first-child span", ".a ~ .b span"): only for
+  // those does a change of the siblings change what the rules for the elements under them are.
+  std::unordered_set<uint64_t> aboveKeys;
+  std::vector<ComplexSelector> aboveSelectors;
+  bool aboveAny = false;
 };
 ShareFeatures g_shareFeatures;
 
@@ -1423,6 +1428,20 @@ bool ElementAsksStructure(const dom::Element* element) {
     for (const ComplexSelector& selector : g_shareFeatures.structureSelectors) {
       if (MatchesComplex(selector, element, context)) return true;
     }
+  }
+  return false;
+}
+
+bool ElementAsksPlaceAbove(const dom::Element* element) {
+  if (g_shareFeatures.aboveAny) return true;
+  const ElementKeys own(element);
+  if (!own.usable) return true;
+  for (uint64_t key : own.keys) {
+    if (g_shareFeatures.aboveKeys.count(key)) return true;
+  }
+  MatchContext context;
+  for (const ComplexSelector& selector : g_shareFeatures.aboveSelectors) {
+    if (MatchesComplex(selector, element, context)) return true;
   }
   return false;
 }
@@ -2192,6 +2211,11 @@ void Validate(dom::Element* element, StyleEntry& entry, uint64_t treeVersion) {
   const uint64_t oldEpoch = entry.epoch, oldCascadeEpoch = entry.cascadeEpoch;
   const bool ruleSetOnly = dirty && good && animSame && stateSame;  // (rules came: what the elements under it are told by is the same)
   const bool keepCascade = soft && goodButStructure && attrStays && parentSame && structureOk;  // (only an attribute that the elements under it are not told by: what they are told by is the same)
+  // Only what is around the element in the tree changed, nothing of it or above it: as an element above others it answers selectors as it did, if only its own children are
+  // others, or if no selector asks the place of an element like it from under it. (A change of one element's siblings was everything under them matched again.)
+  const bool aboveSame = soft && goodButStructure && attrSame && parentSame && stateSame && !containerStale &&
+                         ((!parent || ((!(reuse.structural || reuse.sibling) || entry.parentChildren == pv.children) && (!reuse.sibling || entry.parentChildAttr == pv.childAttr))) ||
+                          !ElementAsksPlaceAbove(element));
   ElementStyle old;
   std::map<std::string, ElementStyle> oldOthers;
   if (soft) {
@@ -2264,6 +2288,8 @@ void Validate(dom::Element* element, StyleEntry& entry, uint64_t treeVersion) {
       entry.inheritEpoch = oldInheritEpoch;
       entry.customEpoch = oldCustomEpoch;
     }
+    // (Whatever the element's own style came to: what it gives the elements under it is told by the other numbers.)
+    if (aboveSame) entry.cascadeEpoch = oldCascadeEpoch;
   }
 }
 
@@ -4742,6 +4768,86 @@ void NoteStructureKeys(const SelectorList& list, ShareFeatures& out) {
   }
 }
 
+bool IsSiblingCombinator(Combinator c) { return c == Combinator::NextSibling || c == Combinator::SubsequentSibling; }
+
+// Whether what a simple selector says depends on where the element is among its siblings or on it being empty. (:has() is not: each element a rule with one is for asks it again itself.)
+bool SimpleAsksPlace(const SimpleSelector& simple) {
+  if (simple.kind == SimpleSelector::Kind::Has) return false;
+  if (simple.kind == SimpleSelector::Kind::Nth) return true;
+  if (simple.kind == SimpleSelector::Kind::Pseudo && SimpleAsksStructure(simple)) return true;
+  if (simple.list) {
+    for (const ComplexSelector& inner : *simple.list) {
+      for (const Combinator c : inner.combinators) if (IsSiblingCombinator(c)) return true;
+      if (IsSiblingCombinator(inner.leading)) return true;
+      for (const CompoundSelector& compound : inner.compounds) for (const SimpleSelector& nested : compound.simples) if (SimpleAsksPlace(nested)) return true;
+    }
+  }
+  return false;
+}
+
+// The keys (id, class, type) one of which an element that matches the compound has, through & and :is() where the compound has none of its own. False where there is none to go by.
+bool KeysOfCompound(const CompoundSelector& compound, std::unordered_set<uint64_t>& out, int depth) {
+  for (const auto& [kind, type, bucket] : {std::tuple{SimpleSelector::Kind::Id, 1, false}, std::tuple{SimpleSelector::Kind::Class, 2, false}, std::tuple{SimpleSelector::Kind::Type, 3, true}}) {
+    for (const SimpleSelector& simple : compound.simples) {
+      if (simple.kind != kind || simple.name.empty() || simple.name == "*") continue;
+      out.insert(KeyHash(type, simple.name, bucket));
+      return true;
+    }
+  }
+  for (const SimpleSelector& simple : compound.simples) {
+    if ((simple.kind != SimpleSelector::Kind::Nesting && simple.kind != SimpleSelector::Kind::Is && simple.kind != SimpleSelector::Kind::Where) || !simple.list || depth > 6) continue;
+    std::unordered_set<uint64_t> keys;
+    bool all = true;
+    for (const ComplexSelector& inner : *simple.list) all = all && !inner.compounds.empty() && KeysOfCompound(inner.compounds.back(), keys, depth + 1);
+    if (!all || keys.empty()) continue;
+    out.insert(keys.begin(), keys.end());
+    return true;
+  }
+  return false;
+}
+
+// Notes the compounds of a selector that are of elements above the subject (all of them where `above`) and ask their place.
+void NoteAboveKeys(const ComplexSelector& selector, bool above, ShareFeatures& out) {
+  size_t upTo = above ? selector.compounds.size() : 0;  // the compounds before this one are of elements above the subject
+  for (size_t at = 0; !above && at < selector.combinators.size(); ++at) if (!IsSiblingCombinator(selector.combinators[at])) upTo = at + 1;
+  for (size_t at = 0; at < selector.compounds.size() && !out.aboveAny; ++at) {
+    const CompoundSelector& compound = selector.compounds[at];
+    if (at >= upTo) {
+      for (const SimpleSelector& simple : compound.simples) {
+        if (simple.list && simple.kind != SimpleSelector::Kind::Has) for (const ComplexSelector& inner : *simple.list) NoteAboveKeys(inner, false, out);
+      }
+      continue;
+    }
+    bool asks = IsSiblingCombinator(at == 0 ? selector.leading : selector.combinators[at - 1]) || (at < selector.combinators.size() && IsSiblingCombinator(selector.combinators[at]));
+    for (const SimpleSelector& simple : compound.simples) if (SimpleAsksPlace(simple)) asks = true;
+    if (!asks || KeysOfCompound(compound, out.aboveKeys, 0)) continue;
+    CompoundSelector stripped;
+    for (const SimpleSelector& simple : compound.simples) {
+      if (SimpleIsNested(simple)) out.aboveAny = true;  // (what a nested rule is for is its parent's)
+      if (!SimpleAsksPlace(simple)) stripped.simples.push_back(simple);
+    }
+    if (stripped.simples.empty() || out.aboveSelectors.size() >= 64) { out.aboveAny = true; return; }
+    ComplexSelector single;
+    single.compounds.push_back(std::move(stripped));
+    out.aboveSelectors.push_back(std::move(single));
+  }
+}
+
+void NoteAboveKeysOfRules(const std::vector<CssRule*>& rules, ShareFeatures& out, int depth) {
+  if (depth > 12) { out.aboveAny = true; return; }
+  for (const CssRule* rule : rules) {
+    if (rule->selectors) {
+      // (What a rule with rules nested in it is for is above what they are for.)
+      const bool above = !rule->rules.empty() && rule->kind != RuleKind::Media;
+      for (const ComplexSelector& selector : *rule->selectors) NoteAboveKeys(selector, above, out);
+    }
+    if (rule->kind == RuleKind::Scope) out.aboveAny = true;
+    if (out.aboveAny) return;
+    NoteAboveKeysOfRules(rule->rules, out, depth + 1);
+    if (rule->kind == RuleKind::Import && rule->importedSheet()) NoteAboveKeysOfRules(rule->importedSheet()->rules, out, depth + 1);
+  }
+}
+
 void NoteStructureKeysOfRules(const std::vector<CssRule*>& rules, ShareFeatures& out, int depth) {
   if (depth > 12) { out.structureAny = true; return; }
   for (const CssRule* rule : rules) {
@@ -4860,7 +4966,9 @@ StyleReuse StyleReuseFor(dom::Document* document) {
     share.attributes.insert(ua.attributes.begin(), ua.attributes.end());
     for (const CssStyleSheet* sheet : looked) NotePositionKeysOfRules(const_cast<CssStyleSheet*>(sheet)->rules, share, 0);
     for (const CssStyleSheet* sheet : looked) NoteStructureKeysOfRules(const_cast<CssStyleSheet*>(sheet)->rules, share, 0);
+    for (const CssStyleSheet* sheet : looked) NoteAboveKeysOfRules(const_cast<CssStyleSheet*>(sheet)->rules, share, 0);
     if (!incremental) {
+      for (const UserAgentRule& rule : UserAgentRules()) for (const ComplexSelector& selector : rule.selectors) NoteAboveKeys(selector, false, share);
       for (const UserAgentRule& rule : UserAgentRules()) NoteStructureKeys(rule.selectors, share);
       for (const UserAgentRule& rule : UserAgentRules()) NotePositionKeys(rule.selectors, share);
     }
