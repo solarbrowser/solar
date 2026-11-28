@@ -24,6 +24,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -173,6 +174,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // The cameras and microphones that run for pages, by the host and the stream's number.
   std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<CameraCapture>> cameras;
   std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<MicrophoneCapture>> microphones;
+  // The screen may be blanked, as it is for any program, but not while a page that is shown holds a wake lock or a page is heard. (SDL keeps it from it unless told.)
+  std::set<uint32_t> awake;  // the hosts that hold a wake lock
+  bool screenKept = false;
+  SDL_EnableScreenSaver();
   uint32_t nextStream = 1;
   SDL_TimerID audioTimer = 0;
   constexpr size_t kMostStreams = 16;
@@ -320,6 +325,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       titles.erase(message.host);
       stopAudioOf(message.host);
       closeCaptures(message.host, 0);
+      awake.erase(message.host);
       if (!message.bytes.empty() && message.bytes[0] != 0) running = false;
       return;
     }
@@ -537,6 +543,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         titles[message.host] = message.bytes.substr(0, 4096);
         session.SetTitle(message.host, titles[message.host]);
         if (shown) SDL_SetWindowTitle(window, titles[message.host].c_str());
+        break;
+      case wire::ToBrowser::WakeLock:
+        if (in.U8()) awake.insert(message.host);
+        else awake.erase(message.host);
         break;
       case wire::ToBrowser::CameraClose: {
         const uint32_t stream = in.U32();
@@ -997,6 +1007,12 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     });
   }
   while (running) {
+    const bool keep = awake.count(session.current()) || std::any_of(soundTold.begin(), soundTold.end(), [](const auto& told) { return told.second; });
+    if (keep != screenKept) {
+      screenKept = keep;
+      if (keep) SDL_DisableScreenSaver();
+      else SDL_EnableScreenSaver();
+    }
     SDL_Event event;
     if (!SDL_WaitEvent(&event)) break;
     do {

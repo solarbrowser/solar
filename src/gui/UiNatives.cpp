@@ -418,6 +418,20 @@ Value Notify(Context& ctx, Value, qe::Args args, Value) {
   return Value(static_cast<double>(number));
 }
 
+bool g_awake = false;  // the browser was last told that a wake lock is held
+void SetAwake(bool held) {
+  if (!g_dialogLink || held == g_awake) return;
+  g_awake = held;
+  net::ipc::Writer out;
+  out.U8(held ? 1 : 0);
+  g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::WakeLock), out.bytes());
+}
+
+Value WakeLock(Context&, Value, qe::Args args, Value) {
+  if (!args.empty()) SetAwake(args[0].to_boolean());
+  return qe::Undefined();
+}
+
 Value CameraList(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Devices, "", args[0]);
   return qe::Undefined();
@@ -453,6 +467,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarMicOpen", MicrophoneOpen, 2);
   qe::DefineGlobalFunction(ctx, "__solarMicEnable", MicrophoneEnable, 2);
   qe::DefineGlobalFunction(ctx, "__solarNotify", Notify, 6);
+  qe::DefineGlobalFunction(ctx, "__solarWakeLock", WakeLock, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordStart", RecordStart, 5);
   qe::DefineGlobalFunction(ctx, "__solarRecord", Record, 2);
@@ -622,6 +637,7 @@ void ForgetDialogRealm(qe::Realm* realm) {
     }
     for (uint32_t stream : running) CloseStream(stream);
     g_topWindow = nullptr;
+    SetAwake(false);
   }
 }
 

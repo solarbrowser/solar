@@ -76,6 +76,8 @@ enum class ToBrowser : uint8_t {
   CameraClose = 70,
   // A notification (U32 number, U8 0 to show it, 1 to close it; String title, String body, String tag): shown only for an origin that was allowed "notifications".
   Notify = 71,
+  // Whether the page holds a screen wake lock (U8).
+  WakeLock = 72,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).
