@@ -591,6 +591,12 @@ Value PipRegister(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// __solarDrm(): the page asked for a decryption module there is none of.
+Value Drm(Context&, Value, qe::Args, Value) {
+  if (g_dialogLink) g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::Drm), "");
+  return qe::Undefined();
+}
+
 // __solarPrint(): the browser may show its print panel; the script goes on.
 Value PrintAsked(Context&, Value, qe::Args, Value) {
   if (g_dialogLink) g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::PrintWanted), "");
@@ -641,6 +647,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarNotify", Notify, 6);
   qe::DefineGlobalFunction(ctx, "__solarWakeLock", WakeLock, 1);
   qe::DefineGlobalFunction(ctx, "__solarPrint", PrintAsked, 0);
+  qe::DefineGlobalFunction(ctx, "__solarDrm", Drm, 0);
   qe::DefineGlobalFunction(ctx, "__solarPip", ShowPip, 5);
   qe::DefineGlobalFunction(ctx, "__solarPipRegister", PipRegister, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);

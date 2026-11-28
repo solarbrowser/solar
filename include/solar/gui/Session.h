@@ -80,6 +80,8 @@ class Session {
   // The print panel, for the page in front; what the interface says there: other options (a new preview), save, or cancel.
   void Print();
   void PrintPanel(const std::string& what, const std::string& options);
+  // The notice about DRM of the tab in front is closed; `never` again for its site.
+  void CloseDrmNotice(bool never);
   // The tabs: a new one (for an address, or the browser's page for a new tab when it is empty) which is shown at once, the one with this number ended (the last one ends the window: `gone` is told
   // with `fatal`), the one with this number shown, and the next or the one before it shown (`delta` 1 or -1).
   void NewTab(const std::string& address);

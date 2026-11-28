@@ -96,6 +96,7 @@
     if (next.printPreview) { if (globalThis.__solarPrintPreview) globalThis.__solarPrintPreview(next.printPreview); return; }
     if (next.downloads && globalThis.__solarDownloads) globalThis.__solarDownloads(next.downloads);
     if (next.print !== undefined && globalThis.__solarPrintUi) globalThis.__solarPrintUi(next.print);
+    if (next.drm !== undefined && globalThis.__solarDrmUi) globalThis.__solarDrmUi(next.drm);
     if (next.dialog !== undefined && globalThis.__solarAskUi) globalThis.__solarAskUi(next.dialog);
     const before = state.active;
     state = Object.assign(state, next);
@@ -293,10 +294,32 @@
   printPanel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); send("print\tcancel"); } });
   globalThis.__solarPrintUi = showPrint;
   globalThis.__solarPrintPreview = showPreview;
+  // The notice that a site wants DRM, which Solar has no license for.
+  let drmShown = "";
+  const drmBar = document.createElement("div");
+  drmBar.id = "drmbar";
+  drmBar.innerHTML = '<span class="text">Solar has no Widevine license, so protected (DRM) video and music on this site cannot be played.</span><button class="never">Don\'t show again</button><button class="shut" title="Close">{{icon:close}}</button>';
+  document.body.appendChild(drmBar);
+  const drmWidth = () => Math.min(720, window.innerWidth - 16);
+  const drmLeft = () => Math.max(0, Math.round((window.innerWidth - drmWidth()) / 2));
+  const showDrm = (origin) => {
+    const next = origin || "";
+    if (next === drmShown) return;
+    drmShown = next;
+    drmBar.className = drmShown ? "open" : "";
+    if (drmShown) drmBar.setAttribute("style", "top:" + (barTop + 8) + "px;left:" + drmLeft() + "px;width:" + drmWidth() + "px");
+    syncOverlay();
+  };
+  drmBar.querySelector(".never").addEventListener("click", () => send("drm\tnever"));
+  drmBar.querySelector(".shut").addEventListener("click", () => send("drm\tclose"));
+  globalThis.__solarDrmUi = showDrm;
   const syncOverlay = () => {
     // (A menu or a question has the window; the find box has only the place it is in. A question darkens all of the page.)
-    let wanted = asking || printJob ? "full" : menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen ? 62 : 0;
-    const place = !asking && !printJob && !menuOpen && !tabMenuFor && !dlOpen && findOpen ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8) : "";
+    let wanted = asking || printJob ? "full" : menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen || drmShown ? 62 : 0;
+    // (A strip at the top takes only its own place of the page: the find box, or the notice, or both.)
+    const alone = !asking && !printJob && !menuOpen && !tabMenuFor && !dlOpen;
+    const place = !alone ? "" : findOpen && !drmShown ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8)
+      : drmShown && !findOpen ? "\t" + drmLeft() + "\t" + (drmLeft() + drmWidth()) : "";
     const key = wanted + place;
     if (key !== lastOverlay) { lastOverlay = key; send("overlay\t" + wanted + place); }
   };

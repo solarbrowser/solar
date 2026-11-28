@@ -144,6 +144,12 @@
   #print .buttons { display: flex; flex: none; justify-content: flex-end; gap: 8px; padding: 14px 22px 18px; border-top: 1px solid var(--bar-edge); }
   #print .buttons button { width: auto; min-width: 88px; height: 34px; padding: 0 16px; border-radius: 9px; background: var(--button-hover); color: var(--text); font-size: 13px; }
   #print .buttons .yes { background: var(--accent); color: #fff; }
+  #drmbar { display: none; position: absolute; z-index: 19; box-sizing: border-box; align-items: center; gap: 10px; height: 48px; padding: 0 8px 0 16px; border-radius: 12px; background: var(--bar); border: 1px solid var(--bar-edge); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28); color: var(--text); font-size: 13px; }
+  #drmbar.open { display: flex; }
+  #drmbar .text { flex: 1; min-width: 0; line-height: 17px; }
+  #drmbar button { flex: none; width: 30px; height: 30px; border-radius: 8px; }
+  #drmbar .never { width: auto; padding: 0 12px; background: var(--button-hover); color: var(--text); font-size: 12px; white-space: nowrap; }
+  #drmbar button svg { width: 18px; height: 18px; }
   #progress { position: absolute; left: 0; bottom: -1px; height: 2px; width: 0; background: var(--accent); opacity: 0; transition: opacity 0.2s; }
   #progress.on { opacity: 1; width: 100%; animation: slide 1.4s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -30%; width: 30%; } 100% { margin-left: 100%; width: 30%; } }

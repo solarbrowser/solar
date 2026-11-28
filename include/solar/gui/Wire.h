@@ -92,6 +92,8 @@ enum class ToBrowser : uint8_t {
   // The picture-in-picture window (U8 0 open: U32 width, U32 height of the video; 1 a picture: I32 width, I32 height, String B, G, R, A; 2 close; 3 how the video is:
   // U8 paused, U8 muted, U64 position and U64 duration in milliseconds).
   Pip = 75,
+  // The page asked for DRM (a decryption module) and plays nothing: the interface says Solar has no license for one.
+  Drm = 76,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).

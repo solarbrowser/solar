@@ -800,6 +800,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             if (!sideTabs) sendGeometry();
           }
         }
+        else if (verb == "drm") session.CloseDrmNotice(rest == "never");
         else if (verb == "print") {
           // (What the panel says: "preview", "save" or "cancel", then the options.)
           const size_t tab = rest.find('\t');

@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DRM</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/drm.html: the notice comes five seconds later (nothing plays here). -->
+<style>body { font: 15px/1.5 system-ui, sans-serif; margin: 96px 24px; max-width: 720px; }</style>
+<p>This page asks for Widevine and plays nothing: the browser should say that it has no license.</p>
+<pre id="log"></pre>
+<script>
+  navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: 'video/mp4;codecs="avc1.42E01E"' }] }])
+    .then(() => { document.getElementById("log").textContent = "access given"; }, (e) => { document.getElementById("log").textContent = e.name + ": " + e.message; });
+</script>

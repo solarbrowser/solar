@@ -8,7 +8,7 @@
   // (geolocation.js has taken __solarPosition; a worker, which has no geolocation, is not left with it.)
   delete globalThis.__solarPosition;
   // (The window script takes __solarPickFiles.)
-  if (typeof document === "undefined") for (const name of ["__solarPickFiles", "__solarClipboardWrite", "__solarClipboardRead", "__solarOpenWindow", "__solarWindowOpen", "__solarWindowOpener", "__solarWindowAct", "__solarWindowListen", "__solarCameraOpen", "__solarCameraList", "__solarCameraShow", "__solarCameraSize", "__solarCameraClose", "__solarMicOpen", "__solarMicEnable", "__solarRecordCan", "__solarRecordStart", "__solarRecord", "__solarNotify", "__solarWakeLock", "__solarCookie", "__solarStorage", "__solarStorageListen", "__solarPrint", "__solarPip", "__solarPipRegister"]) delete globalThis[name];
+  if (typeof document === "undefined") for (const name of ["__solarPickFiles", "__solarClipboardWrite", "__solarClipboardRead", "__solarOpenWindow", "__solarWindowOpen", "__solarWindowOpener", "__solarWindowAct", "__solarWindowListen", "__solarCameraOpen", "__solarCameraList", "__solarCameraShow", "__solarCameraSize", "__solarCameraClose", "__solarMicOpen", "__solarMicEnable", "__solarRecordCan", "__solarRecordStart", "__solarRecord", "__solarNotify", "__solarWakeLock", "__solarCookie", "__solarStorage", "__solarStorageListen", "__solarPrint", "__solarPip", "__solarPipRegister", "__solarDrm"]) delete globalThis[name];
   delete globalThis.__solarDialog;
   if (typeof dialog !== "function" || typeof document === "undefined") return;  // (a worker has none)
   const define = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true });

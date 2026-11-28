@@ -263,6 +263,9 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   std::vector<Dialog> dialogs;
   uint32_t nextDialog = 1;
   std::map<std::string, std::string> permissions;
+  std::map<uint32_t, std::string> drmNotices;  // tab -> the origin whose page is told of (under the lock)
+  std::set<std::string> drmClosed;             // the origins whose notice was closed, for as long as the browser runs
+  void WritePermissionsLocked();
   // The print panel that is open: for which page, and whether the user has pressed save (under the lock; the loop's thread writes).
   struct Printing {
     uint32_t host = 0, id = 0;
@@ -872,6 +875,23 @@ void Session::Impl::OnNotify(const std::shared_ptr<Host>& host, uint32_t number,
   events.notify(key, title, body.empty() ? from : body + "\n" + from, tag.empty() ? std::string() : origin + " " + tag);
 }
 
+void Session::CloseDrmNotice(bool never) {
+  impl_->services.Post([impl = impl_, never] {
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto found = impl->drmNotices.find(impl->active);
+      if (found == impl->drmNotices.end()) return;
+      impl->drmClosed.insert(found->second);
+      if (never) {
+        impl->permissions[found->second + "\tdrm-notice"] = "dismissed";
+        impl->WritePermissionsLocked();
+      }
+      impl->drmNotices.erase(found);
+    }
+    impl->PushState();
+  });
+}
+
 void Session::PipEvent(uint32_t host, const std::string& what, uint32_t width, uint32_t height) {
   impl_->services.Post([impl = impl_, host, what, width, height] {
     const std::shared_ptr<Host> found = impl->Find(host);
@@ -1224,6 +1244,10 @@ void Session::Impl::OnCommitted(const std::shared_ptr<Host>& host, const std::st
   std::optional<url::Url> parsed = url::Parse(address);
   // (A renderer commits to documents of its own site: what it says it is on is checked.)
   if (!parsed || SiteFor(*parsed) != host->site) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    drmNotices.erase(host->tab);
+  }
   const auto found = host->infos.find(id);
   Host::Info info{wire::Navigate::Kind::New, -1};  // (a page that did it itself, as a service worker's answer: a new entry)
   if (found != host->infos.end()) {
@@ -1844,10 +1868,7 @@ void Session::Impl::AnswerDialog(uint32_t id, bool ok, const std::string& text) 
     if (first.kind == wire::DialogKind::Permission) {
       state = ok ? "granted" : "denied";
       permissions[first.origin + "\t" + first.text] = state;
-      if (!permissionsFile.empty()) {
-        std::ofstream out(permissionsFile, std::ios::trunc);
-        for (const auto& [key, decided] : permissions) out << key << '\t' << decided << '\n';
-      }
+      WritePermissionsLocked();
       // (The same question asked again meanwhile has the same answer.)
       for (const Dialog& d : dialogs) if (d.kind == first.kind && d.origin == first.origin && d.text == first.text) answered.push_back(d);
     } else {
@@ -1857,6 +1878,12 @@ void Session::Impl::AnswerDialog(uint32_t id, bool ok, const std::string& text) 
   }
   for (const Dialog& d : answered) ReplyDialog(d.host, d.request, ok, d.kind == wire::DialogKind::Permission ? state : text.substr(0, wire::kMaxDialogText));
   PushState();
+}
+
+void Session::Impl::WritePermissionsLocked() {
+  if (permissionsFile.empty()) return;
+  std::ofstream out(permissionsFile, std::ios::trunc);
+  for (const auto& [key, decided] : permissions) out << key << '\t' << decided << '\n';
 }
 
 // The user goes elsewhere: what a page of the tab waits on is told no, and nothing is remembered.
@@ -1914,6 +1941,8 @@ void Session::Impl::PushState() {
     }
     // (The print panel is of the page in front: another one in front closes it.)
     if (printing.host && printing.host != shownHost.load()) printing = Printing{};
+    const auto drm = drmNotices.find(active);
+    json += drm != drmNotices.end() ? ",\"drm\":" + JsonString(drm->second) : std::string(",\"drm\":null");
     json += printing.host ? ",\"print\":{\"id\":" + std::to_string(printing.id) + ",\"origin\":" + JsonString(printing.origin) + "}" : std::string(",\"print\":null");
     if (const TabState* t = ActiveTab()) json += ",\"zoom\":" + std::to_string(static_cast<int>(std::lround(t->zoom * 100)));
     json += std::string(",\"controls\":") + (windowControls ? "true" : "false") + ",\"maximized\":" + (maximized ? "true" : "false") + "}";
@@ -2540,6 +2569,19 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       for (uint32_t i = 0; i < count; ++i) parts.push_back(in.String(preview ? size_t{8} << 20 : size_t{256} << 20));
       if (!in.ok()) return false;
       impl_->services.Post([impl = impl_, host, preview, title, total, chosen, parts = std::move(parts)] { impl->OnPrinted(host, preview, title, total, chosen, parts); });
+      return true;
+    }
+    case wire::ToBrowser::Drm: {
+      impl_->services.Post([impl = impl_, host] {
+        if (host->gone || host->chrome) return;
+        const std::string origin = impl->OriginOfTab(host->tab);
+        {
+          std::lock_guard<std::mutex> lock(impl->mutex);
+          if (origin == "null" || impl->drmClosed.count(origin) || impl->permissions.count(origin + "\tdrm-notice")) return;
+          impl->drmNotices[host->tab] = origin;
+        }
+        impl->PushState();
+      });
       return true;
     }
     case wire::ToBrowser::Pip: {
