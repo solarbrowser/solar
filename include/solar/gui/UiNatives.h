@@ -40,6 +40,12 @@ void DeliverMicrophone(const std::string& bytes);
 void DeliverNotification(const std::string& bytes);
 // What the print panel asks for (a Print message), and taking it. The page's thread.
 void DeliverPrint(const std::string& bytes);
+// What was done in the picture-in-picture window (a PipEvent message; the page's thread).
+void DeliverPip(const std::string& bytes);
+// The video under a point of the page's window that picture-in-picture can take, for the program's button over it: its box as it shows, in the window's CSS pixels
+// (left, top, width, height). And the button was pressed: that video goes to the small window.
+bool PipVideoAt(Quanta::Embed::Realm& realm, double x, double y, double box[4]);
+void PipPressed(Quanta::Embed::Realm& realm);
 bool TakePrint(std::string& options, bool& preview);
 // The page is going: what waits is told no (any thread), and the callbacks of a realm are let go of (the page's thread).
 void EndDialogs();

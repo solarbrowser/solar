@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/gui/Pip.h"
 #include "solar/gui/Notifier.h"
 #include "solar/gui/Capture.h"
 #include "solar/gui/Location.h"
@@ -47,7 +48,7 @@ struct Message {
   std::string bytes;
   int fd = -1;
 };
-constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListDevices = 0xF8, kOpenMicrophone = 0xF7, kNotified = 0xF6;
+constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListDevices = 0xF8, kOpenMicrophone = 0xF7, kNotified = 0xF6, kPip = 0xF5;
 
 // What the window knows of one page's process: the pictures it can make, mapped to be read.
 struct View {
@@ -149,6 +150,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // A download is asked about: the window asks the user where it is to be kept (the number is in `host`, the suggested path in the bytes).
   events.askSave = [&](uint32_t id, const std::string& suggested) { push(Message{id, kAskSave, suggested, -1}); };
   events.openCamera = [&](uint32_t host, uint32_t request, const std::string& device) { push(Message{host, kOpenCamera, std::to_string(request) + "\t" + device, -1}); };
+  events.pip = [&](uint32_t host, uint8_t op, const std::string& bytes) { push(Message{host, kPip, std::string(1, static_cast<char>(op)) + bytes, -1}); };
   events.notify = [](uint64_t key, const std::string& title, const std::string& body, const std::string& replaces) { ShowNotification(key, title, body, replaces); };
   events.closeNotification = [](uint64_t key) { CloseNotification(key); };
   SetNotificationListener([&](uint64_t key, const std::string& what, const std::string& activation) { push(Message{0, kNotified, std::to_string(key) + "\t" + what + "\t" + activation, -1}); });
@@ -174,6 +176,14 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // The cameras and microphones that run for pages, by the host and the stream's number.
   std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<CameraCapture>> cameras;
   std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<MicrophoneCapture>> microphones;
+  // The picture-in-picture window, of one page at a time.
+  std::unique_ptr<PipWindow> pip;
+  uint32_t pipHost = 0;
+  const auto tellPip = [&](const char* what, int permille = 0) {
+    if (!pip || !pipHost) return;
+    const bool seek = std::string_view(what) == "seek";
+    session.PipEvent(pipHost, what, static_cast<uint32_t>(seek ? permille : pip->width()), static_cast<uint32_t>(pip->height()));
+  };
   // The screen may be blanked, as it is for any program, but not while a page that is shown holds a wake lock or a page is heard. (SDL keeps it from it unless told.)
   std::set<uint32_t> awake;  // the hosts that hold a wake lock
   bool screenKept = false;
@@ -326,6 +336,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       stopAudioOf(message.host);
       closeCaptures(message.host, 0);
       awake.erase(message.host);
+      if (message.host == pipHost) {
+        pip.reset();
+        pipHost = 0;
+      }
       if (!message.bytes.empty() && message.bytes[0] != 0) running = false;
       return;
     }
@@ -356,6 +370,32 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       cameras[{host, stream}] = std::move(camera);
       tellCapturing(host);
       session.DialogAnswered(host, request, true, std::to_string(stream));
+      return;
+    }
+    if (message.type == kPip) {
+      const std::string body = message.bytes.substr(1);
+      net::ipc::Reader in(body);
+      const uint8_t op = static_cast<uint8_t>(message.bytes[0]);
+      if (op == 0) {
+        const uint32_t wide = in.U32(), tall = in.U32();
+        if (!in.ok()) return;
+        if (pipHost && pipHost != message.host) tellPip("close");
+        pip = PipWindow::Open(static_cast<int>(std::min(wide, 8192u)), static_cast<int>(std::min(tall, 8192u)));
+        pipHost = pip ? message.host : 0;
+        if (pip) tellPip("resize");
+        else session.PipEvent(message.host, "close", 0, 0);
+      } else if (op == 1 && pip && message.host == pipHost) {
+        const int wide = in.I32(), tall = in.I32();
+        const std::string pixels = in.String(size_t{64} << 20);
+        if (in.ok() && wide > 0 && tall > 0 && wide <= 8192 && tall <= 8192) pip->Show(wide, tall, pixels);
+      } else if (op == 3 && pip && message.host == pipHost) {
+        const bool paused = in.U8() != 0, muted = in.U8() != 0;
+        const uint64_t position = in.U64(), duration = in.U64();
+        if (in.ok()) pip->SetState(paused, muted, static_cast<double>(position) / 1000, static_cast<double>(duration) / 1000);
+      } else if (op == 2 && message.host == pipHost) {
+        pip.reset();
+        pipHost = 0;
+      }
       return;
     }
     if (message.type == kNotified) {
@@ -1024,6 +1064,22 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       wire::Input input;
       input.mod = static_cast<uint16_t>(SDL_GetModState());
       bool forward = true;
+      // (The picture-in-picture window's events are its own; with it open, closing the browser's window is not yet the last window closed.)
+      if (pip && SDL_GetWindowFromEvent(&event) == pip->window()) {
+        int permille = 0;
+        const std::string asked = pip->Handle(event, permille);
+        if (!asked.empty()) tellPip(asked.c_str(), permille);
+        if (asked == "back") {
+          SDL_RestoreWindow(window);
+          SDL_RaiseWindow(window);
+        }
+        if (asked == "close" || asked == "back") {
+          pip.reset();
+          pipHost = 0;
+        }
+        continue;
+      }
+      if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) running = false;
       switch (event.type) {
         case SDL_EVENT_QUIT:
           running = false;

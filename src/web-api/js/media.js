@@ -433,6 +433,10 @@
         if (within(g.L.play, x)) { if (el.paused) el.play().catch(() => {}); else el.pause(); }
         else if (within(g.L.mute, x)) el.muted = !el.muted;
         else if (within(g.L.fullscreen, x)) toggleFullscreen(el);
+        else if (within(g.L.pip, x) && el.requestPictureInPicture) {
+          if (document.pictureInPictureElement === el) document.exitPictureInPicture().catch(() => {});
+          else el.requestPictureInPicture().catch(() => {});
+        }
         showControls(el, s, 2500);
         return;
       }

@@ -46,6 +46,8 @@ class Session {
     // A notification for a page, by a key that says whose it is (answered with NotificationEvent).
     std::function<void(uint64_t key, const std::string& title, const std::string& body, const std::string& replaces)> notify;
     std::function<void(uint64_t key)> closeNotification;
+    // The picture-in-picture window of a page: opened, shown a picture, or closed (op 0, 1, 2; the bytes of the Pip message after the op).
+    std::function<void(uint32_t host, uint8_t op, const std::string& bytes)> pip;
     // A page that may read the clipboard asks for it: the answer is ClipboardText. From a thread of the session's.
     std::function<void(uint32_t host, uint32_t request)> readClipboard;
     // A page's file input was activated: the user is to be shown the files; the answer is FilesPicked. From a thread of the session's.
@@ -104,6 +106,8 @@ class Session {
   void SetCapturing(uint32_t host, bool camera, bool microphone);
   // "show", "click", "close" or "error"; a click also shows the tab.
   void NotificationEvent(uint64_t key, const std::string& what);
+  // What was done in the picture-in-picture window, for the page whose it is.
+  void PipEvent(uint32_t host, const std::string& what, uint32_t width, uint32_t height);
   void ClipboardText(uint32_t host, uint32_t request, const std::string& text);
   // What the user picked (nothing where it was cancelled): read here and given to the page.
   void FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths);

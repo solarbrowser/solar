@@ -872,6 +872,19 @@ void Session::Impl::OnNotify(const std::shared_ptr<Host>& host, uint32_t number,
   events.notify(key, title, body.empty() ? from : body + "\n" + from, tag.empty() ? std::string() : origin + " " + tag);
 }
 
+void Session::PipEvent(uint32_t host, const std::string& what, uint32_t width, uint32_t height) {
+  impl_->services.Post([impl = impl_, host, what, width, height] {
+    const std::shared_ptr<Host> found = impl->Find(host);
+    if (!found || found->gone) return;
+    if (what == "back") impl->Activate(found->tab);
+    net::ipc::Writer out;
+    out.String(what);
+    out.U32(width);
+    out.U32(height);
+    impl->SendTo(*found, wire::ToRenderer::PipEvent, out.bytes());
+  });
+}
+
 void Session::NotificationEvent(uint64_t key, const std::string& what) {
   impl_->services.Post([impl = impl_, key, what] {
     const std::shared_ptr<Host> host = impl->Find(static_cast<uint32_t>(key >> 32));
@@ -2527,6 +2540,13 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       for (uint32_t i = 0; i < count; ++i) parts.push_back(in.String(preview ? size_t{8} << 20 : size_t{256} << 20));
       if (!in.ok()) return false;
       impl_->services.Post([impl = impl_, host, preview, title, total, chosen, parts = std::move(parts)] { impl->OnPrinted(host, preview, title, total, chosen, parts); });
+      return true;
+    }
+    case wire::ToBrowser::Pip: {
+      const uint8_t op = in.U8();
+      std::string rest = bytes.substr(1);
+      if (!in.ok() || op > 3 || host->chrome) return false;
+      impl_->services.Post([impl = impl_, id = host->id, op, rest = std::move(rest)] { if (impl->events.pip) impl->events.pip(id, op, rest); });
       return true;
     }
     case wire::ToBrowser::PrintWanted: {

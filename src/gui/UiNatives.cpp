@@ -6,7 +6,11 @@
 
 #include "solar/gui/UiNatives.h"
 
+#include <chrono>
+#include <thread>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <map>
@@ -433,6 +437,160 @@ Value WakeLock(Context&, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// The video in the picture-in-picture window: a thread takes its pictures, makes them the window's size and sends them while there is one.
+class PipPump {
+ public:
+  PipPump(std::shared_ptr<media::VideoSource> source, net::ipc::Channel& link) : source_(std::move(source)), link_(link), thread_([this] { Run(); }) {}
+  ~PipPump() {
+    stop_ = true;
+    thread_.join();
+  }
+  void Source(std::shared_ptr<media::VideoSource> source) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    source_ = std::move(source);
+  }
+  void Fit(int width, int height) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    width_ = std::clamp(width, 64, 1920);
+    height_ = std::clamp(height, 36, 1080);
+    serial_ = 0;  // (the picture there is, made the new size)
+  }
+
+ private:
+  void Run() {
+    std::string pixels;
+    while (!stop_) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      std::shared_ptr<media::VideoSource> source;
+      int width = 0, height = 0;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        source = source_;
+        width = width_;
+        height = height_;
+      }
+      if (source) Tell(source->State());
+      const std::shared_ptr<const media::VideoFrame> frame = source ? source->Frame() : nullptr;
+      if (!frame || frame->width <= 0 || frame->height <= 0 || frame->bgra.size() < static_cast<size_t>(frame->width) * static_cast<size_t>(frame->height) * 4) continue;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (frame->serial == serial_) continue;
+        serial_ = frame->serial;
+      }
+      // (No larger than the window, or than the video: the window scales what is smaller.)
+      const double fit = std::min({1.0, static_cast<double>(width) / frame->width, static_cast<double>(height) / frame->height});
+      const int w = std::max(1, static_cast<int>(frame->width * fit)), h = std::max(1, static_cast<int>(frame->height * fit));
+      pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+      const int step = (frame->width << 16) / w, rise = (frame->height << 16) / h;
+      for (int y = 0; y < h; ++y) {
+        const uint8_t* from = frame->bgra.data() + static_cast<size_t>((y * rise) >> 16) * static_cast<size_t>(frame->width) * 4;
+        char* to = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4;
+        for (int x = 0, at = 0; x < w; ++x, at += step) std::memcpy(to + x * 4, from + (at >> 16) * 4, 4);
+      }
+      net::ipc::Writer out;
+      out.U8(1);
+      out.I32(w);
+      out.I32(h);
+      out.String(pixels);
+      link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::Pip), out.bytes());
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));  // (30 pictures a second are enough)
+    }
+  }
+
+  // What the window's controls show, when it has changed.
+  void Tell(const media::PlayerState& state) {
+    const bool paused = !state.playing || state.ended;
+    const double duration = std::isfinite(state.duration) ? state.duration : 0;
+    const std::string now = std::to_string(paused) + std::to_string(state.muted) + " " + std::to_string(static_cast<long long>(state.currentTime * 4)) + " " + std::to_string(static_cast<long long>(duration));
+    if (now == told_) return;
+    told_ = now;
+    net::ipc::Writer out;
+    out.U8(3);
+    out.U8(paused ? 1 : 0);
+    out.U8(state.muted ? 1 : 0);
+    out.U64(static_cast<uint64_t>(std::max(0.0, state.currentTime) * 1000));
+    out.U64(static_cast<uint64_t>(std::max(0.0, duration) * 1000));
+    link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::Pip), out.bytes());
+  }
+
+  std::mutex mutex_;
+  std::shared_ptr<media::VideoSource> source_;
+  std::string told_;  // (the pump's thread's)
+  uint64_t serial_ = 0;
+  int width_ = 480, height_ = 270;
+  net::ipc::Channel& link_;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
+struct Pip {
+  qe::Realm* realm = nullptr;
+  std::unique_ptr<qe::Persistent> listener;
+  std::unique_ptr<PipPump> pump;
+  const void* element = nullptr;  // (the video: only compared)
+};
+Pip g_pip;
+
+void SendPip(uint8_t op, uint32_t width = 0, uint32_t height = 0) {
+  if (!g_dialogLink) return;
+  net::ipc::Writer out;
+  out.U8(op);
+  if (op == 0) {
+    out.U32(width);
+    out.U32(height);
+  }
+  g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::Pip), out.bytes());
+}
+
+void EndPip() {
+  if (g_pip.element) {
+    media::SetElsewhere(g_pip.element, false);
+    dom::NoteTreeChange();  // (the page is painted again, with the video where it was)
+    g_pip.element = nullptr;
+  }
+  g_pip.pump.reset();
+  g_pip.listener.reset();
+  g_pip.realm = nullptr;
+}
+
+// __solarPip(video or null, listener, width, height): the window shows the video (true), or is closed. With the video already in it, its source is looked at again.
+Value ShowPip(Context& ctx, Value, qe::Args args, Value) {
+  if (args.empty() || args[0].is_null() || !g_dialogLink) {
+    if (g_pip.pump) {
+      EndPip();
+      SendPip(2);
+    }
+    return Value(false);
+  }
+  dom::Element* element = dom::ThisElement(ctx, args[0]);
+  if (!element) {
+    ctx.clear_exception();
+    return Value(false);
+  }
+  std::shared_ptr<media::VideoSource> source = media::SourceOf(element);
+  if (!source) return Value(false);
+  if (args.size() < 4) {
+    if (g_pip.pump) g_pip.pump->Source(std::move(source));
+    return Value(true);
+  }
+  EndPip();
+  SendPip(0, static_cast<uint32_t>(args[2].to_number()), static_cast<uint32_t>(args[3].to_number()));
+  g_pip.realm = qe::Realm::FromContext(ctx);
+  g_pip.listener = std::make_unique<qe::Persistent>(ctx, args[1]);
+  g_pip.pump = std::make_unique<PipPump>(std::move(source), *g_dialogLink);
+  g_pip.element = element;
+  media::SetElsewhere(element, true);
+  dom::NoteTreeChange();
+  return Value(true);
+}
+
+// The page's side of the button over a video (pictureinpicture.js): helper(0, x, y) looks, helper(1) takes the video it last found. By realm.
+std::map<qe::Realm*, std::unique_ptr<qe::Persistent>> g_pipHelpers;
+
+Value PipRegister(Context& ctx, Value, qe::Args args, Value) {
+  if (!args.empty()) g_pipHelpers[qe::Realm::FromContext(ctx)] = std::make_unique<qe::Persistent>(ctx, args[0]);
+  return qe::Undefined();
+}
+
 // __solarPrint(): the browser may show its print panel; the script goes on.
 Value PrintAsked(Context&, Value, qe::Args, Value) {
   if (g_dialogLink) g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::PrintWanted), "");
@@ -483,6 +641,8 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarNotify", Notify, 6);
   qe::DefineGlobalFunction(ctx, "__solarWakeLock", WakeLock, 1);
   qe::DefineGlobalFunction(ctx, "__solarPrint", PrintAsked, 0);
+  qe::DefineGlobalFunction(ctx, "__solarPip", ShowPip, 5);
+  qe::DefineGlobalFunction(ctx, "__solarPipRegister", PipRegister, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordStart", RecordStart, 5);
   qe::DefineGlobalFunction(ctx, "__solarRecord", Record, 2);
@@ -598,6 +758,51 @@ void DeliverCamera(const std::string& bytes) {
   camera->Put(std::move(frame));
 }
 
+bool PipVideoAt(qe::Realm& realm, double x, double y, double box[4]) {
+  const auto found = g_pipHelpers.find(&realm);
+  if (found == g_pipHelpers.end()) return false;
+  bool any = false;
+  realm.Run([&] {
+    Context& ctx = realm.GetContext();
+    const Value arguments[] = {Value(0.0), Value(x), Value(y)};
+    const Value answer = qe::Call(ctx, found->second->Get(), qe::Undefined(), arguments);
+    if (ctx.has_exception()) {
+      ctx.clear_exception();
+      return;
+    }
+    if (!qe::IsObject(answer)) return;
+    for (uint32_t i = 0; i < 4; ++i) box[i] = qe::ToNumber(ctx, qe::GetIndex(ctx, answer, i));
+    any = true;
+  });
+  return any;
+}
+
+void PipPressed(qe::Realm& realm) {
+  const auto found = g_pipHelpers.find(&realm);
+  if (found == g_pipHelpers.end()) return;
+  realm.Run([&] {
+    Context& ctx = realm.GetContext();
+    const Value arguments[] = {Value(1.0)};
+    qe::Call(ctx, found->second->Get(), qe::Undefined(), arguments);
+    if (ctx.has_exception()) ctx.clear_exception();
+  });
+}
+
+void DeliverPip(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const std::string what = in.String(16);
+  const uint32_t width = in.U32(), height = in.U32();
+  if (!in.ok() || !g_pip.listener) return;
+  if (what == "resize" && g_pip.pump) g_pip.pump->Fit(static_cast<int>(width), static_cast<int>(height));
+  qe::Realm* realm = g_pip.realm;
+  qe::Persistent* listener = g_pip.listener.get();
+  realm->Run([&] {
+    Context& ctx = realm->GetContext();
+    const Value arguments[] = {qe::FromWtf8(ctx, what), Value(static_cast<double>(width)), Value(static_cast<double>(height))};
+    qe::Call(ctx, listener->Get(), qe::Undefined(), arguments);
+  });
+}
+
 void DeliverPrint(const std::string& bytes) {
   net::ipc::Reader in(bytes);
   const std::string options = in.String(1 << 10);
@@ -654,6 +859,11 @@ void ForgetDialogRealm(qe::Realm* realm) {
   std::erase_if(g_asked, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_picking, [realm](const auto& entry) { return entry.second.realm == realm; });
   g_windowListeners.erase(realm);
+  g_pipHelpers.erase(realm);
+  if (g_pip.realm == realm) {
+    EndPip();
+    SendPip(2);
+  }
   std::erase_if(g_notified, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_recordings, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_openedFrom, [realm](const auto& entry) { return entry.second == realm; });

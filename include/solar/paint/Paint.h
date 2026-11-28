@@ -40,6 +40,9 @@ void SetDragGhost(dom::Element* element, double dx, double dy);
 void SetTransparentCanvas(bool transparent);
 // Whether background colors and pictures and box shadows are painted: not on paper unless asked for.
 void SetPaintBackgrounds(bool paint);
+// The program's picture-in-picture button over a video under the pointer, drawn over everything: a square of `size` with its corner at (x, y) in the document's coordinates;
+// size 0 for none. `over`: the pointer is on it.
+void SetPipToggle(double x, double y, double size, bool over);
 // Where the list of `select` is, in the coordinates of the document, how tall each row is and how many rows it shows; false for a select with no box.
 struct PopupGeometry {
   double x = 0, y = 0, width = 0, height = 0, rowHeight = 0;

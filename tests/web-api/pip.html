@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Picture-in-picture</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/pip.html. Pick a video, then the button here or the one in the video's controls. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+  button { font: inherit; padding: 4px 12px; margin: 8px 8px 8px 0; }
+  video { display: block; width: 640px; max-width: 100%; background: #000; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 80px; white-space: pre-wrap; }
+</style>
+<p><input type="file" accept="video/*"></p>
+<video controls playsinline></video>
+<p><button id="enter">picture-in-picture</button><button id="leave">back to the page</button></p>
+<pre id="log"></pre>
+<script>
+  const video = document.querySelector("video");
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; };
+  document.querySelector("input").onchange = (e) => { video.src = URL.createObjectURL(e.target.files[0]); video.play(); };
+  document.getElementById("enter").onclick = () => video.requestPictureInPicture().catch((e) => log(e.name + ": " + e.message));
+  document.getElementById("leave").onclick = () => document.exitPictureInPicture().catch((e) => log(e.name + ": " + e.message));
+  video.addEventListener("enterpictureinpicture", (e) => {
+    log("in the small window, " + e.pictureInPictureWindow.width + "x" + e.pictureInPictureWindow.height);
+    e.pictureInPictureWindow.onresize = () => log("resized to " + e.pictureInPictureWindow.width + "x" + e.pictureInPictureWindow.height);
+  });
+  video.addEventListener("leavepictureinpicture", () => log("back in the page"));
+  log("pictureInPictureEnabled = " + document.pictureInPictureEnabled);
+</script>

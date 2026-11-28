@@ -261,7 +261,7 @@ Value ControlsLayoutJson(Context& ctx, Value, qe::Args args, Value) {
   const media::ControlsLayout c = media::LayoutControls(static_cast<float>(qe::ToNumber(ctx, args[0])), static_cast<float>(qe::ToNumber(ctx, args[1])));
   auto span = [](const media::ControlsSpan& s) { return s.shown ? "[" + std::to_string(s.from) + "," + std::to_string(s.to) + "]" : std::string("null"); };
   return qe::FromWtf8(ctx, std::string("{\"any\":") + (c.any ? "true" : "false") + ",\"bar\":" + std::to_string(c.bar) + ",\"play\":" + span(c.play) + ",\"progress\":" + span(c.progress) + ",\"time\":" + span(c.time) +
-                               ",\"mute\":" + span(c.mute) + ",\"slider\":" + span(c.slider) + ",\"fullscreen\":" + span(c.fullscreen) + "}");
+                               ",\"mute\":" + span(c.mute) + ",\"slider\":" + span(c.slider) + ",\"fullscreen\":" + span(c.fullscreen) + ",\"pip\":" + span(c.pip) + "}");
 }
 
 // __solarMediaCanPlay(type, codecs): 0, 1 or 2.

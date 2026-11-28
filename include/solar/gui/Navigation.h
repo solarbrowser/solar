@@ -47,6 +47,8 @@ class RemoteNavigation {
   // Another page's change to localStorage or sessionStorage (the bytes of a StorageChanged), the same way.
   void SetStorageHandler(std::function<void(std::string)> handler) { storage_ = std::move(handler); }
   // The browser asks for the page to be printed, the same way.
+  // What was done in the picture-in-picture window, the same way.
+  void SetPipHandler(std::function<void(std::string)> handler) { pip_ = std::move(handler); }
   void SetPrintHandler(std::function<void(std::string)> handler) { print_ = std::move(handler); }
   void SetNotificationHandler(std::function<void(std::string)> handler) { notifications_ = std::move(handler); }
   // What a navigation that went to another process ends with (the page stays where it is).
@@ -68,6 +70,7 @@ class RemoteNavigation {
   std::function<void(std::string)> notifications_;
   std::function<void(std::string)> storage_;
   std::function<void(std::string)> print_;
+  std::function<void(std::string)> pip_;
   uint32_t next_ = 1;
   std::map<uint32_t, net::FetchHandler*> pending_;  // (the page's thread)
 };

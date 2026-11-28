@@ -17,7 +17,7 @@ struct ControlsSpan {
 };
 struct ControlsLayout {
   float bar = 48;  // the bar's height
-  ControlsSpan play, progress, time, mute, slider, fullscreen;
+  ControlsSpan play, progress, time, mute, slider, fullscreen, pip;
   bool any = false;  // whether there is room for controls at all
 };
 
@@ -30,6 +30,10 @@ inline ControlsLayout LayoutControls(float width, float height) {
   if (width >= 200) {
     c.fullscreen = {cursor - 44, cursor, true};
     cursor = c.fullscreen.from;
+  }
+  if (width >= 400) {  // (picture-in-picture)
+    c.pip = {cursor - 36, cursor, true};
+    cursor = c.pip.from;
   }
   if (width >= 320) {
     c.slider = {0, 0, false};

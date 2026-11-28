@@ -114,6 +114,21 @@ std::string CaptionsOf(const void* element) {
   return found == Captions().end() ? std::string() : found->second;
 }
 
+namespace {
+const void* g_elsewhere = nullptr;  // (one video of a page's process at most; only compared, never looked into)
+}
+
+void SetElsewhere(const void* element, bool elsewhere) {
+  std::lock_guard lock(g_mutex);
+  if (elsewhere) g_elsewhere = element;
+  else if (g_elsewhere == element) g_elsewhere = nullptr;
+}
+
+bool IsElsewhere(const void* element) {
+  std::lock_guard lock(g_mutex);
+  return element && g_elsewhere == element;
+}
+
 // ---- canPlayType ----
 
 namespace {

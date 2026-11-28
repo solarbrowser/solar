@@ -49,6 +49,8 @@ enum class ToRenderer : uint8_t {
   StorageChanged = 47,
   // The print panel asks for the page on paper (String options, as gui::PrintOptions reads them; U8 1 for the pictures of a preview, 0 for the file).
   Print = 48,
+  // What was done in the picture-in-picture window (String "close", "back", "toggle", "mute", "seek" or "resize", U32 width -- for seek, thousandths of the whole -- U32 height).
+  PipEvent = 49,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -87,6 +89,9 @@ enum class ToBrowser : uint8_t {
   Printed = 73,
   // window.print(): the browser may show its print panel.
   PrintWanted = 74,
+  // The picture-in-picture window (U8 0 open: U32 width, U32 height of the video; 1 a picture: I32 width, I32 height, String B, G, R, A; 2 close; 3 how the video is:
+  // U8 paused, U8 muted, U64 position and U64 duration in milliseconds).
+  Pip = 75,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).

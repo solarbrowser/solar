@@ -52,6 +52,10 @@ struct Ghost {
   double dx = 0, dy = 0;
 } g_ghost;
 Popup g_popup;  // the drop-down list that is open, if any (set and read on the thread that makes the frames)
+struct PipToggle {
+  double x = 0, y = 0, size = 0;
+  bool over = false;
+} g_pipToggle;  // (the same thread's)
 
 using layout::Box;
 using layout::Line;
@@ -563,6 +567,7 @@ class Painter {
     --transformDepth_;
     if (g_ghost.element) PaintGhost();
     if (g_popup.select) PaintPopup();
+    if (g_pipToggle.size > 0) PaintPipToggle();
     return out;
   }
 
@@ -846,6 +851,17 @@ class Painter {
     list_->items.push_back(PopTransform{});
     --transformDepth_;
     list_->items.push_back(PopLayer{});
+  }
+
+  // A dark square with the sign of picture-in-picture: a screen, a small one in its corner.
+  void PaintPipToggle() {
+    const float x = F(g_pipToggle.x), y = F(g_pipToggle.y), s = F(g_pipToggle.size);
+    const auto part = [&](float left, float top, float width, float height, float radius, const Color& color) { FillRound(RectF{x + s * left, y + s * top, s * width, s * height}, s * radius, color); };
+    const Color back = g_pipToggle.over ? Rgb(0, 96, 223) : Rgb(24, 24, 28, 205), white = Rgb(255, 255, 255);
+    part(0, 0, 1, 1, 0.22f, back);
+    part(0.19f, 0.25f, 0.62f, 0.5f, 0.07f, white);
+    part(0.24f, 0.30f, 0.52f, 0.40f, 0.04f, g_pipToggle.over ? back : Rgb(24, 24, 28));
+    part(0.47f, 0.49f, 0.25f, 0.18f, 0.03f, white);
   }
 
   void PaintPopup() {
@@ -1304,6 +1320,7 @@ class Painter {
     if (!item.player && !item.poster && media::CaptionsOf(element).empty()) return;
     item.controls = element->FindAttribute("controls") != nullptr;
     item.captions = media::CaptionsOf(element);
+    item.elsewhere = media::IsElsewhere(element);
     layout::Edges insets;
     insets.top = box.border.top + box.padding.top;
     insets.right = box.border.right + box.padding.right;
@@ -2036,6 +2053,7 @@ DisplayList BuildDisplayList(Quanta::Context& ctx, layout::Tree& tree, double ov
 void SetCaretVisible(bool visible) { g_caretOn = visible; }
 
 void SetPopup(const Popup& popup) { g_popup = popup; }
+void SetPipToggle(double x, double y, double size, bool over) { g_pipToggle = PipToggle{x, y, size, over}; }
 void SetDragGhost(dom::Element* element, double dx, double dy) { g_ghost = Ghost{element, dx, dy}; }
 
 bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint32_t& offset, dom::Element** block) {

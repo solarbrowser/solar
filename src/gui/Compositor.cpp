@@ -530,6 +530,7 @@ std::thread StartWindowLink(Shared& shared, net::ipc::Channel& link) {
         case wire::ToRenderer::Notification:
         case wire::ToRenderer::StorageChanged:
         case wire::ToRenderer::Print:
+        case wire::ToRenderer::PipEvent:
         case wire::ToRenderer::UiState:
         case wire::ToRenderer::Find:
         case wire::ToRenderer::GoTo: shared.DeliverNavigation(static_cast<wire::ToRenderer>(type), bytes); break;

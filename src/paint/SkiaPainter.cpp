@@ -585,6 +585,12 @@ struct SkiaPainter::Impl {
       if (volume > 0) canvas.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(from, cy - 1.5f, width * volume, 3), 1.5f, 1.5f), white);
       canvas.drawCircle(from + width * volume, cy, 6, white);
     }
+    // Picture-in-picture: a screen with a small one in its corner.
+    if (layout.pip.shown) {
+      const float x = left + (layout.pip.from + layout.pip.to) / 2;
+      canvas.drawRRect(SkRRect::MakeRectXY(SkRect::MakeLTRB(x - 10, cy - 7.5f, x + 10, cy + 7.5f), 2, 2), stroke);
+      canvas.drawRect(SkRect::MakeLTRB(x - 1, cy - 0.5f, x + 7, cy + 4.5f), white);
+    }
     // Full screen: four corners, pointing out (or in, when it is on).
     if (layout.fullscreen.shown) {
       const float x = left + (layout.fullscreen.from + layout.fullscreen.to) / 2, h = 8;
@@ -601,6 +607,38 @@ struct SkiaPainter::Impl {
         corners.moveTo(x - 3, cy + h).lineTo(x - 3, cy + 3).lineTo(x - h, cy + 3);
       }
       canvas.drawPath(corners.detach(), stroke);
+    }
+  }
+
+  // Where a video was that is in the picture-in-picture window: dark, with the window's sign and what happened.
+  void DrawElsewhere(SkCanvas& canvas, const SkRect& box) {
+    SkPaint back;
+    back.setColor(SkColorSetRGB(13, 13, 14));
+    canvas.drawRect(box, back);
+    const float cx = box.centerX(), cy = box.centerY(), sign = std::clamp(std::min(box.width(), box.height()) / 5, 20.f, 72.f);
+    SkPaint line;
+    line.setAntiAlias(true);
+    line.setColor(SkColorSetRGB(235, 235, 238));
+    line.setStyle(SkPaint::kStroke_Style);
+    line.setStrokeWidth(std::max(2.f, sign / 14));
+    line.setStrokeCap(SkPaint::kRound_Cap);
+    const float top = cy - sign * 0.75f;
+    canvas.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx - sign / 2, top, sign, sign * 0.75f), sign / 10, sign / 10), line);
+    SkPaint fill = line;
+    fill.setStyle(SkPaint::kFill_Style);
+    canvas.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(cx + sign * 0.05f, top + sign * 0.36f, sign * 0.36f, sign * 0.28f), 2, 2), fill);
+    sk_sp<SkTypeface> typeface = ControlsTypeface();
+    if (!typeface || box.width() < 120) return;
+    SkFont font(typeface, 14);
+    font.setEdging(SkFont::Edging::kAntiAlias);
+    // (In one line where it fits, else in two.)
+    std::vector<std::string> lines = {"This video is playing in Picture-in-Picture mode."};
+    if (font.measureText(lines[0].data(), lines[0].size(), SkTextEncoding::kUTF8) > box.width() - 16) lines = {"This video is playing in", "Picture-in-Picture mode."};
+    float baseline = cy + 28;
+    for (const std::string& text : lines) {
+      const float width = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+      canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, cx - width / 2, baseline, font, fill);
+      baseline += 19;
     }
   }
 
@@ -639,6 +677,10 @@ struct SkiaPainter::Impl {
     const SkRRect clip = ToSk(item.clip);
     const SkRect box = clip.getBounds();
     if (box.width() <= 0 || box.height() <= 0) return;
+    if (item.elsewhere) {
+      DrawElsewhere(canvas, box);
+      return;
+    }
     std::shared_ptr<const media::VideoFrame> frame = item.player ? item.player->Frame() : nullptr;
     if (!frame || frame->width <= 0 || frame->height <= 0) {
       if (item.poster) {

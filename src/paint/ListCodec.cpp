@@ -417,6 +417,7 @@ std::vector<EncodedMessage> ListEncoder::Encode(const DisplayList& list) {
         w.U64(imageId(v.poster));
         w.Bool(v.controls);
         w.String(v.captions);
+        w.Bool(v.elsewhere);
         break;
       }
       case 12: {
@@ -760,6 +761,7 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
             v.poster = image(r.U64());
             v.controls = r.Bool();
             v.captions = r.String(1 << 16);
+            v.elsewhere = r.Bool();
             list->items.push_back(std::move(v));
             break;
           }

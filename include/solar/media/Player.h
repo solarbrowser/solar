@@ -206,5 +206,8 @@ void AddLivePictures(int change);
 // The text of the captions that show on a video now (its lines are separated by newlines): a script keeps it, the painter draws it.
 void SetCaptions(const void* element, std::string text);
 std::string CaptionsOf(const void* element);
+// A video that is in the picture-in-picture window: the page says so where it was.
+void SetElsewhere(const void* element, bool elsewhere);
+bool IsElsewhere(const void* element);
 
 }  // namespace solar::media

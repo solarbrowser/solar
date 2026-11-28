@@ -1634,6 +1634,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   navigator.SetPickedHandler([](std::string bytes) { solar::gui::DeliverPicked(bytes); });
   navigator.SetWindowHandler([](std::string bytes) { solar::gui::DeliverWindowEvent(bytes); });
   navigator.SetNotificationHandler([](std::string bytes) { solar::gui::DeliverNotification(bytes); });
+  navigator.SetPipHandler([](std::string bytes) { solar::gui::DeliverPip(bytes); });
   navigator.SetPrintHandler([](std::string bytes) { solar::gui::DeliverPrint(bytes); });
   navigator.SetStorageHandler([](std::string bytes) {
     solar::net::ipc::Reader in(bytes);
@@ -1773,6 +1774,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     address = where;
     // (The drop-down of the page that was left is gone with it.)
     solar::paint::SetPopup(solar::paint::Popup{});
+    solar::paint::SetPipToggle(0, 0, 0, false);
     browser.SetPageUrl(address);
     navigator.Committed(address, committingNavigation);
     browser.SetContentType(address, type);
@@ -2590,6 +2592,27 @@ int PageMain(Shared& shared, int argc, char** argv) {
   bool pointerKnown = false, hoverStale = false;
   bool suppressText = false;  // a script cancelled the key that is about to give a character
   Clock::time_point lastScrollInput = Clock::now() - std::chrono::seconds(10);
+  // The picture-in-picture button over the video under the pointer: where it is (the window's CSS pixels; size 0 for none).
+  double pipLeft = 0, pipTop = 0, pipSize = 0;
+  bool pipOver = false, pipPressed = false;
+  const auto showPipToggle = [&](double left, double top, double size, bool over) {
+    if (left == pipLeft && top == pipTop && size == pipSize && over == pipOver) return;
+    pipLeft = left;
+    pipTop = top;
+    pipSize = size;
+    pipOver = over;
+    solar::paint::SetPipToggle(left + shared.scrollX.load(), top + shared.scrollY.load(), size, over);
+    dirty = true;
+  };
+  const auto overPipToggle = [&](double x, double y) { return pipSize > 0 && x >= pipLeft && x < pipLeft + pipSize && y >= pipTop && y < pipTop + pipSize; };
+  // (At the middle of the video's right edge, where the sites' own controls seldom are.)
+  const auto lookForPip = [&](double x, double y) {
+    double box[4];
+    if (!realm || !solar::gui::PipVideoAt(*realm, x, y, box)) return showPipToggle(0, 0, 0, false);
+    constexpr double kSize = 40;
+    const double left = box[0] + box[2] - kSize - 8, top = box[1] + (box[3] - kSize) / 2;
+    showPipToggle(left, top, kSize, x >= left && x < left + kSize && y >= top && y < top + kSize);
+  };
   const auto updateHover = [&] {
     hoverStale = false;
     if (!pointerKnown) return;
@@ -3156,6 +3179,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           }
           break;
         case SDL_EVENT_MOUSE_WHEEL: {
+          if (pipSize > 0) showPipToggle(0, 0, 0, false);  // (what it was over is moving)
           if (document && pointerKnown && document->hoverElement) {
             solar::dom::Element* over = document->hoverElement;
             solar::html::RunInRealm(*realm, [&] { solar::html::DispatchWheel(document, over, pointerX, pointerY, -event.wheel.x * 100.0, -event.wheel.y * 100.0); });
@@ -3206,6 +3230,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           break;
         }
         case SDL_EVENT_MOUSE_MOTION: {
+          if (!g_pointerLocked.load() && !popupSelect && !dragging && !dragField && !pageSelecting && !dragRange && !pressTarget) lookForPip(event.motion.x, event.motion.y);
           if (g_pointerLocked.load()) {
             // Locked: the page hears how far the pointer went, and the pointer stays where it was.
             solar::html::RunInRealm(*realm, [&] { solar::html::DispatchLocked(document, "mousemove", pointerX, pointerY, 0, lockButtons, event.motion.xrel, event.motion.yrel); });
@@ -3289,6 +3314,11 @@ int PageMain(Shared& shared, int argc, char** argv) {
             lockButtons |= 1 << b;
             solar::html::RunInRealm(*realm, [&] { solar::html::DispatchLocked(document, "mousedown", pointerX, pointerY, b, lockButtons, 0, 0); });
             dirty = true;
+            break;
+          }
+          // (The picture-in-picture button is the program's: the page does not hear of a press on it.)
+          if (event.button.button == SDL_BUTTON_LEFT && overPipToggle(event.button.x, event.button.y)) {
+            pipPressed = true;
             break;
           }
           if (hoverStale) updateHover();
@@ -3475,6 +3505,15 @@ int PageMain(Shared& shared, int argc, char** argv) {
             lockButtons &= ~(1 << b);
             solar::html::RunInRealm(*realm, [&] { solar::html::DispatchLocked(document, "mouseup", pointerX, pointerY, b, lockButtons, 0, 0); });
             dirty = true;
+            break;
+          }
+          if (pipPressed) {
+            pipPressed = false;
+            if (overPipToggle(event.button.x, event.button.y)) {
+              solar::gui::PipPressed(*realm);
+              showPipToggle(0, 0, 0, false);
+              dirty = true;
+            }
             break;
           }
           dragCandidate = nullptr;
