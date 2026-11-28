@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Notifications</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/notifications.html -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+  button { font: inherit; padding: 4px 12px; margin: 0 8px 8px 0; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 120px; white-space: pre-wrap; }
+</style>
+<p><button id="ask">ask permission</button><button id="show">show (click it)</button><button id="close">show and close it</button><button id="tag">same tag twice</button><button id="worker">from a service worker</button></p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("NOTE " + text); };
+  const show = (title, options) => {
+    const n = new Notification(title, options);
+    for (const type of ["show", "click", "close", "error"]) n["on" + type] = () => log(type + ": " + title);
+    return n;
+  };
+  const on = (id, run) => document.getElementById(id).addEventListener("click", run);
+  on("ask", () => Notification.requestPermission().then((p) => log("permission: " + p)));
+  on("show", () => show("Hello, click me", { body: "From <Solar> & friends" }));
+  on("close", () => { const n = show("This one closes", { body: "by the page" }); setTimeout(() => n.close(), 700); });
+  on("tag", () => { show("First of a tag", { tag: "t" }); setTimeout(() => show("Second of a tag", { tag: "t" }), 400); });
+  on("worker", async () => {
+    await navigator.serviceWorker.register("notifications-sw.js");
+    const registration = await navigator.serviceWorker.ready;
+    navigator.serviceWorker.onmessage = (e) => log(e.data);
+    await registration.showNotification("A worker's, click me", { body: "shown by the registration" });
+    log("showNotification resolved");
+  });
+  log("permission is " + Notification.permission);
+</script>

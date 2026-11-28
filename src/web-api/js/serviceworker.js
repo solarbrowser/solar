@@ -259,6 +259,16 @@
       case "unregister": reply(m.id, unregisterRecord(reg)); break;
       case "navigate": try { location.href = m.url; reply(m.id, undefined); } catch (x) { reply(m.id, undefined, "navigate failed"); } break;
       case "open-window": reply(m.id, null); break;
+      case "notify":
+        // (The worker has no window to show it from: the page shows it, and tells the worker of a click.)
+        if (typeof Notification === "function" && Notification.permission === "granted") {
+          const notification = new Notification(m.title, m.options);
+          const tell = (call) => rpc(reg, call, [m.serial]).catch(() => {});
+          notification.onclick = () => tell("notifications.click");
+          notification.onclose = () => tell("notifications.dismiss");
+        }
+        reply(m.id, undefined);
+        break;
     }
   };
 

@@ -43,6 +43,9 @@ class Session {
     std::function<void(uint32_t host, uint32_t request, const std::string& device)> openCamera;
     std::function<void(uint32_t host, uint32_t request, const std::string& device)> openMicrophone;
     std::function<void(uint32_t host, uint32_t request, bool camerasNamed, bool microphonesNamed)> listDevices;
+    // A notification for a page, by a key that says whose it is (answered with NotificationEvent).
+    std::function<void(uint64_t key, const std::string& title, const std::string& body, const std::string& replaces)> notify;
+    std::function<void(uint64_t key)> closeNotification;
     // A page that may read the clipboard asks for it: the answer is ClipboardText. From a thread of the session's.
     std::function<void(uint32_t host, uint32_t request)> readClipboard;
     // A page's file input was activated: the user is to be shown the files; the answer is FilesPicked. From a thread of the session's.
@@ -96,6 +99,8 @@ class Session {
   void DialogAnswered(uint32_t host, uint32_t request, bool ok, const std::string& text);
   // Whether the page of the host has a camera running: the interface shows it on the tab.
   void SetCapturing(uint32_t host, bool camera, bool microphone);
+  // "show", "click", "close" or "error"; a click also shows the tab.
+  void NotificationEvent(uint64_t key, const std::string& what);
   void ClipboardText(uint32_t host, uint32_t request, const std::string& text);
   // What the user picked (nothing where it was cancelled): read here and given to the page.
   void FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths);

@@ -396,6 +396,28 @@ Value Record(Context& ctx, Value, qe::Args args, Value) {
   return Bytes(ctx, rest);
 }
 
+// The notifications the page has shown, by number: who hears what becomes of each (the page's thread).
+struct Shown {
+  qe::Realm* realm;
+  std::unique_ptr<qe::Persistent> listener;
+};
+std::map<uint32_t, Shown> g_notified;
+uint32_t g_nextNotification = 1;
+
+// __solarNotify(listener or null, 0 to show or 1 to close, number to close, title, body, tag): the number of the one shown.
+Value Notify(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 6 || !g_dialogLink) return Value(0.0);
+  const bool close = args[1].to_number() != 0;
+  const uint32_t number = close ? static_cast<uint32_t>(args[2].to_number()) : g_nextNotification++;
+  if (!close) g_notified[number] = Shown{qe::Realm::FromContext(ctx), std::make_unique<qe::Persistent>(ctx, args[0])};
+  net::ipc::Writer out;
+  out.U32(number);
+  out.U8(close ? 1 : 0);
+  for (int i = 3; i < 6; ++i) out.String(qe::ToWtf8(ctx, args[static_cast<size_t>(i)]).substr(0, 1 << 11));
+  g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::Notify), out.bytes());
+  return Value(static_cast<double>(number));
+}
+
 Value CameraList(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Devices, "", args[0]);
   return qe::Undefined();
@@ -430,6 +452,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarCameraClose", CameraClose, 1);
   qe::DefineGlobalFunction(ctx, "__solarMicOpen", MicrophoneOpen, 2);
   qe::DefineGlobalFunction(ctx, "__solarMicEnable", MicrophoneEnable, 2);
+  qe::DefineGlobalFunction(ctx, "__solarNotify", Notify, 6);
   qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordStart", RecordStart, 5);
   qe::DefineGlobalFunction(ctx, "__solarRecord", Record, 2);
@@ -545,6 +568,27 @@ void DeliverCamera(const std::string& bytes) {
   camera->Put(std::move(frame));
 }
 
+void DeliverNotification(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const uint32_t number = in.U32();
+  const std::string what = in.String(16);
+  if (!in.ok()) return;
+  const auto found = g_notified.find(number);
+  if (found == g_notified.end()) return;
+  qe::Realm* realm = found->second.realm;
+  std::unique_ptr<qe::Persistent> done;
+  const bool last = what == "close" || what == "error";
+  if (last) done = std::move(found->second.listener);
+  qe::Persistent* listener = last ? done.get() : found->second.listener.get();
+  if (last) g_notified.erase(found);
+  if (!listener) return;
+  realm->Run([&] {
+    Context& ctx = realm->GetContext();
+    const Value arguments[] = {qe::FromWtf8(ctx, what)};
+    qe::Call(ctx, listener->Get(), qe::Undefined(), arguments);
+  });
+}
+
 void DeliverMicrophone(const std::string& bytes) {
   net::ipc::Reader in(bytes);
   const uint32_t stream = in.U32();
@@ -565,6 +609,7 @@ void ForgetDialogRealm(qe::Realm* realm) {
   std::erase_if(g_asked, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_picking, [realm](const auto& entry) { return entry.second.realm == realm; });
   g_windowListeners.erase(realm);
+  std::erase_if(g_notified, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_recordings, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_openedFrom, [realm](const auto& entry) { return entry.second == realm; });
   if (g_topWindow == realm) {

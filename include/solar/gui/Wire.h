@@ -43,6 +43,8 @@ enum class ToRenderer : uint8_t {
   Camera = 44,
   // Sound of a microphone the page opened (U32 stream, String mono 32-bit floats, 48000 a second).
   Microphone = 45,
+  // What became of a notification the page showed (U32 number, String "show", "click", "close" or "error").
+  Notification = 46,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -72,6 +74,8 @@ enum class ToBrowser : uint8_t {
   WindowOp = 69,
   // The page is done with a camera or a microphone (U32 stream).
   CameraClose = 70,
+  // A notification (U32 number, U8 0 to show it, 1 to close it; String title, String body, String tag): shown only for an origin that was allowed "notifications".
+  Notify = 71,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).

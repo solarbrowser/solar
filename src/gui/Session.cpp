@@ -369,6 +369,8 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   };
   std::map<uint32_t, Opening> openings;
   std::map<uint32_t, std::pair<bool, bool>> capturing;  // the hosts with a camera, a microphone running (under the lock)
+  std::set<uint64_t> notifications;  // the ones on show, by key: the host and the page's number (the loop's thread)
+  void OnNotify(const std::shared_ptr<Host>& host, uint32_t number, bool close, const std::string& title, const std::string& body, const std::string& tag);
   bool MayOpen(const Host& host, const std::string& address);
   void OnWindowOp(const std::shared_ptr<Host>& host, uint32_t tab, wire::WindowOp op, const std::string& a, const std::string& b);
   void WindowEvent(uint32_t tab, uint8_t kind, uint32_t from, const std::string& origin, const std::string& data, const std::string& wanted);
@@ -824,6 +826,50 @@ void Session::Impl::OnWindowOp(const std::shared_ptr<Host>& host, uint32_t tab, 
   const std::string wanted = b == "/" ? sender : b;
   if (wanted != "*" && wanted != OriginOfTab(tab) && !(toOpener && wanted == mine->second.frame)) return;
   WindowEvent(tab, wire::kWindowMessage, from, sender, a, wanted);
+}
+
+void Session::Impl::OnNotify(const std::shared_ptr<Host>& host, uint32_t number, bool close, const std::string& title, const std::string& body, const std::string& tag) {
+  if (host->gone || host->chrome) return;
+  const uint64_t key = static_cast<uint64_t>(host->id) << 32 | number;
+  if (close) {
+    if (notifications.count(key) && events.closeNotification) events.closeNotification(key);
+    return;
+  }
+  // (The browser's own record says whether the origin may, and it names the origin under what the page wrote. A page has no more than twenty on show.)
+  const std::string origin = OriginOfTab(host->tab);
+  bool allowed = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = permissions.find(origin + "\tnotifications");
+    allowed = found != permissions.end() && found->second == "granted";
+  }
+  const auto first = notifications.lower_bound(static_cast<uint64_t>(host->id) << 32);
+  size_t shown = 0;
+  for (auto it = first; it != notifications.end() && (*it >> 32) == host->id; ++it) ++shown;
+  if (!allowed || !events.notify || shown >= 20) {
+    net::ipc::Writer out;
+    out.U32(number);
+    out.String("error");
+    SendTo(*host, wire::ToRenderer::Notification, out.bytes());
+    return;
+  }
+  notifications.insert(key);
+  const size_t scheme = origin.find("://");
+  const std::string from = scheme == std::string::npos ? origin : origin.substr(scheme + 3);
+  events.notify(key, title, body.empty() ? from : body + "\n" + from, tag.empty() ? std::string() : origin + " " + tag);
+}
+
+void Session::NotificationEvent(uint64_t key, const std::string& what) {
+  impl_->services.Post([impl = impl_, key, what] {
+    const std::shared_ptr<Host> host = impl->Find(static_cast<uint32_t>(key >> 32));
+    if (what == "close" || what == "error") impl->notifications.erase(key);
+    if (!host || host->gone) return;
+    if (what == "click") impl->Activate(host->tab);
+    net::ipc::Writer out;
+    out.U32(static_cast<uint32_t>(key));
+    out.String(what);
+    impl->SendTo(*host, wire::ToRenderer::Notification, out.bytes());
+  });
 }
 
 uint32_t Session::Impl::NewTab(const std::string& address, bool activate, const std::string& method, const std::string& body, const std::string& bodyType) {
@@ -2351,6 +2397,16 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
     case wire::ToBrowser::Storage: {
       wire::StorageRequest request;
       if (wire::Read(in, request)) host->tab_->Storage(std::move(request));
+      return true;
+    }
+    case wire::ToBrowser::Notify: {
+      const uint32_t number = in.U32();
+      const bool close = in.U8() != 0;
+      const std::string title = in.String(wire::kMaxDialogText);
+      const std::string body = in.String(wire::kMaxDialogText);
+      const std::string tag = in.String(1 << 12);
+      if (!in.ok()) return false;
+      impl_->services.Post([impl = impl_, host, number, close, title, body, tag] { impl->OnNotify(host, number, close, title, body, tag); });
       return true;
     }
     case wire::ToBrowser::WindowOp: {

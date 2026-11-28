@@ -332,6 +332,8 @@
 
   // Notifications shown by this registration: kept here, since a worker has no window to show one in; the program's UI is told through the page, and a click comes back as an event.
   const shown = [];
+  const serials = new WeakMap();
+  let nextSerial = 1;
   class WorkerNotification extends EventTarget {
     #o;
     constructor(title, options = {}) {
@@ -372,6 +374,8 @@
       const n = new WorkerNotification(title, options);
       if (n.tag) { const at = shown.findIndex((x) => x.tag === n.tag); if (at >= 0) shown.splice(at, 1); }
       shown.push(n);
+      serials.set(n, nextSerial);
+      ask({ t: "notify", serial: nextSerial++, title: n.title, options: { body: n.body, tag: n.tag, icon: n.icon, silent: n.silent, requireInteraction: n.requireInteraction } }).catch(() => {});
       return Promise.resolve();
     }
     getNotifications(filter) { return Promise.resolve(shown.filter((n) => !filter || filter.tag === undefined || n.tag === String(filter.tag))); }
@@ -520,6 +524,8 @@
     "preload.getState": () => NavigationPreloadManager.prototype.getState.call(null),
     "notifications.get": (filter) => registration.getNotifications(filter).then((list) => list.map((n) => ({ title: n.title, body: n.body, tag: n.tag, data: n.data }))),
     "notifications.show": (title, options) => registration.showNotification(title, options),
+    "notifications.click": (serial) => globalThis.__solarSwNotificationEvent("notificationclick", shown.findIndex((n) => serials.get(n) === serial), ""),
+    "notifications.dismiss": (serial) => globalThis.__solarSwNotificationEvent("notificationclose", shown.findIndex((n) => serials.get(n) === serial), ""),
   };
   const handle = (record, e) => {
     const m = e.data;

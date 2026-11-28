@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/gui/Notifier.h"
 #include "solar/gui/Capture.h"
 #include "solar/gui/Location.h"
 #include "solar/gui/Window.h"
@@ -45,7 +46,7 @@ struct Message {
   std::string bytes;
   int fd = -1;
 };
-constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListDevices = 0xF8, kOpenMicrophone = 0xF7;
+constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListDevices = 0xF8, kOpenMicrophone = 0xF7, kNotified = 0xF6;
 
 // What the window knows of one page's process: the pictures it can make, mapped to be read.
 struct View {
@@ -147,6 +148,9 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // A download is asked about: the window asks the user where it is to be kept (the number is in `host`, the suggested path in the bytes).
   events.askSave = [&](uint32_t id, const std::string& suggested) { push(Message{id, kAskSave, suggested, -1}); };
   events.openCamera = [&](uint32_t host, uint32_t request, const std::string& device) { push(Message{host, kOpenCamera, std::to_string(request) + "\t" + device, -1}); };
+  events.notify = [](uint64_t key, const std::string& title, const std::string& body, const std::string& replaces) { ShowNotification(key, title, body, replaces); };
+  events.closeNotification = [](uint64_t key) { CloseNotification(key); };
+  SetNotificationListener([&](uint64_t key, const std::string& what, const std::string& activation) { push(Message{0, kNotified, std::to_string(key) + "\t" + what + "\t" + activation, -1}); });
   events.openMicrophone = [&](uint32_t host, uint32_t request, const std::string& device) { push(Message{host, kOpenMicrophone, std::to_string(request) + "\t" + device, -1}); };
   events.listDevices = [&](uint32_t host, uint32_t request, bool cameras, bool microphones) { push(Message{host, kListDevices, std::to_string(request) + "\t" + (cameras ? "1" : "0") + (microphones ? "1" : "0"), -1}); };
   events.readClipboard = [&](uint32_t host, uint32_t request) { push(Message{host, kReadClipboard, std::to_string(request), -1}); };
@@ -346,6 +350,18 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       cameras[{host, stream}] = std::move(camera);
       tellCapturing(host);
       session.DialogAnswered(host, request, true, std::to_string(stream));
+      return;
+    }
+    if (message.type == kNotified) {
+      const size_t first = message.bytes.find('\t'), second = message.bytes.find('\t', first + 1);
+      const std::string what = message.bytes.substr(first + 1, second - first - 1), activation = message.bytes.substr(second + 1);
+      if (what == "click") {
+        // (Wayland lets a window come forward only with the token of the click: SDL takes it from the environment.)
+        if (!activation.empty()) SDL_setenv_unsafe("XDG_ACTIVATION_TOKEN", activation.c_str(), 1);
+        SDL_RestoreWindow(window);
+        SDL_RaiseWindow(window);
+      }
+      session.NotificationEvent(std::strtoull(message.bytes.c_str(), nullptr, 10), what);
       return;
     }
     if (message.type == kOpenMicrophone) {
