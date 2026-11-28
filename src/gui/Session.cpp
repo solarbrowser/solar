@@ -1600,6 +1600,7 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
     if (!MayOpen(*host, text)) return ReplyDialog(host->id, request, false, "0");
     const uint32_t tab = NewTab(text, true);
     openings[tab] = Opening{host->tab, value};
+    services.CopyStorageSession(host->tab, tab);  // (before its page can ask: the storage does one thing at a time)
     return ReplyDialog(host->id, request, true, std::to_string(tab));
   }
   if (kind == wire::DialogKind::Opener) {

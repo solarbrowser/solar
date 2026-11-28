@@ -334,6 +334,20 @@ void BrowserServices::ForgetStorageSession(uint32_t tab) {
   impl_->DoStorage([impl = impl_.get(), tab] { std::erase_if(impl->webAreas, [tab](const auto& entry) { return entry.first.first == tab && tab != 0; }); });
 }
 
+void BrowserServices::CopyStorageSession(uint32_t from, uint32_t to) {
+  impl_->DoStorage([impl = impl_.get(), from, to] {
+    std::vector<std::pair<std::string, webapi::WebStorageArea>> copies;
+    for (const auto& [key, area] : impl->webAreas) {
+      if (key.first == from && from != 0) copies.emplace_back(key.second, area.items);
+    }
+    for (auto& [origin, items] : copies) {
+      BrowserServices::Impl::WebArea& area = impl->webAreas[{to, origin}];
+      area.items = std::move(items);
+      area.loaded = true;
+    }
+  });
+}
+
 void BrowserServices::Tab::Storage(wire::StorageRequest request) {
   std::shared_ptr<Impl> keep = impl_;
   const auto area = static_cast<webapi::StorageArea>(request.area);

@@ -55,6 +55,8 @@ class BrowserServices {
   std::unique_ptr<Tab> OpenTab(int networkFd, net::ipc::Channel& link);
   // A browser's tab was closed: its sessionStorage goes.
   void ForgetStorageSession(uint32_t tab);
+  // A page opened a tab that knows it as its opener: that tab starts with a copy of its sessionStorage, and each goes its own way.
+  void CopyStorageSession(uint32_t from, uint32_t to);
 
   // The browser's loop (where what the network tells is run), and a fetch of its own: a document of a navigation, with the cookies, the cache and the redirects, which `handler` hears of on
   // that loop. Both from any thread (the fetch returns at once; its handle is for the loop's thread to cancel).
