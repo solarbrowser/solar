@@ -115,6 +115,35 @@
   #ask .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   #ask .buttons button { width: auto; min-width: 80px; height: 30px; padding: 0 14px; border-radius: 8px; background: var(--button-hover); color: var(--text); font-size: 13px; }
   #ask .buttons .yes { background: var(--accent); color: #fff; }
+  #print { display: none; position: absolute; z-index: 41; left: 0; right: 0; top: 88px; bottom: 0; justify-content: center; background: rgba(0, 0, 0, 0.36); }
+  #print.open { display: flex; align-items: flex-start; }
+  #print .box { display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: minmax(0, 1fr); width: 820px; max-width: calc(100% - 32px); height: calc(100% - 24px); margin-top: 8px; border-radius: 14px; overflow: hidden; background: var(--bar); border: 1px solid var(--bar-edge); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28); color: var(--text); font-size: 13px; outline: none; }
+  #print .sheets { box-sizing: border-box; min-width: 0; min-height: 0; overflow-y: auto; padding: 16px; background: rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  #print .sheets img { flex: none; width: 360px; max-width: 100%; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); background: #fff; }
+  #print .side { box-sizing: border-box; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--bar-edge); }
+  #print .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 18px 22px 14px; border-bottom: 1px solid var(--bar-edge); }
+  #print .head b { font-size: 20px; }
+  #print .count { color: var(--dim); font-size: 12px; text-align: right; }
+  #print .settings { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 22px; display: flex; flex-direction: column; gap: 18px; }
+  #print .group { display: flex; flex-direction: column; gap: 8px; flex: none; }
+  #print .name { font-weight: 600; }
+  #print .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; }
+  #print .check { display: flex; align-items: center; gap: 10px; }
+  #print .check input { flex: none; width: 15px; height: 15px; margin: 0; }
+  #print select, #print input[type=text] { box-sizing: border-box; width: 100%; height: 34px; flex: none; padding: 0 10px; border-radius: 9px; border: 1px solid var(--bar-edge); background: var(--field); color: var(--text); font: inherit; }
+  #print .row select { width: 160px; }
+  #print input[name=pages] { display: none; }
+  #print .turn { display: flex; gap: 4px; padding: 3px; border-radius: 11px; border: 1px solid var(--bar-edge); background: var(--field); }
+  #print .turn button { display: flex; align-items: center; justify-content: center; text-align: center; padding: 0; flex: 1; width: auto; height: 28px; border-radius: 8px; background: transparent; color: var(--text); font-size: 13px; }
+  #print .turn button.on { background: var(--accent); color: #fff; }
+  #print .more { display: flex; flex: none; align-items: center; justify-content: space-between; width: 100%; height: 34px; padding: 0; background: transparent; color: var(--text); font-size: 13px; font-weight: 600; border-top: 1px solid var(--bar-edge); border-radius: 0; padding-top: 6px; }
+  #print .more svg { width: 18px; height: 18px; color: var(--icon); }
+  #print .open .more svg { transform: rotate(90deg); }
+  #print .extra { display: none; flex-direction: column; gap: 16px; flex: none; }
+  #print .open .extra { display: flex; }
+  #print .buttons { display: flex; flex: none; justify-content: flex-end; gap: 8px; padding: 14px 22px 18px; border-top: 1px solid var(--bar-edge); }
+  #print .buttons button { width: auto; min-width: 88px; height: 34px; padding: 0 16px; border-radius: 9px; background: var(--button-hover); color: var(--text); font-size: 13px; }
+  #print .buttons .yes { background: var(--accent); color: #fff; }
   #progress { position: absolute; left: 0; bottom: -1px; height: 2px; width: 0; background: var(--accent); opacity: 0; transition: opacity 0.2s; }
   #progress.on { opacity: 1; width: 100%; animation: slide 1.4s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -30%; width: 30%; } 100% { margin-left: 100%; width: 30%; } }

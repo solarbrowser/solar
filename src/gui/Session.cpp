@@ -263,8 +263,18 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   std::vector<Dialog> dialogs;
   uint32_t nextDialog = 1;
   std::map<std::string, std::string> permissions;
-  std::set<uint32_t> printing;  // the hosts whose next PDF the user asked for (the loop's thread)
-  void OnPrinted(const std::shared_ptr<Host>& host, const std::string& title, const std::string& pdf);
+  // The print panel that is open: for which page, and whether the user has pressed save (under the lock; the loop's thread writes).
+  struct Printing {
+    uint32_t host = 0, id = 0;
+    bool saving = false;
+    std::string origin;
+  };
+  Printing printing;
+  uint32_t nextPrint = 1;
+  std::chrono::steady_clock::time_point printClosed{};  // when the user last closed it
+  void OpenPrint(const std::shared_ptr<Host>& host);
+  void ClosePrint();
+  void OnPrinted(const std::shared_ptr<Host>& host, bool preview, const std::string& title, uint32_t total, uint32_t chosen, std::vector<std::string> parts);
   std::atomic<bool> dialogsShown{true};
   Session::Locator locator;
   std::set<std::pair<uint32_t, uint32_t>> picking;  // the (host, request) a file dialog is open for (the loop's thread)
@@ -875,9 +885,49 @@ void Session::NotificationEvent(uint64_t key, const std::string& what) {
   });
 }
 
-// Only what the user asked for: a page that sends a file of itself unasked is not listened to.
-void Session::Impl::OnPrinted(const std::shared_ptr<Host>& host, const std::string& title, const std::string& pdf) {
-  if (!printing.erase(host->id) || host->gone || !pdf.starts_with("%PDF-")) return;
+// The panel is the interface's: the page of the tab in front, if there is someone to show it to.
+void Session::Impl::OpenPrint(const std::shared_ptr<Host>& host) {
+  const std::shared_ptr<Host> bar = Find(chromeId.load());
+  if (!host || host->gone || host->chrome || host->id != shownHost.load() || !bar || bar->gone || !dialogsShown.load()) return;
+  const std::string origin = OriginOfTab(host->tab);
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (printing.host) return;
+    printing = Printing{host->id, nextPrint++, false, origin};
+  }
+  PushState();
+}
+
+void Session::Impl::ClosePrint() {
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!printing.host) return;
+    printing = Printing{};
+  }
+  PushState();
+}
+
+// What the page answers: pictures for the panel, or (only where save was pressed) the file for the downloads.
+void Session::Impl::OnPrinted(const std::shared_ptr<Host>& host, bool preview, const std::string& title, uint32_t total, uint32_t chosen, std::vector<std::string> parts) {
+  Printing panel;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    panel = printing;
+  }
+  if (!panel.host || panel.host != host->id || host->gone) return;
+  if (preview) {
+    const std::shared_ptr<Host> bar = Find(chromeId.load());
+    if (!bar || bar->gone) return;
+    std::string json = "{\"printPreview\":{\"id\":" + std::to_string(panel.id) + ",\"total\":" + std::to_string(total) + ",\"chosen\":" + std::to_string(chosen) + ",\"images\":[";
+    for (size_t i = 0; i < parts.size(); ++i) {
+      if (!parts[i].starts_with("\x89PNG")) return;
+      json += (i ? ",\"" : "\"") + std::string("data:image/png;base64,") + Base64(parts[i]) + "\"";
+    }
+    SendTo(*bar, wire::ToRenderer::UiState, json + "]}}");
+    return;
+  }
+  if (!panel.saving || parts.size() != 1 || !parts[0].starts_with("%PDF-")) return;
+  const std::string& pdf = parts[0];
   std::string name;
   for (const char c : title) name += static_cast<unsigned char>(c) < 0x20 || std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos ? '_' : c;
   while (!name.empty() && (name.front() == '.' || name.front() == ' ')) name.erase(0, 1);
@@ -905,7 +955,7 @@ void Session::Impl::OnPrinted(const std::shared_ptr<Host>& host, const std::stri
     downloads.push_back(record);
     if (downloads.size() > 30) downloads.erase(downloads.begin());
   }
-  PushState();
+  ClosePrint();
 }
 
 uint32_t Session::Impl::NewTab(const std::string& address, bool activate, const std::string& method, const std::string& body, const std::string& bodyType) {
@@ -1789,7 +1839,6 @@ void Session::Impl::AnswerDialog(uint32_t id, bool ok, const std::string& text) 
       for (const Dialog& d : dialogs) if (d.kind == first.kind && d.origin == first.origin && d.text == first.text) answered.push_back(d);
     } else {
       answered.push_back(first);
-      if (first.kind == wire::DialogKind::Print && ok) printing.insert(first.host);
     }
     std::erase_if(dialogs, [&](const Dialog& d) { return std::any_of(answered.begin(), answered.end(), [&](const Dialog& a) { return a.id == d.id; }); });
   }
@@ -1850,6 +1899,9 @@ void Session::Impl::PushState() {
       json += ",\"dialog\":{\"id\":" + std::to_string(asks->id) + ",\"kind\":" + std::to_string(static_cast<int>(asks->kind)) + ",\"origin\":" + JsonString(asks->origin) +
               ",\"text\":" + JsonString(asks->text) + ",\"value\":" + JsonString(asks->value) + "}";
     }
+    // (The print panel is of the page in front: another one in front closes it.)
+    if (printing.host && printing.host != shownHost.load()) printing = Printing{};
+    json += printing.host ? ",\"print\":{\"id\":" + std::to_string(printing.id) + ",\"origin\":" + JsonString(printing.origin) + "}" : std::string(",\"print\":null");
     if (const TabState* t = ActiveTab()) json += ",\"zoom\":" + std::to_string(static_cast<int>(std::lround(t->zoom * 100)));
     json += std::string(",\"controls\":") + (windowControls ? "true" : "false") + ",\"maximized\":" + (maximized ? "true" : "false") + "}";
   }
@@ -1982,10 +2034,28 @@ void Session::SetDialogsShown(bool shown) { impl_->dialogsShown = shown; }
 
 void Session::Print() {
   impl_->services.Post([impl = impl_, front = current()] {
-    const std::shared_ptr<Host> host = impl->Find(front);
-    if (!host || host->gone || host->chrome) return;
-    impl->printing.insert(host->id);
-    impl->SendTo(*host, wire::ToRenderer::Print, "");
+    if (const std::shared_ptr<Host> host = impl->Find(front)) impl->OpenPrint(host);
+  });
+}
+
+void Session::PrintPanel(const std::string& what, const std::string& options) {
+  impl_->services.Post([impl = impl_, what, options] {
+    if (what == "cancel") {
+      impl->printClosed = std::chrono::steady_clock::now();
+      return impl->ClosePrint();
+    }
+    uint32_t id = 0;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      if (what == "save") impl->printing.saving = true;
+      id = impl->printing.host;
+    }
+    const std::shared_ptr<Host> host = id ? impl->Find(id) : nullptr;
+    if (!host || host->gone) return impl->ClosePrint();
+    net::ipc::Writer out;
+    out.String(options);
+    out.U8(what == "save" ? 0 : 1);
+    impl->SendTo(*host, wire::ToRenderer::Print, out.bytes());
   });
 }
 
@@ -2448,10 +2518,22 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       return true;
     }
     case wire::ToBrowser::Printed: {
+      const bool preview = in.U8() != 0;
       const std::string title = in.String(1 << 12);
-      std::string pdf = in.String(size_t{256} << 20);
+      const uint32_t total = in.U32(), chosen = in.U32();
+      const uint32_t count = preview ? in.U32() : 1;
+      if (!in.ok() || count > 64) return false;
+      std::vector<std::string> parts;
+      for (uint32_t i = 0; i < count; ++i) parts.push_back(in.String(preview ? size_t{8} << 20 : size_t{256} << 20));
       if (!in.ok()) return false;
-      impl_->services.Post([impl = impl_, host, title, pdf = std::move(pdf)] { impl->OnPrinted(host, title, pdf); });
+      impl_->services.Post([impl = impl_, host, preview, title, total, chosen, parts = std::move(parts)] { impl->OnPrinted(host, preview, title, total, chosen, parts); });
+      return true;
+    }
+    case wire::ToBrowser::PrintWanted: {
+      impl_->services.Post([impl = impl_, host] {
+        // (A page that asks again as soon as the user has said no is not heard for a moment.)
+        if (std::chrono::steady_clock::now() - impl->printClosed > std::chrono::seconds(3)) impl->OpenPrint(host);
+      });
       return true;
     }
     case wire::ToBrowser::Notify: {
@@ -2488,7 +2570,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const uint8_t kind = in.U8();
       const std::string text = in.String(wire::kMaxDialogText);
       const std::string value = in.String(wire::kMaxDialogText);
-      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::Print)) return false;
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::OpenMicrophone)) return false;
       impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }

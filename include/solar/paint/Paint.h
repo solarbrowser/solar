@@ -38,6 +38,8 @@ void SetPopup(const Popup& popup);
 void SetDragGhost(dom::Element* element, double dx, double dy);
 // The document's canvas is not filled with white first (what the page's own background does not cover stays clear): for the browser's interface, which is partly over a page.
 void SetTransparentCanvas(bool transparent);
+// Whether background colors and pictures and box shadows are painted: not on paper unless asked for.
+void SetPaintBackgrounds(bool paint);
 // Where the list of `select` is, in the coordinates of the document, how tall each row is and how many rows it shows; false for a select with no box.
 struct PopupGeometry {
   double x = 0, y = 0, width = 0, height = 0, rowHeight = 0;

@@ -93,7 +93,9 @@
       if (t) { icons[t.id] = next.icon.data; iconSite[t.id] = siteOf(t.url); renderTabs(); }
       return;
     }
+    if (next.printPreview) { if (globalThis.__solarPrintPreview) globalThis.__solarPrintPreview(next.printPreview); return; }
     if (next.downloads && globalThis.__solarDownloads) globalThis.__solarDownloads(next.downloads);
+    if (next.print !== undefined && globalThis.__solarPrintUi) globalThis.__solarPrintUi(next.print);
     if (next.dialog !== undefined && globalThis.__solarAskUi) globalThis.__solarAskUi(next.dialog);
     const before = state.active;
     state = Object.assign(state, next);
@@ -207,14 +209,14 @@
     ask.className = asking ? "open" : "";
     if (asking) {
       const host = asking.origin.replace(/^https?:\/\//, "") || "This page";
-      const permission = asking.kind === 3, printing = asking.kind === 13;
-      askPart(".who").textContent = permission || printing ? host + " wants to" : host + " says";
-      askPart(".what").textContent = permission ? (PERMISSIONS[asking.text] || "use " + asking.text) : printing ? "print this page, as a PDF in your downloads" : asking.text;
+      const permission = asking.kind === 3;
+      askPart(".who").textContent = permission ? host + " wants to" : host + " says";
+      askPart(".what").textContent = permission ? (PERMISSIONS[asking.text] || "use " + asking.text) : asking.text;
       askPart("input").style.display = asking.kind === 2 ? "block" : "none";
       askPart("input").value = asking.value;
       askPart(".no").style.display = asking.kind === 0 ? "none" : "";
       askPart(".no").textContent = permission ? "Block" : "Cancel";
-      askPart(".yes").textContent = permission ? "Allow" : printing ? "Save as PDF" : "OK";
+      askPart(".yes").textContent = permission ? "Allow" : "OK";
       setTimeout(() => (asking && asking.kind === 2 ? askPart("input") : askPart(".yes")).focus(), 0);
     }
     syncOverlay();
@@ -226,10 +228,75 @@
     else if (e.key === "Enter") { e.preventDefault(); answer(e.target !== askPart(".no")); }
   });
   globalThis.__solarAskUi = showDialog;
+  // The print panel: the pages as they will be on the left, what can be chosen on the right. Every choice asks for the pictures again.
+  let printJob = null, printTimer = 0;
+  const printPanel = document.createElement("div");
+  printPanel.id = "print";
+  const choose = (name, label, options) => '<label class="row"><span>' + label + '</span><select name="' + name + '">' + options.map(([v, t]) => '<option value="' + v + '">' + t + "</option>").join("") + "</select></label>";
+  const check = (name, label, on) => '<label class="check"><input name="' + name + '" type="checkbox"' + (on ? " checked" : "") + "><span>" + label + "</span></label>";
+  const group = (label, inside) => '<div class="group"><div class="name">' + label + "</div>" + inside + "</div>";
+  printPanel.innerHTML = '<div class="box" tabindex="-1"><div class="sheets"></div><div class="side"><div class="head"><b>Print</b><span class="count"></span></div><div class="settings">' +
+    group("Orientation", '<div class="turn"><button data-turn="portrait" class="on">Portrait</button><button data-turn="landscape">Landscape</button></div>') +
+    group("Pages", '<select name="which"><option value="">All</option><option value="odd">Odd</option><option value="even">Even</option><option value="custom">Custom</option></select><input name="pages" type="text" spellcheck="false" autocomplete="off" placeholder="1-3, 5">') +
+    group("Color mode", '<select name="color"><option value="color">Color</option><option value="gray">Black and white</option></select>') +
+    '<button class="more"><span>More settings</span>{{icon:chevron-right}}</button><div class="extra">' +
+    choose("paper", "Paper", [["a4", "A4"], ["a5", "A5"], ["a3", "A3"], ["letter", "Letter"], ["legal", "Legal"]]) +
+    choose("margin", "Margins", [["default", "Default"], ["minimum", "Minimum"], ["none", "None"]]) +
+    choose("scale", "Scale", [["100", "100%"], ["50", "50%"], ["75", "75%"], ["90", "90%"], ["125", "125%"], ["150", "150%"], ["200", "200%"]]) +
+    group("Header and footer", check("title", "Title", true) + check("date", "Date and time", true) + check("address", "Address", true) + check("number", "Page numbers", true)) +
+    group("Options", check("backgrounds", "Background graphics", false)) +
+    '</div></div><div class="buttons"><button class="no">Cancel</button><button class="yes">Save as PDF</button></div></div></div>';
+  document.body.appendChild(printPanel);
+  const printPart = (selector) => printPanel.querySelector(selector);
+  const printField = (name) => printPart("[name=" + name + "]");
+  let turned = "portrait";
+  const printOptions = () => {
+    const which = printField("which").value;
+    const pages = which === "custom" ? printField("pages").value : which;
+    return ["paper=" + printField("paper").value, "orientation=" + turned, "margin=" + printField("margin").value, "scale=" + printField("scale").value, "color=" + printField("color").value,
+      "pages=" + pages.replace(/[&\t]/g, "")].concat(["backgrounds", "title", "date", "address", "number"].map((name) => name + "=" + (printField(name).checked ? "1" : "0"))).join("&");
+  };
+  const custom = () => { printField("pages").style.display = printField("which").value === "custom" ? "block" : "none"; };
+  const turn = (to) => { turned = to; for (const button of printPanel.querySelectorAll("[data-turn]")) button.className = button.dataset.turn === to ? "on" : ""; };
+  const preview = () => { clearTimeout(printTimer); printPart(".count").textContent = "Preparing the preview..."; send("print\tpreview\t" + printOptions()); };
+  const showPrint = (next) => {
+    if ((next && next.id) === (printJob && printJob.id)) return;
+    printJob = next;
+    printPanel.className = printJob ? "open" : "";
+    if (printJob) {
+      printPart(".sheets").textContent = "";
+      printField("which").value = "";
+      printField("pages").value = "";
+      custom();
+      preview();
+      setTimeout(() => printPart(".box").focus(), 0);
+    }
+    syncOverlay();
+  };
+  const showPreview = (made) => {
+    if (!printJob || made.id !== printJob.id) return;
+    const sheets = printPart(".sheets");
+    sheets.textContent = "";
+    for (const data of made.images) {
+      const image = document.createElement("img");
+      image.src = data;
+      sheets.appendChild(image);
+    }
+    printPart(".count").textContent = (made.chosen === 1 ? "1 page" : made.chosen + " pages") + (made.chosen < made.total ? " of " + made.total : "");
+  };
+  printPanel.addEventListener("change", (e) => { custom(); if (e.target !== printField("pages")) preview(); });
+  printField("pages").addEventListener("input", () => { clearTimeout(printTimer); printTimer = setTimeout(preview, 600); });
+  for (const button of printPanel.querySelectorAll("[data-turn]")) button.addEventListener("click", () => { if (turned !== button.dataset.turn) { turn(button.dataset.turn); preview(); } });
+  printPart(".more").addEventListener("click", () => { const more = printPart(".side"); more.className = more.className === "side open" ? "side" : "side open"; });
+  printPart(".yes").addEventListener("click", () => { clearTimeout(printTimer); printPart(".count").textContent = "Saving..."; send("print\tsave\t" + printOptions()); });
+  printPart(".no").addEventListener("click", () => send("print\tcancel"));
+  printPanel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); send("print\tcancel"); } });
+  globalThis.__solarPrintUi = showPrint;
+  globalThis.__solarPrintPreview = showPreview;
   const syncOverlay = () => {
     // (A menu or a question has the window; the find box has only the place it is in. A question darkens all of the page.)
-    let wanted = asking ? "full" : menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen ? 62 : 0;
-    const place = !asking && !menuOpen && !tabMenuFor && !dlOpen && findOpen ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8) : "";
+    let wanted = asking || printJob ? "full" : menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen ? 62 : 0;
+    const place = !asking && !printJob && !menuOpen && !tabMenuFor && !dlOpen && findOpen ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8) : "";
     const key = wanted + place;
     if (key !== lastOverlay) { lastOverlay = key; send("overlay\t" + wanted + place); }
   };

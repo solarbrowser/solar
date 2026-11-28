@@ -261,6 +261,8 @@ $(QUANTA_LIBS): | quanta
 
 # The browser: a page in a window (src/gui), and solar-cli, the command line for what is under it (addresses, fetches), which the tests and tools use.
 $(OBJ_DIR)/src/paint/SkiaPainter.o $(OBJ_DIR)/src/paint/ListCodec.o $(OBJ_DIR)/src/paint/Canvas.o $(OBJ_DIR)/src/paint/CanvasNatives.o $(OBJ_DIR)/src/paint/WebGl.o $(OBJ_DIR)/src/paint/GlRuntime.o $(OBJ_DIR)/src/gui/Main.o $(OBJ_DIR)/src/gui/Compositor.o $(OBJ_DIR)/src/gui/Window.o $(OBJ_DIR)/src/gui/GpuRaster.o $(OBJ_DIR)/src/gui/GpuProcess.o $(OBJ_DIR)/src/gui/GpuClient.o $(OBJ_DIR)/src/gui/GpuSurface.o $(OBJ_DIR)/src/gui/VulkanSurface.o $(OBJ_DIR)/src/gui/SdlAudio.o $(OBJ_DIR)/src/gui/Capture.o $(OBJ_DIR)/src/gui/Notifier.o $(OBJ_DIR)/src/gui/Print.o: CXXFLAGS += $(SKIA_CFLAGS) $(SDL_CFLAGS)
+# (Skia is built without run-time type information: what derives from one of its classes is too.)
+$(OBJ_DIR)/src/gui/Print.o: CXXFLAGS += -fno-rtti
 
 # Where the computer is (include/solar/gui/Location.h): macOS's is Objective-C++ and needs CoreLocation.
 LOCATION_OBJECTS = $(OBJ_DIR)/src/gui/Location.o

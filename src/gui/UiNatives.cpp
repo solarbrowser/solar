@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -432,14 +433,18 @@ Value WakeLock(Context&, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
-bool g_printWanted = false;  // the user said yes to window.print() (the page's thread)
-
-// __solarPrint(): asks the user, and where the answer is yes the page is printed once the script is done.
+// __solarPrint(): the browser may show its print panel; the script goes on.
 Value PrintAsked(Context&, Value, qe::Args, Value) {
-  Answer answer;
-  if (AskAndWait(wire::DialogKind::Print, "", "", answer) && answer.ok) g_printWanted = true;
+  if (g_dialogLink) g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::PrintWanted), "");
   return qe::Undefined();
 }
+
+// What the panel asks for (the page's thread): the latest is the one answered.
+struct PrintAsk {
+  std::string options;
+  bool preview = false;
+};
+std::optional<PrintAsk> g_printAsk;
 
 Value CameraList(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Devices, "", args[0]);
@@ -593,8 +598,20 @@ void DeliverCamera(const std::string& bytes) {
   camera->Put(std::move(frame));
 }
 
-bool TakePrintRequest() { return std::exchange(g_printWanted, false); }
-void RequestPrint() { g_printWanted = true; }
+void DeliverPrint(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const std::string options = in.String(1 << 10);
+  const bool preview = in.U8() != 0;
+  if (in.ok()) g_printAsk = PrintAsk{options, preview};
+}
+
+bool TakePrint(std::string& options, bool& preview) {
+  if (!g_printAsk) return false;
+  options = g_printAsk->options;
+  preview = g_printAsk->preview;
+  g_printAsk.reset();
+  return true;
+}
 
 void DeliverNotification(const std::string& bytes) {
   net::ipc::Reader in(bytes);

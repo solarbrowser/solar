@@ -40,6 +40,8 @@ namespace solar::paint {
 
 static std::atomic<bool> g_transparentCanvas{false};
 void SetTransparentCanvas(bool transparent) { g_transparentCanvas = transparent; }
+static std::atomic<bool> g_paintBackgrounds{true};
+void SetPaintBackgrounds(bool paint) { g_paintBackgrounds = paint; }
 
 
 namespace {
@@ -550,7 +552,7 @@ class Painter {
     } else {
       canvasFrom_ = html;
     }
-    if (!canvas.Transparent()) Fill(RectF{0, 0, out.width, out.height}, canvas);
+    if (!canvas.Transparent() && g_paintBackgrounds.load()) Fill(RectF{0, 0, out.width, out.height}, canvas);
     // Everything is in the coordinates of the document: whoever draws moves it by how far the viewport is scrolled (as `out` says).
     out.scrollX = F(scrollX_);
     out.scrollY = F(scrollY_);
@@ -692,7 +694,8 @@ class Painter {
     const PaintProps& props = PropsOf(box, borderBox);
     const layout::BoxStyle& physical = box.style->Physical();
     // Outer shadows are under the background; the first one is the top one.
-    for (size_t i = props.boxShadows.size(); i-- > 0;) {
+    const bool backgrounds = g_paintBackgrounds.load();
+    for (size_t i = props.boxShadows.size(); backgrounds && i-- > 0;) {
       if (props.boxShadows[i].inset || props.boxShadows[i].color.Transparent()) continue;
       DrawBoxShadow item;
       item.shape = Rounded(box, borderBox, props, 0, nullptr);
@@ -701,7 +704,7 @@ class Painter {
     }
     // A control no style touched has the look of the platform's: its own frame is drawn instead of the border of its style.
     const bool native = leftEdge && rightEdge && NativeFrame(box, props, borderBox);
-    if (&box != canvasFrom_ && !native) {  // (the background of the root element, or of the body, is the canvas's)
+    if (&box != canvasFrom_ && !native && backgrounds) {  // (the background of the root element, or of the body, is the canvas's)
       const Color color = BackgroundOf(box);
       if (!color.Transparent()) {
         FillRoundedRect item;
@@ -710,13 +713,13 @@ class Painter {
         list_->items.push_back(item);
       }
     }
-    for (ImageLayer& layer : LayersOf(box, borderBox, props, false)) {
+    for (ImageLayer& layer : backgrounds ? LayersOf(box, borderBox, props, false) : decltype(LayersOf(box, borderBox, props, false)){}) {
       DrawImageLayer item;
       item.layer = std::move(layer);
       list_->items.push_back(std::move(item));
     }
     // Inner shadows are over the background, under the border.
-    for (size_t i = props.boxShadows.size(); i-- > 0;) {
+    for (size_t i = props.boxShadows.size(); backgrounds && i-- > 0;) {
       if (!props.boxShadows[i].inset || props.boxShadows[i].color.Transparent()) continue;
       layout::Edges noEdges;
       DrawBoxShadow item;

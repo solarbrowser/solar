@@ -1634,7 +1634,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   navigator.SetPickedHandler([](std::string bytes) { solar::gui::DeliverPicked(bytes); });
   navigator.SetWindowHandler([](std::string bytes) { solar::gui::DeliverWindowEvent(bytes); });
   navigator.SetNotificationHandler([](std::string bytes) { solar::gui::DeliverNotification(bytes); });
-  navigator.SetPrintHandler([](std::string) { solar::gui::RequestPrint(); });
+  navigator.SetPrintHandler([](std::string bytes) { solar::gui::DeliverPrint(bytes); });
   navigator.SetStorageHandler([](std::string bytes) {
     solar::net::ipc::Reader in(bytes);
     const bool session = in.U8() != 0;
@@ -3760,20 +3760,29 @@ int PageMain(Shared& shared, int argc, char** argv) {
       lastVersion = version;
       dirty = true;
     }
-    if (realm && document && shared.browserLink && solar::gui::TakePrintRequest()) {
-      std::string title, pdf;
+    std::string printOptions;
+    bool printPreview = false;
+    if (realm && document && shared.browserLink && solar::gui::TakePrint(printOptions, printPreview)) {
+      std::string title;
+      solar::gui::Printed printed;
       realm->Run([&] {
         realm->Evaluate("dispatchEvent(new Event('beforeprint'))", "print.js");
         title = DocumentTitle(document);
-        pdf = solar::gui::PrintToPdf(realm->GetContext(), document, title);
+        printed = solar::gui::Print(realm->GetContext(), document, title, solar::gui::PrintOptions::Parse(printOptions), printPreview);
         realm->Evaluate("dispatchEvent(new Event('afterprint'))", "print.js");
       });
-      if (!pdf.empty() && pdf.size() < (size_t{256} << 20)) {
-        solar::net::ipc::Writer out;
-        out.String(title);
-        out.String(pdf);
-        shared.browserLink->SendRaw(static_cast<uint8_t>(solar::gui::wire::ToBrowser::Printed), out.bytes());
+      solar::net::ipc::Writer out;
+      out.U8(printPreview ? 1 : 0);
+      out.String(title);
+      out.U32(static_cast<uint32_t>(printed.total));
+      out.U32(static_cast<uint32_t>(printed.selected));
+      if (printPreview) {
+        out.U32(static_cast<uint32_t>(printed.previews.size()));
+        for (const std::string& png : printed.previews) out.String(png);
+      } else {
+        out.String(printed.pdf.size() < (size_t{256} << 20) ? printed.pdf : std::string());
       }
+      shared.browserLink->SendRaw(static_cast<uint8_t>(solar::gui::wire::ToBrowser::Printed), out.bytes());
       dirty = true;
     }
     if (!dirty) continue;

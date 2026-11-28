@@ -760,6 +760,11 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             if (!sideTabs) sendGeometry();
           }
         }
+        else if (verb == "print") {
+          // (What the panel says: "preview", "save" or "cancel", then the options.)
+          const size_t tab = rest.find('\t');
+          session.PrintPanel(rest.substr(0, tab), tab == std::string::npos ? std::string() : rest.substr(tab + 1));
+        }
         else if (verb == "dialog") {
           // (id, 1 or 0, and what was typed.)
           const size_t first = rest.find('\t'), second = first == std::string::npos ? first : rest.find('\t', first + 1);
