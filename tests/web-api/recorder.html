@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MediaRecorder</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/recorder.html. Record, speak, stop, play. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+  button { font: inherit; padding: 4px 12px; margin: 0 8px 8px 0; }
+  video { width: 320px; height: 240px; background: #8883; border-radius: 8px; display: block; margin: 8px 0; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 90px; white-space: pre-wrap; }
+</style>
+<p><button id="sound">record sound</button><button id="both">record sound and picture</button><button id="stop">stop</button><button id="play">play it</button></p>
+<video id="view" controls playsinline></video>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("REC " + text); };
+  const view = document.getElementById("view");
+  let recorder = null, recorded = null;
+  // (One recording at a time: starting another stops the one going, whose pieces stay its own.)
+  const start = (constraints) => navigator.mediaDevices.getUserMedia(constraints).then((s) => {
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    const pieces = [];
+    recorder = new MediaRecorder(s);
+    recorder.onstart = () => log("recording " + recorder.mimeType);
+    recorder.ondataavailable = (e) => pieces.push(e.data);
+    recorder.onstop = async () => {
+      recorded = new Blob(pieces, { type: pieces[0].type });
+      log("stopped: " + pieces.length + " piece(s), " + (recorded.size > 1000 ? "has data" : recorded.size + " bytes"));
+      for (const t of s.getTracks()) t.stop();
+      if (constraints.video) return;
+      const sound = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await recorded.arrayBuffer());
+      const data = sound.getChannelData(0).subarray(24000);
+      let sum = 0, crossings = 0;
+      for (let i = 1; i < data.length; i++) { sum += data[i] * data[i]; if (data[i - 1] < 0 && data[i] >= 0) crossings++; }
+      log("decoded " + sound.duration.toFixed(1) + " s, level " + Math.sqrt(sum / data.length).toFixed(2) + ", " + Math.round(crossings / (data.length / 48000)) + " Hz");
+    };
+    recorder.start(500);
+  }, (e) => log(e.name + ": " + e.message));
+  document.getElementById("sound").addEventListener("click", () => start({ audio: true }));
+  document.getElementById("both").addEventListener("click", () => start({ audio: true, video: true }));
+  document.getElementById("stop").addEventListener("click", () => { if (recorder) recorder.stop(); });
+  document.getElementById("play").addEventListener("click", () => {
+    if (!recorded) { log("nothing recorded yet: record, then stop"); return; }
+    view.onloadeddata = () => log("playing " + view.videoWidth + "x" + view.videoHeight);
+    view.onended = () => log("played to " + view.currentTime.toFixed(1) + " s");
+    view.onerror = () => log("cannot play: " + (view.error && view.error.message));
+    view.src = URL.createObjectURL(recorded);
+    view.play().catch((e) => log(e.name + ": " + e.message));
+  });
+  log("supported: " + ["audio/webm", "audio/webm;codecs=opus", "audio/ogg;codecs=opus", "video/webm;codecs=vp8,opus", "video/mp4", "video/webm;codecs=h264"].filter((t) => MediaRecorder.isTypeSupported(t)).join(" | "));
+</script>

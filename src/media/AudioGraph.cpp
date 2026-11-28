@@ -671,6 +671,17 @@ void EndLiveSound(uint32_t stream) {
   live->ended = true;
 }
 
+size_t ReadLiveSound(uint32_t stream, uint64_t& at, float* out, size_t most) {
+  const std::shared_ptr<LiveSound> live = LiveSoundOf(stream);
+  std::lock_guard<std::mutex> lock(live->mutex);
+  if (at > live->written) at = live->written;
+  if (live->written - at > live->ring.size()) at = live->written - live->ring.size();
+  const size_t count = std::min<size_t>(most, static_cast<size_t>(live->written - at));
+  for (size_t i = 0; i < count; ++i) out[i] = live->enabled ? live->ring[(at + i) % live->ring.size()] : 0.f;
+  at += count;
+  return count;
+}
+
 // ---- The engine ----
 
 Engine::Engine(double rate, int channels, bool realtime) : rate_(rate), channels_(channels), realtime_(realtime), impl_(std::make_unique<Impl>()) {

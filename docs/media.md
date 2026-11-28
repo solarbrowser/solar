@@ -20,6 +20,13 @@ Build the headers' version and the shipped libraries from the same FFmpeg releas
 AAC and HEVC are patented formats: a build that includes them is the distributor's licence question (the operating system's own decoders — AVFoundation, Media Foundation —
 are the later way round it, behind the same `Player`).
 
+## Recording
+
+`MediaRecorder` (in `src/web-api/js/mediastream.js`) records the camera and microphone of a `getUserMedia` stream. `src/media/Recorder.cpp` encodes them in the page's process
+with FFmpeg's `libopus` and `libvpx` into WebM (or, for sound alone, Ogg), on a thread of its own, so the same code records on every system the libraries are shipped to; a
+build of FFmpeg without those two encoders makes `isTypeSupported` answer false. Not done: other codecs (VP9, H.264, MP4), and streams that do not come from a device (a
+canvas's `captureStream`, Web Audio's `createMediaStreamDestination`).
+
 ## Download
 
 A network resource is fetched in ranges (`ByteStream` in `include/solar/media/Player.h`, with `Fetcher` in `src/web-api/Media.cpp` doing the HTTP): 4 MB at a time, with a

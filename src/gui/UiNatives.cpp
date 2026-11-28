@@ -19,6 +19,7 @@
 #include "solar/gui/Wire.h"
 #include "solar/media/AudioGraph.h"
 #include "solar/media/Player.h"
+#include "solar/media/Recorder.h"
 #include "solar/web/FetchBindingsInternal.h"
 
 namespace solar::gui {
@@ -246,6 +247,14 @@ std::shared_ptr<LiveCamera> CameraOf(uint32_t stream) {
   return found == g_cameras.end() ? nullptr : found->second;
 }
 
+// The same, made where it is not yet: its first picture may still be on the way.
+std::shared_ptr<LiveCamera> CameraSlot(uint32_t stream) {
+  std::lock_guard<std::mutex> lock(g_camerasMutex);
+  auto& slot = g_cameras[stream];
+  if (!slot) slot = std::make_shared<LiveCamera>();
+  return slot;
+}
+
 // __solarCameraShow(element or null, stream): the element shows the camera, or no longer does.
 Value CameraShow(Context& ctx, Value, qe::Args args, Value) {
   if (args.size() < 2) return qe::Undefined();
@@ -255,14 +264,7 @@ Value CameraShow(Context& ctx, Value, qe::Args args, Value) {
     return qe::Undefined();
   }
   const uint32_t stream = static_cast<uint32_t>(args[1].to_number());
-  std::shared_ptr<LiveCamera> camera;
-  if (stream) {
-    std::lock_guard<std::mutex> lock(g_camerasMutex);
-    auto& slot = g_cameras[stream];
-    if (!slot) slot = std::make_shared<LiveCamera>();
-    camera = slot;
-  }
-  media::AttachLive(element, camera);
+  media::AttachLive(element, stream ? CameraSlot(stream) : nullptr);
   return qe::Undefined();
 }
 
@@ -344,6 +346,56 @@ Value MicrophoneEnable(Context&, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// The recordings the page has going, by number (the page's thread).
+struct Recording {
+  qe::Realm* realm;
+  std::unique_ptr<media::Recorder> recorder;
+};
+std::map<uint32_t, Recording> g_recordings;
+uint32_t g_nextRecording = 1;
+
+Value Bytes(Context& ctx, const std::string& bytes) {
+  Value buffer = qe::NewArrayBuffer(ctx, bytes.size());
+  if (auto out = qe::MutableBytesOf(buffer)) std::memcpy(out->data(), bytes.data(), bytes.size());
+  return buffer;
+}
+
+// __solarRecordCan(picture)
+Value RecordCan(Context&, Value, qe::Args args, Value) { return Value(media::Recorder::CanRecord(!args.empty() && args[0].to_boolean())); }
+
+// __solarRecordStart(sound stream, picture stream, ogg, audio bits a second, video bits a second): the recording's number, 0 where it cannot be.
+Value RecordStart(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 5 || g_recordings.size() >= 4) return Value(0.0);
+  media::Recorder::Setup setup;
+  setup.sound = static_cast<uint32_t>(args[0].to_number());
+  if (const uint32_t picture = static_cast<uint32_t>(args[1].to_number())) setup.picture = CameraSlot(picture);
+  setup.ogg = args[2].to_boolean();
+  setup.audioBitsPerSecond = static_cast<int>(std::clamp(args[3].to_number(), 0.0, 1e9));
+  setup.videoBitsPerSecond = static_cast<int>(std::clamp(args[4].to_number(), 0.0, 1e9));
+  std::unique_ptr<media::Recorder> recorder = media::Recorder::Start(setup);
+  if (!recorder) return Value(0.0);
+  const uint32_t number = g_nextRecording++;
+  g_recordings[number] = Recording{qe::Realm::FromContext(ctx), std::move(recorder)};
+  return Value(static_cast<double>(number));
+}
+
+// __solarRecord(number, op): 0 takes what was written, 1 pauses, 2 resumes, 3 ends it and takes the rest.
+Value Record(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 2) return qe::Undefined();
+  const auto found = g_recordings.find(static_cast<uint32_t>(args[0].to_number()));
+  const int op = static_cast<int>(args[1].to_number());
+  if (found == g_recordings.end()) return Bytes(ctx, "");
+  media::Recorder& recorder = *found->second.recorder;
+  if (op == 1 || op == 2) {
+    recorder.Pause(op == 1);
+    return qe::Undefined();
+  }
+  if (op != 3) return Bytes(ctx, recorder.Take());
+  const std::string rest = recorder.Finish();
+  g_recordings.erase(found);
+  return Bytes(ctx, rest);
+}
+
 Value CameraList(Context& ctx, Value, qe::Args args, Value) {
   if (!args.empty()) AskLater(ctx, wire::DialogKind::Devices, "", args[0]);
   return qe::Undefined();
@@ -378,6 +430,9 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarCameraClose", CameraClose, 1);
   qe::DefineGlobalFunction(ctx, "__solarMicOpen", MicrophoneOpen, 2);
   qe::DefineGlobalFunction(ctx, "__solarMicEnable", MicrophoneEnable, 2);
+  qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);
+  qe::DefineGlobalFunction(ctx, "__solarRecordStart", RecordStart, 5);
+  qe::DefineGlobalFunction(ctx, "__solarRecord", Record, 2);
 }
 
 void OpenWindow(net::ipc::Channel& link, const std::string& address, bool activate) { SendOpenWindow(link, address, "GET", "", "", activate); }
@@ -478,13 +533,7 @@ void DeliverCamera(const std::string& bytes) {
   const int width = in.I32(), height = in.I32();
   const std::string pixels = in.String(size_t{64} << 20);
   if (!in.ok() || width <= 0 || height <= 0 || width > 8192 || height > 8192 || pixels.size() != static_cast<size_t>(width) * static_cast<size_t>(height) * 4) return;
-  std::shared_ptr<LiveCamera> camera;
-  {
-    std::lock_guard<std::mutex> lock(g_camerasMutex);
-    auto& slot = g_cameras[stream];
-    if (!slot) slot = std::make_shared<LiveCamera>();
-    camera = slot;
-  }
+  const std::shared_ptr<LiveCamera> camera = CameraSlot(stream);
   auto frame = std::make_shared<media::VideoFrame>();
   frame->width = width;
   frame->height = height;
@@ -516,6 +565,7 @@ void ForgetDialogRealm(qe::Realm* realm) {
   std::erase_if(g_asked, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_picking, [realm](const auto& entry) { return entry.second.realm == realm; });
   g_windowListeners.erase(realm);
+  std::erase_if(g_recordings, [realm](const auto& entry) { return entry.second.realm == realm; });
   std::erase_if(g_openedFrom, [realm](const auto& entry) { return entry.second == realm; });
   if (g_topWindow == realm) {
     // (The page is left, in a process that may go on: its cameras and microphones are not.)

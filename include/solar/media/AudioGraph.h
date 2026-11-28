@@ -57,6 +57,8 @@ enum class Setting : uint8_t {
 void PutLiveSound(uint32_t stream, const float* samples, size_t count);
 void EnableLiveSound(uint32_t stream, bool enabled);
 void EndLiveSound(uint32_t stream);
+// What has come since `at` (where the reader is: UINT64_MAX to begin with what comes from now on), at most `most` samples; silence where the stream is not enabled.
+size_t ReadLiveSound(uint32_t stream, uint64_t& at, float* out, size_t most);
 
 class Engine {
  public:

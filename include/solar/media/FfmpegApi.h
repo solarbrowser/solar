@@ -27,6 +27,12 @@ namespace solar::media {
   X(avformat, av_find_best_stream) X(avformat, av_read_frame) X(avformat, av_seek_frame) X(avformat, avformat_close_input) \
   X(avformat, avio_alloc_context) X(avformat, avio_context_free) X(avformat, av_guess_sample_aspect_ratio)                \
   X(avformat, av_find_input_format)                                                                                        \
+  X(avformat, avformat_alloc_output_context2) X(avformat, avformat_new_stream) X(avformat, avformat_write_header)          \
+  X(avformat, av_interleaved_write_frame) X(avformat, av_write_trailer) X(avformat, avformat_free_context)                 \
+  X(avformat, avio_flush)                                                                                                  \
+  X(avcodec, avcodec_find_encoder_by_name) X(avcodec, avcodec_send_frame) X(avcodec, avcodec_receive_packet)               \
+  X(avcodec, avcodec_parameters_from_context) X(avcodec, av_packet_rescale_ts)                                             \
+  X(avutil, av_frame_get_buffer) X(avutil, av_frame_make_writable) X(avutil, av_dict_set) X(avutil, av_dict_free)          \
   X(avcodec, avcodec_find_decoder) X(avcodec, avcodec_alloc_context3) X(avcodec, avcodec_parameters_to_context)           \
   X(avcodec, avcodec_open2) X(avcodec, avcodec_free_context) X(avcodec, avcodec_send_packet)                              \
   X(avcodec, avcodec_receive_frame) X(avcodec, avcodec_flush_buffers) X(avcodec, av_packet_alloc)                         \

@@ -5,7 +5,8 @@
   "use strict";
   const openCamera = globalThis.__solarCameraOpen, listCameras = globalThis.__solarCameraList, show = globalThis.__solarCameraShow, sizeOf = globalThis.__solarCameraSize, closeCamera = globalThis.__solarCameraClose;
   const openMicrophone = globalThis.__solarMicOpen, enableMicrophone = globalThis.__solarMicEnable;
-  for (const name of ["__solarCameraOpen", "__solarCameraList", "__solarCameraShow", "__solarCameraSize", "__solarCameraClose", "__solarMicOpen", "__solarMicEnable"]) delete globalThis[name];
+  const canRecord = globalThis.__solarRecordCan, startRecording = globalThis.__solarRecordStart, record = globalThis.__solarRecord;
+  for (const name of ["__solarCameraOpen", "__solarCameraList", "__solarCameraShow", "__solarCameraSize", "__solarCameraClose", "__solarMicOpen", "__solarMicEnable", "__solarRecordCan", "__solarRecordStart", "__solarRecord"]) delete globalThis[name];
   if (typeof openCamera !== "function" || typeof document === "undefined") return;
 
   const token = Symbol("media");
@@ -134,6 +135,115 @@
   }
   Object.defineProperty(navigator, "mediaDevices", { value: new MediaDevices(token), enumerable: true, configurable: true });
   Object.defineProperty(navigator, "getUserMedia", { value: (c, ok, fail) => { getUserMedia(c).then(ok, fail); }, writable: true, configurable: true });
+
+  // ---- MediaRecorder (https://w3c.github.io/mediacapture-record/): Opus and VP8 in WebM or Ogg, written by the program (src/media/Recorder.cpp) ----
+  // A type that can be recorded, taken apart: null where it cannot.
+  const typeOf = (text) => {
+    const match = /^\s*(audio|video)\/(webm|ogg)\s*(?:;\s*codecs\s*=\s*"?([^"]*?)"?)?\s*;?\s*$/i.exec(text);
+    if (!match) return null;
+    const kind = match[1].toLowerCase(), container = match[2].toLowerCase();
+    const codecs = (match[3] || "").split(",").map((c) => c.trim().toLowerCase()).filter(Boolean);
+    if (container === "ogg" && kind !== "audio") return null;
+    if (codecs.some((c) => c !== "opus" && !(kind === "video" && c === "vp8"))) return null;
+    return { kind, container };
+  };
+
+  class BlobEvent extends Event {
+    #data; #timecode;
+    constructor(type, init) {
+      if (!init || !(init.data instanceof Blob)) throw new TypeError("Failed to construct 'BlobEvent': required member data is undefined.");
+      super(type, init);
+      this.#data = init.data;
+      this.#timecode = Number(init.timecode) || 0;
+    }
+    get data() { return this.#data; }
+    get timecode() { return this.#timecode; }
+  }
+
+  class MediaRecorder extends EventTarget {
+    #stream; #asked; #type = ""; #state = "inactive"; #number = 0; #timer = 0; #pieces = []; #options;
+    static isTypeSupported(type) {
+      const text = String(type);
+      if (!text) return true;
+      const wanted = typeOf(text);
+      return !!wanted && canRecord(wanted.kind === "video");
+    }
+    constructor(stream, options = {}) {
+      super();
+      if (!(stream instanceof MediaStream)) throw new TypeError("Failed to construct 'MediaRecorder': parameter 1 is not of type 'MediaStream'.");
+      this.#stream = stream;
+      this.#asked = options.mimeType === undefined ? "" : String(options.mimeType);
+      if (!MediaRecorder.isTypeSupported(this.#asked)) throw new DOMException("Failed to construct 'MediaRecorder': " + this.#asked + " is not supported.", "NotSupportedError");
+      this.#type = this.#asked;
+      this.#options = options;
+    }
+    get stream() { return this.#stream; }
+    get state() { return this.#state; }
+    get mimeType() { return this.#type; }
+    get audioBitsPerSecond() { return Number(this.#options.audioBitsPerSecond) || 64000; }
+    get videoBitsPerSecond() { return Number(this.#options.videoBitsPerSecond) || 2500000; }
+    start(timeslice) {
+      const invalid = (why) => new DOMException("Failed to execute 'start' on 'MediaRecorder': " + why, "InvalidStateError");
+      if (this.#state !== "inactive") throw invalid("The MediaRecorder's state is '" + this.#state + "'.");
+      const live = this.#stream.getTracks().filter((t) => t.readyState === "live");
+      const sound = live.find((t) => t.kind === "audio"), picture = live.find((t) => t.kind === "video");
+      const refused = (why) => new DOMException("Failed to execute 'start' on 'MediaRecorder': " + why, "NotSupportedError");
+      if (!sound && !picture) throw refused("The MediaRecorder cannot record: there is no live track.");
+      const wanted = this.#asked ? typeOf(this.#asked) : null;
+      if (wanted && wanted.kind === "audio" && picture) throw refused("The MIME type " + this.#asked + " cannot hold the stream's video track.");
+      const shared = this.#options.bitsPerSecond;
+      this.#number = startRecording(sound ? sound._stream : 0, picture ? picture._stream : 0, !!wanted && wanted.container === "ogg",
+        Number(this.#options.audioBitsPerSecond || (picture ? 0 : shared)) || 0, Number(this.#options.videoBitsPerSecond || shared) || 0);
+      if (!this.#number) throw refused("There was an error starting the MediaRecorder.");
+      if (!this.#type) this.#type = picture ? "video/webm;codecs=" + (sound ? "vp8,opus" : "vp8") : "audio/webm;codecs=opus";
+      this.#state = "recording";
+      this.#pieces = [];
+      const slice = timeslice === undefined ? 0 : Math.max(10, Number(timeslice) || 0);
+      let due = slice;
+      // (Bytes are taken as they come, so the program holds few; tracks that have all ended stop the recording.)
+      const step = slice ? Math.min(slice, 100) : 100;
+      this.#timer = setInterval(() => {
+        const tracks = [sound, picture].filter(Boolean);
+        if (tracks.every((t) => t.readyState === "ended")) { this.stop(); return; }
+        if (this.#state !== "recording") return;
+        this.#take(record(this.#number, 0));
+        if (slice && (due -= step) <= 0) { due += slice; this.#deliver(); }
+      }, step);
+      setTimeout(() => this.dispatchEvent(new Event("start")), 0);
+    }
+    #take(bytes) { if (bytes && bytes.byteLength) this.#pieces.push(bytes); }
+    #blob() { const blob = new Blob(this.#pieces, { type: this.#type }); this.#pieces = []; return blob; }
+    #deliver(blob = this.#blob()) { this.dispatchEvent(new BlobEvent("dataavailable", { data: blob, timecode: Date.now() })); }
+    stop() {
+      if (this.#state === "inactive") return;
+      clearInterval(this.#timer);
+      this.#state = "inactive";
+      this.#take(record(this.#number, 3));
+      const blob = this.#blob();
+      this.#type = this.#asked;
+      setTimeout(() => { this.#deliver(blob); this.dispatchEvent(new Event("stop")); }, 0);
+    }
+    pause() { this.#hold("paused", 1, "pause"); }
+    resume() { this.#hold("recording", 2, "resume"); }
+    #hold(state, op, name) {
+      if (this.#state === "inactive") throw new DOMException("Failed to execute '" + name + "' on 'MediaRecorder': The MediaRecorder's state is 'inactive'.", "InvalidStateError");
+      if (this.#state === state) return;
+      this.#state = state;
+      record(this.#number, op);
+      setTimeout(() => this.dispatchEvent(new Event(name)), 0);
+    }
+    requestData() {
+      if (this.#state === "inactive") throw new DOMException("Failed to execute 'requestData' on 'MediaRecorder': The MediaRecorder's state is 'inactive'.", "InvalidStateError");
+      this.#take(record(this.#number, 0));
+      const blob = this.#blob();
+      setTimeout(() => this.#deliver(blob), 0);
+    }
+  }
+  handlers(MediaRecorder.prototype, ["start", "stop", "dataavailable", "pause", "resume", "error"]);
+  for (const Interface of [BlobEvent, MediaRecorder]) {
+    Object.defineProperty(Interface.prototype, Symbol.toStringTag, { value: Interface.name, configurable: true });
+    Object.defineProperty(globalThis, Interface.name, { value: Interface, writable: true, configurable: true });
+  }
 
   // ---- A video element that shows a stream ----
   const shown = new WeakMap();  // element -> { stream, number, size, timer }
