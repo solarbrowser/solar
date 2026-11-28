@@ -597,6 +597,26 @@ Value Drm(Context&, Value, qe::Args, Value) {
   return qe::Undefined();
 }
 
+// __solarSaveDownload(name, bytes): a file for the downloads, sent in pieces a message can carry.
+Value SaveDownload(Context& ctx, Value, qe::Args args, Value) {
+  if (!g_dialogLink || args.size() < 2) return qe::Undefined();
+  const std::string name = qe::ToWtf8(ctx, args[0]);
+  const auto bytes = qe::BytesOf(args[1]);
+  if (!bytes || name.size() > 4096) return qe::Undefined();
+  constexpr size_t kPiece = size_t{8} << 20;
+  size_t at = 0;
+  do {
+    const size_t take = std::min(kPiece, bytes->size() - at);
+    net::ipc::Writer out;
+    out.U8(at + take == bytes->size() ? 1 : 0);
+    out.String(name);
+    out.String(std::string(reinterpret_cast<const char*>(bytes->data()) + at, take));
+    if (!g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::SaveDownload), out.bytes())) break;
+    at += take;
+  } while (at < bytes->size());
+  return qe::Undefined();
+}
+
 // __solarPrint(): the browser may show its print panel; the script goes on.
 Value PrintAsked(Context&, Value, qe::Args, Value) {
   if (g_dialogLink) g_dialogLink->SendRaw(static_cast<uint8_t>(wire::ToBrowser::PrintWanted), "");
@@ -648,6 +668,7 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarWakeLock", WakeLock, 1);
   qe::DefineGlobalFunction(ctx, "__solarPrint", PrintAsked, 0);
   qe::DefineGlobalFunction(ctx, "__solarDrm", Drm, 0);
+  qe::DefineGlobalFunction(ctx, "__solarSaveDownload", SaveDownload, 2);
   qe::DefineGlobalFunction(ctx, "__solarPip", ShowPip, 5);
   qe::DefineGlobalFunction(ctx, "__solarPipRegister", PipRegister, 1);
   qe::DefineGlobalFunction(ctx, "__solarRecordCan", RecordCan, 1);

@@ -29,6 +29,20 @@ const char* const kFormScript = R"JS(
   delete globalThis.__solarPickFiles;
   const openNative = globalThis.__solarOpenWindow;
   delete globalThis.__solarOpenWindow;
+  const saveNative = globalThis.__solarSaveDownload;
+  delete globalThis.__solarSaveDownload;
+  const fetchNative = globalThis.fetch;
+  // A link with a download attribute gives the user the file instead of going to it, where the file is the page's to read (https://html.spec.whatwg.org/multipage/links.html#downloading-resources).
+  const download = (link) => {
+    if (typeof saveNative !== "function" || typeof fetchNative !== "function" || !link.hasAttribute("href") || !link.hasAttribute("download")) return false;
+    let url;
+    try { url = new URL(link.getAttribute("href"), link.baseURI); } catch (e) { return false; }
+    if (url.protocol !== "blob:" && url.protocol !== "data:" && url.origin !== location.origin) return false;
+    let name = link.getAttribute("download");
+    if (!name && /^https?:$/.test(url.protocol)) { const last = url.pathname.split("/").pop(); try { name = decodeURIComponent(last); } catch (e) { name = last; } }
+    fetchNative(url.href).then((response) => (response.ok ? response.arrayBuffer() : null)).then((bytes) => { if (bytes) saveNative(name || "download", new Uint8Array(bytes)); }, () => {});
+    return true;
+  };
   // One new tab for each thing the user does (a page may not open them by itself).
   let openedFor = -1;
   const openTab = (url, method, body, type) => {
@@ -452,6 +466,7 @@ const char* const kFormScript = R"JS(
     let proceed;
     try { proceed = target.dispatchEvent(ev); } finally { ownClick = outer; }
     if (t && !(t instanceof HTMLAnchorElement)) postActivate(t, ev, before);
+    else if (t && proceed && download(t)) return false;  // (the program does not follow it)
     return proceed;
   });
   // element.click() does the same.
@@ -464,7 +479,7 @@ const char* const kFormScript = R"JS(
     ownClick = ev;
     try { this.dispatchEvent(ev); } finally { ownClick = outer; }
     if (t && !(t instanceof HTMLAnchorElement)) postActivate(t, ev, before);
-    else if (t && !ev.defaultPrevented && typeof openNative === "function") followFromScript(t);
+    else if (t && !ev.defaultPrevented && !download(t) && typeof openNative === "function") followFromScript(t);
   });
   // A link that script clicks goes where it says (a click of the user's is followed by the program).
   const followFromScript = (link) => {

@@ -198,6 +198,7 @@ struct Host {
   uint32_t id = 0;
   long child = -1;
   std::string site;  // the one it is made for
+  std::string saving;  // the pieces that have come of a file the page gives the user (SaveDownload)
   std::unique_ptr<net::ipc::Channel> link;
   std::unique_ptr<BrowserServices::Tab> tab_;  // (what the network service of the renderer is)
   std::thread reader;
@@ -278,6 +279,9 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   void OpenPrint(const std::shared_ptr<Host>& host);
   void ClosePrint();
   void OnPrinted(const std::shared_ptr<Host>& host, bool preview, const std::string& title, uint32_t total, uint32_t chosen, std::vector<std::string> parts);
+  void OnSaveDownload(const std::shared_ptr<Host>& host, bool last, const std::string& name, const std::string& piece);
+  void KeepAsDownload(const std::string& name, const std::string& bytes);
+  std::deque<std::chrono::steady_clock::time_point> saved;  // when pages gave files, lately (the loop's thread)
   std::atomic<bool> dialogsShown{true};
   Session::Locator locator;
   std::set<std::pair<uint32_t, uint32_t>> picking;  // the (host, request) a file dialog is open for (the loop's thread)
@@ -940,6 +944,58 @@ void Session::Impl::ClosePrint() {
   PushState();
 }
 
+// Writes a file into the downloads under a name made safe of the one asked for, and lists it.
+void Session::Impl::KeepAsDownload(const std::string& wanted, const std::string& bytes) {
+  std::string name;
+  for (const char c : wanted) name += static_cast<unsigned char>(c) < 0x20 || std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos ? '_' : c;
+  while (!name.empty() && (name.front() == '.' || name.front() == ' ')) name.erase(0, 1);
+  if (name.size() > 120) {
+    // (The ending is what says what the file is.)
+    const size_t dot = name.rfind('.');
+    const std::string ending = dot != std::string::npos && name.size() - dot <= 16 ? name.substr(dot) : std::string();
+    size_t end = 120 - ending.size();
+    while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;
+    name = name.substr(0, end) + ending;
+  }
+  const std::string directory = DownloadDirectory();
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  const std::string path = FreePath(directory, name.empty() ? std::string("download") : name);
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  file.close();
+  Download record;
+  record.url = path;
+  record.name = std::filesystem::path(path).filename().string();
+  record.path = path;
+  record.received = record.total = bytes.size();
+  record.state = file ? Download::State::Done : Download::State::Failed;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    record.id = nextDownload++;
+    downloads.push_back(record);
+    if (downloads.size() > 30) downloads.erase(downloads.begin());
+  }
+}
+
+void Session::Impl::OnSaveDownload(const std::shared_ptr<Host>& host, bool last, const std::string& name, const std::string& piece) {
+  if (host->gone || host->chrome) return;
+  if (host->saving.size() + piece.size() > (size_t{1} << 30)) {
+    host->saving.clear();
+    return;
+  }
+  host->saving += piece;
+  if (!last) return;
+  const std::string bytes = std::exchange(host->saving, std::string());
+  // (Not many files in a short while whatever the page's process says.)
+  const auto now = std::chrono::steady_clock::now();
+  while (!saved.empty() && now - saved.front() > std::chrono::seconds(10)) saved.pop_front();
+  if (saved.size() >= 8) return;
+  saved.push_back(now);
+  KeepAsDownload(name, bytes);
+  PushState();
+}
+
 // What the page answers: pictures for the panel, or (only where save was pressed) the file for the downloads.
 void Session::Impl::OnPrinted(const std::shared_ptr<Host>& host, bool preview, const std::string& title, uint32_t total, uint32_t chosen, std::vector<std::string> parts) {
   Printing panel;
@@ -961,33 +1017,7 @@ void Session::Impl::OnPrinted(const std::shared_ptr<Host>& host, bool preview, c
   }
   if (!panel.saving || parts.size() != 1 || !parts[0].starts_with("%PDF-")) return;
   const std::string& pdf = parts[0];
-  std::string name;
-  for (const char c : title) name += static_cast<unsigned char>(c) < 0x20 || std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos ? '_' : c;
-  while (!name.empty() && (name.front() == '.' || name.front() == ' ')) name.erase(0, 1);
-  if (name.size() > 120) {
-    size_t end = 120;
-    while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;
-    name.resize(end);
-  }
-  const std::string directory = DownloadDirectory();
-  std::error_code error;
-  std::filesystem::create_directories(directory, error);
-  const std::string path = FreePath(directory, (name.empty() ? std::string("page") : name) + ".pdf");
-  std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  file.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
-  file.close();
-  Download record;
-  record.url = path;
-  record.name = std::filesystem::path(path).filename().string();
-  record.path = path;
-  record.received = record.total = pdf.size();
-  record.state = file ? Download::State::Done : Download::State::Failed;
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    record.id = nextDownload++;
-    downloads.push_back(record);
-    if (downloads.size() > 30) downloads.erase(downloads.begin());
-  }
+  KeepAsDownload((title.empty() ? std::string("page") : title) + ".pdf", pdf);
   ClosePrint();
 }
 
@@ -2589,6 +2619,14 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       std::string rest = bytes.substr(1);
       if (!in.ok() || op > 3 || host->chrome) return false;
       impl_->services.Post([impl = impl_, id = host->id, op, rest = std::move(rest)] { if (impl->events.pip) impl->events.pip(id, op, rest); });
+      return true;
+    }
+    case wire::ToBrowser::SaveDownload: {
+      const bool last = in.U8() != 0;
+      const std::string name = in.String(1 << 13);
+      std::string piece = in.String(size_t{9} << 20);
+      if (!in.ok()) return false;
+      impl_->services.Post([impl = impl_, host, last, name, piece = std::move(piece)] { impl->OnSaveDownload(host, last, name, piece); });
       return true;
     }
     case wire::ToBrowser::PrintWanted: {
