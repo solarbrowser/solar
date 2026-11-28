@@ -19,6 +19,7 @@
 #include "solar/web-api/CacheStore.h"
 #include "solar/web-api/WebApis.h"
 #include "solar/web/BlobUrls.h"
+#include "solar/web/Scripts.h"
 
 namespace solar::webapi {
 
@@ -89,6 +90,14 @@ std::string Boot(qe::Realm* realm, qe::SerializedData* port, const std::string& 
       // (How long a service worker with nothing to do is kept; SOLAR_SW_IDLE_MS changes it, for tests.)
       const char* idle = std::getenv("SOLAR_SW_IDLE_MS");
       qe::Set(wctx, global, "__solarSwIdleMs", qe::FromNumber(idle ? std::atof(idle) : 30000.0));
+    }
+    {
+      // XMLHttpRequest, as a page has it (scope.js takes it from a service worker, which has none). A worker has no loader of a document's files: what it asks for is fetched.
+      qe::DefineGlobalFunction(wctx, "__solarLoadText", [](Context&, Value, qe::Args, Value) { return qe::Undefined(); }, 1);
+      qe::DefineGlobalFunction(wctx, "__solarContentTypeOf", [](Context& c, Value, qe::Args, Value) { return qe::FromUtf8(c, "text/plain"); }, 1);
+      std::string xhr;
+      for (const char* const* piece = web::kScriptXhr; *piece; ++piece) xhr += *piece;
+      if (const qe::EvaluateResult made = realm->Evaluate(xhr, "xhr.js"); !made.ok) std::fprintf(stderr, "xhr.js in a worker: %s\n", made.error.c_str());
     }
     const qe::EvaluateResult scope = realm->Evaluate(WorkerScopeScript(), "worker-scope.js");
     if (!scope.ok) {

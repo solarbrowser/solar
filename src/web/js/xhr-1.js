@@ -17,6 +17,23 @@
   delete globalThis.__solarLoadText;
   delete globalThis.__solarContentTypeOf;
 
+  // A worker's realm has no script of the UI events, which is where a page gets ProgressEvent.
+  if (typeof globalThis.ProgressEvent !== "function") {
+    class ProgressEvent extends Event {
+      #lengthComputable; #loaded; #total;
+      constructor(type, init) {
+        super(type, init);
+        this.#lengthComputable = !!(init && init.lengthComputable);
+        this.#loaded = Number(init && init.loaded) || 0;
+        this.#total = Number(init && init.total) || 0;
+      }
+      get lengthComputable() { return this.#lengthComputable; }
+      get loaded() { return this.#loaded; }
+      get total() { return this.#total; }
+    }
+    Object.defineProperty(globalThis, "ProgressEvent", { value: ProgressEvent, writable: true, configurable: true });
+  }
+
   // A MIME type as the MIME Sniffing Standard parses it and serializes it: null where the text is none.
   const tokenChar = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
   const parseMime = (input) => {
@@ -299,7 +316,7 @@
       if (["CONNECT", "TRACE", "TRACK"].includes(upper)) throw new DOMException("'" + method + "' HTTP method is unsupported.", "SecurityError");
       if (methods.has(upper)) method = upper;
       let parsed;
-      try { parsed = new URL(String(url), globalThis.document ? globalThis.document.baseURI || globalThis.document.URL : undefined); } catch (e) { throw new DOMException("Failed to parse URL '" + url + "'.", "SyntaxError"); }
+      try { parsed = new URL(String(url), globalThis.document ? globalThis.document.baseURI || globalThis.document.URL : globalThis.location && globalThis.location.href); } catch (e) { throw new DOMException("Failed to parse URL '" + url + "'.", "SyntaxError"); }
       if (arguments.length > 2 && !async && globalThis.document && (s.timeout !== 0 || s.withCredentials || s.responseType !== "")) {
         throw new DOMException("Synchronous requests must not set timeout, withCredentials or responseType.", "InvalidAccessError");
       }

@@ -135,6 +135,7 @@
   // ---- Talking to the page ----
   // (A service worker's port is its own: serviceworker-scope.js, which comes after this, takes it.)
   if (!info.serviceWorker) { delete global.__solarKvRead; delete global.__solarKvWrite; }
+  else { delete global.XMLHttpRequest; delete global.XMLHttpRequestEventTarget; delete global.XMLHttpRequestUpload; }
   if (info.serviceWorker) { global.__solarSwInfo = info; global.__solarSwTarget = target; global.__solarSwStop = close; }
   else port.onmessage = (e) => {
     // The answers of the page to the requests this worker's fetch sent it, for the service worker that serves the worker (see below).
