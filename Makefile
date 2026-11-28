@@ -286,9 +286,35 @@ $(OBJ_DIR)/src/gui/LocationMac.o: src/gui/LocationMac.mm
 	@echo "[BUILD] $<"
 	@$(CXX) $(CXXFLAGS) -fobjc-arc -c $< -o $@
 
-solar: $(OBJ_DIR)/src/paint/Canvas.o $(OBJ_DIR)/src/paint/CanvasNatives.o $(OBJ_DIR)/src/paint/WebGl.o $(OBJ_DIR)/src/paint/GlRuntime.o $(OBJ_DIR)/src/gui/Main.o $(OBJ_DIR)/src/gui/Compositor.o $(OBJ_DIR)/src/gui/Window.o $(OBJ_DIR)/src/gui/SdlAudio.o $(OBJ_DIR)/src/gui/GpuSurface.o $(OBJ_DIR)/src/gui/VulkanSurface.o $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/src/gui/FrameBuffer.o $(OBJ_DIR)/src/gui/Navigation.o $(OBJ_DIR)/src/gui/RemoteAudio.o $(OBJ_DIR)/src/gui/RemoteStorage.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/UiNatives.o $(OBJ_DIR)/src/gui/Capture.o $(OBJ_DIR)/src/gui/Print.o $(OBJ_DIR)/src/gui/Pip.o $(LOCATION_OBJECTS) $(NOTIFIER_OBJECTS) $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Settings.o $(OBJ_DIR)/src/gui/Sandbox.o $(OBJ_DIR)/src/gui/GpuRaster.o $(OBJ_DIR)/src/gui/GpuProcess.o $(OBJ_DIR)/src/gui/GpuClient.o $(OBJ_DIR)/src/gui/GpuWire.o $(OBJ_DIR)/src/gui/GlWire.o $(OBJ_DIR)/src/gui/RemoteGl.o $(OBJ_DIR)/src/paint/SkiaPainter.o $(OBJ_DIR)/src/paint/ListCodec.o $(PAINT_OBJECTS) $(URL_OBJECTS) $(NET_OBJECTS) $(DOM_OBJECTS) $(CSS_OBJECTS) $(FONT_OBJECTS) $(LAYOUT_OBJECTS) $(TEXT_OBJECTS) $(HTML_OBJECTS) $(WEB_OBJECTS) $(QUANTA_LIBS)
+solar: $(OBJ_DIR)/src/paint/Canvas.o $(OBJ_DIR)/src/paint/CanvasNatives.o $(OBJ_DIR)/src/paint/WebGl.o $(OBJ_DIR)/src/paint/GlRuntime.o $(OBJ_DIR)/src/gui/Main.o $(OBJ_DIR)/src/gui/Compositor.o $(OBJ_DIR)/src/gui/Window.o $(OBJ_DIR)/src/gui/SdlAudio.o $(OBJ_DIR)/src/gui/GpuSurface.o $(OBJ_DIR)/src/gui/VulkanSurface.o $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/src/gui/FrameBuffer.o $(OBJ_DIR)/src/gui/Navigation.o $(OBJ_DIR)/src/gui/RemoteAudio.o $(OBJ_DIR)/src/gui/RemoteStorage.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/UiNatives.o $(OBJ_DIR)/src/gui/Capture.o $(OBJ_DIR)/src/gui/Print.o $(OBJ_DIR)/src/gui/Pip.o $(OBJ_DIR)/src/gui/PdfViewer.o $(LOCATION_OBJECTS) $(NOTIFIER_OBJECTS) $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Settings.o $(OBJ_DIR)/src/gui/Sandbox.o $(OBJ_DIR)/src/gui/GpuRaster.o $(OBJ_DIR)/src/gui/GpuProcess.o $(OBJ_DIR)/src/gui/GpuClient.o $(OBJ_DIR)/src/gui/GpuWire.o $(OBJ_DIR)/src/gui/GlWire.o $(OBJ_DIR)/src/gui/RemoteGl.o $(OBJ_DIR)/src/paint/SkiaPainter.o $(OBJ_DIR)/src/paint/ListCodec.o $(PAINT_OBJECTS) $(URL_OBJECTS) $(NET_OBJECTS) $(DOM_OBJECTS) $(CSS_OBJECTS) $(FONT_OBJECTS) $(LAYOUT_OBJECTS) $(TEXT_OBJECTS) $(HTML_OBJECTS) $(WEB_OBJECTS) $(QUANTA_LIBS)
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) $(QUANTA_LINK) -o $@ $^ $(NET_LIBS) $(HARFBUZZ_LIBS) $(SKIA_LIBS) $(SDL_LIBS)
+
+# PDF.js (Apache 2.0), which shows a PDF that is gone to (include/solar/gui/PdfViewer.h): its release is fetched once, checked, and unpacked into pdfjs/ next to the
+# program. PDFJS=0 leaves it out, and PDFs are downloaded.
+PDFJS ?= 1
+PDFJS_VERSION = 6.5.438
+PDFJS_SHA256 = fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1
+PDFJS_URL = https://github.com/mozilla/pdf.js/releases/download/v$(PDFJS_VERSION)/pdfjs-$(PDFJS_VERSION)-dist.zip
+PDFJS_ZIP = $(BUILD_DIR)/pdfjs/pdfjs-$(PDFJS_VERSION)-dist.zip
+PDFJS_STAMP = pdfjs/.version-$(PDFJS_VERSION)
+
+ifeq ($(PDFJS),1)
+solar: | $(PDFJS_STAMP)
+endif
+
+$(PDFJS_ZIP):
+	@mkdir -p $(dir $@)
+	@echo "[FETCH] PDF.js $(PDFJS_VERSION)"
+	@curl -sfL $(PDFJS_URL) -o $@.part
+	@sum=$$( (sha256sum $@.part 2>/dev/null || shasum -a 256 $@.part) | cut -d' ' -f1 ); \
+	if [ "$$sum" != "$(PDFJS_SHA256)" ]; then echo "PDF.js: $@.part has SHA-256 $$sum, not $(PDFJS_SHA256)"; exit 1; fi
+	@mv $@.part $@
+
+$(PDFJS_STAMP): $(PDFJS_ZIP)
+	@mkdir -p pdfjs
+	@unzip -q -o $< -d pdfjs -x '*.map' 'web/compressed.tracemonkey-pldi-09.pdf'
+	@touch $@
 
 $(OBJ_DIR)/tests/ListCodecTest.o: CXXFLAGS += $(SKIA_CFLAGS)
 

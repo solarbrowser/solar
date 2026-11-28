@@ -69,6 +69,7 @@
 #include "solar/net/RemoteNetwork.h"
 #include "solar/net/PageFetch.h"
 #include "solar/paint/Paint.h"
+#include "solar/gui/PdfViewer.h"
 #include "solar/gui/Print.h"
 #include "solar/gui/Wire.h"
 #include "solar/gui/Navigation.h"
@@ -1324,6 +1325,7 @@ solar::gui::SandboxPolicy RendererPolicy(const std::string& given) {
     }
   }
   if (const char* icu = std::getenv("QUANTA_ICU_DATA")) policy.readable.push_back(icu);
+  if (const std::string viewer = solar::gui::PdfViewerDirectory(); !viewer.empty()) policy.readable.push_back(viewer);
   // A page that was asked for by a file may read the files around it.
   const std::string address = given.empty() ? std::string() : AddressOf(given);
   if (address.starts_with("file://")) policy.readable.push_back(std::filesystem::path(solar::gui::FileOfAddress(address)).parent_path().string());
@@ -1588,7 +1590,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
   }
   // The network is the browser's: what the page asks goes through a connection to it (the service of the network, which holds the cookies, the cache and the connections), and the
   // documents of navigations are asked of the browser, which fetches them. What they tell comes to this loop.
-  solar::net::RemoteNetworkService client(*loop, shared.networkFd);
+  solar::net::RemoteNetworkService network(*loop, shared.networkFd);
+  solar::gui::PdfViewerNetwork client(*loop, network);
   solar::gui::RemoteNavigation navigator(*loop, *shared.browserLink);
   // (The browser asks this page to go to an address: it is done from the page's own loop, where the navigations are.)
   std::optional<std::pair<std::string, int>> goToRequest;
@@ -1971,6 +1974,12 @@ int PageMain(Shared& shared, int argc, char** argv) {
       return;
     }
     if (std::getenv("SOLAR_GUI_TIMES")) std::fprintf(stderr, "  document fetched at %.0f ms (%zu bytes)\n", std::chrono::duration<double, std::milli>(Clock::now() - arrived->started).count(), collector.body.size());
+    const std::string where = collector.address.empty() ? arrived->where : collector.address;
+    if (solar::gui::IsPdfType(collector.contentType) && !solar::gui::PdfViewerDirectory().empty()) {
+      committingNavigation = arrived->id;
+      commit(where, client.Show(where, std::move(collector.body)), "text/html", arrived->started);
+      return;
+    }
     const std::string type = collector.contentType.find("xml") != std::string::npos ? "application/xhtml+xml" : "text/html";
     committingNavigation = arrived->id;
     commit(collector.address.empty() ? arrived->where : collector.address, std::move(collector.body), type, arrived->started);

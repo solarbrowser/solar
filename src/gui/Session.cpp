@@ -25,6 +25,7 @@
 #include <thread>
 
 #include "solar/gui/Chrome.h"
+#include "solar/gui/PdfViewer.h"
 #include "solar/gui/Settings.h"
 #include "solar/net/HttpClient.h"
 #include "solar/net/UserAgent.h"
@@ -183,6 +184,7 @@ bool IsDownload(const net::HttpResponseHead& head) {
   type = type.substr(0, type.find(';'));
   for (char& c : type) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   while (!type.empty() && type.back() == ' ') type.pop_back();
+  if (IsPdfType(type) && !PdfViewerDirectory().empty()) return false;
   if (type.empty() || type.rfind("text/", 0) == 0 || type.rfind("image/", 0) == 0 || type.rfind("audio/", 0) == 0 || type.rfind("video/", 0) == 0) return false;
   for (const char* page : {"application/xhtml+xml", "application/xml", "application/json", "application/javascript", "application/x-javascript", "application/ecmascript", "application/rss+xml", "application/atom+xml", "application/ld+json", "application/manifest+json"}) {
     if (type == page) return false;
@@ -1168,7 +1170,9 @@ void Session::Impl::StartNavigation(const std::shared_ptr<Host>& host, uint32_t 
     const std::string data = contents.str();
     if (data.size() > kLargestFile) return navigation->OnError("the file is too large");
     host->tab_->AllowOrigin(url::SerializeOrigin(address));
-    navigation->Emit({Navigation::Event::Type::Head, 200, "text/html", text});
+    std::string path = FileOfAddress(text);
+    for (char& c : path) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    navigation->Emit({Navigation::Event::Type::Head, 200, path.ends_with(".pdf") ? "application/pdf" : "text/html", text});
     if (!data.empty()) navigation->OnBody(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
     navigation->OnEnd();
     return;
