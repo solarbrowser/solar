@@ -222,6 +222,22 @@
     static id(b) { return b.#closed ? -1 : b.#id; }
   }
   tag(ImageBitmap, "ImageBitmap");
+  // A bitmap in the transfer list of a message (src/web/Messaging.cpp): its pixels go, the bitmap here is closed, and one is made of them on the other side.
+  Object.defineProperty(ImageBitmap.prototype, "__solarBitmapTake", { value: function () {
+    const id = ImageBitmap.id(this), w = this.width, h = this.height;
+    if (id < 0) return undefined;
+    const surface = N.CanvasCreate(w, h);
+    N.CvDrawImage(surface, id, 0, 0, w, h, 0, 0, w, h);
+    const bytes = N.CvGetImageData(surface, 0, 0, w, h);
+    N.CanvasFree(surface);
+    if (!bytes) return undefined;
+    this.close();
+    return [w, h, new Uint8Array(bytes)];
+  } });
+  Object.defineProperty(ImageBitmap, "__solarBitmapMake", { value: (w, h, bytes) => {
+    const made = N.ImageFromPixels(w, h, bytes);
+    return made ? new ImageBitmap(token, made[0], made[1], made[2]) : undefined;
+  } });
 
   // ---- What can be drawn: an image, a canvas, a video, a bitmap ----
   // A picture made of the source for the natives: {id, w, h, temporary}, or null where there is none to draw (nothing is drawn), or it throws where the specification says so.

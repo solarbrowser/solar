@@ -184,7 +184,8 @@ JsMessagePort* NewPort(Context& ctx, std::shared_ptr<PortCore> core) {
 
 // The sequence<object> of a transfer list, from the second argument of postMessage: the list or { transfer }.
 bool ReadTransfer(Context& ctx, qe::Args args, size_t index, std::vector<Value>& out, qe::ValueList& keep, const char* member) {
-  if (args.size() <= index || qe::IsUndefined(args[index])) return true;
+  // (null converts to an empty options dictionary.)
+  if (args.size() <= index || qe::IsUndefined(args[index]) || qe::IsNull(args[index])) return true;
   Value list = args[index];
   if (!qe::IsObject(list)) {
     qe::ThrowTypeError(ctx, std::string("Failed to execute '") + member + "' on 'MessagePort': parameter 2 is not of type 'StructuredSerializeOptions'.");
@@ -559,7 +560,7 @@ qe::ValueList PortsOf(Context& ctx, qe::SerializedData& data) {
 
 qe::SerializationHooks MakeSerializationHooks() {
   qe::SerializationHooks hooks;
-  hooks.serialize = [](qe::Realm*, const Value& object, const qe::SerializationMode& mode, qe::HostObjectData& out, std::string& error) {
+  hooks.serialize = [](qe::Realm* realm, const Value& object, const qe::SerializationMode& mode, qe::HostObjectData& out, std::string& error) {
     if (JsMessagePort* port = DOMObject::Cast<JsMessagePort>(object)) {
       if (!mode.transferring) {
         error = "A MessagePort can only be transferred.";
@@ -585,6 +586,24 @@ qe::SerializationHooks MakeSerializationHooks() {
       return true;
     }
     if (mode.transferring) {
+      Context& ctx = realm->GetContext();
+      const Value take = qe::Get(ctx, object, "__solarBitmapTake");
+      if (qe::IsCallable(take)) {
+        const Value taken = qe::Call(ctx, take, object, qe::Args());
+        if (!qe::HasException(ctx) && qe::IsObject(taken)) {
+          const uint32_t width = qe::ToUint32(ctx, qe::GetIndex(ctx, taken, 0)), height = qe::ToUint32(ctx, qe::GetIndex(ctx, taken, 1));
+          const Value pixels = qe::GetIndex(ctx, taken, 2);
+          if (const auto bytes = qe::BytesOf(pixels)) {
+            out.tag = "ImageBitmap";
+            PutU64(out.bytes, width);
+            PutU64(out.bytes, height);
+            out.bytes.insert(out.bytes.end(), bytes->begin(), bytes->end());
+            return true;
+          }
+        }
+        error = "The ImageBitmap has been detached.";
+        return false;
+      }
       error = "The object cannot be transferred.";
       return false;
     }
@@ -618,11 +637,24 @@ qe::SerializationHooks MakeSerializationHooks() {
     error = "The object could not be cloned.";
     return false;
   };
-  hooks.isTransferable = [](qe::Realm*, const Value& object) { return DOMObject::Cast<JsMessagePort>(object) != nullptr; };
+  hooks.isTransferable = [](qe::Realm* realm, const Value& object) {
+    return DOMObject::Cast<JsMessagePort>(object) != nullptr || qe::IsCallable(qe::Get(realm->GetContext(), object, "__solarBitmapTake"));
+  };
   hooks.deserialize = [](qe::Realm* realm, const qe::HostObjectData& data, bool) -> Value {
     Context& ctx = realm->GetContext();
     Reader reader{data.bytes};
     if (data.tag == "MessagePort") return MakeReceivedPort(ctx, reader.U64());
+    if (data.tag == "ImageBitmap") {
+      const uint64_t width = reader.U64(), height = reader.U64();
+      const Value interface = qe::Get(ctx, Value(ctx.get_global_object()), "ImageBitmap");
+      const Value make = qe::IsObject(interface) ? qe::Get(ctx, interface, "__solarBitmapMake") : qe::Undefined();
+      if (qe::IsCallable(make)) {
+        const Value arguments[] = {qe::FromInt32(static_cast<int32_t>(width)), qe::FromInt32(static_cast<int32_t>(height)),
+                                   qe::NewUint8Array(ctx, std::span<const uint8_t>(data.bytes.data() + reader.pos, data.bytes.size() - reader.pos))};
+        const Value made = qe::Call(ctx, make, qe::Undefined(), qe::Args(arguments, 3));
+        if (qe::IsObject(made)) return made;
+      }
+    }
     if (data.tag == "Blob") {
       const std::string type = reader.String();
       return qe::FromObject(NewBlob(ctx, std::string(reinterpret_cast<const char*>(data.bytes.data()) + reader.pos, data.bytes.size() - reader.pos), type));
