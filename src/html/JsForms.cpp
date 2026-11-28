@@ -172,6 +172,7 @@ const char* const kFormScript = R"JS(
     return sanitize(this, this.getAttribute("value") || (t === "range" ? "" : ""));
   }, function (v) {
     const t = typeOf(this);
+    if (v === null) v = "";
     if (t === "checkbox" || t === "radio" || t === "hidden" || t === "submit" || t === "reset" || t === "button" || t === "image") { this.setAttribute("value", String(v)); return; }
     if (t === "file") { if (v === "") { stateOf(this).files = null; formChanged(this); } else throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.", "InvalidStateError"); return; }
     const s = stateOf(this);
@@ -219,7 +220,7 @@ const char* const kFormScript = R"JS(
   // ---- textarea ----
   const textOf = (e) => { let t = ""; for (const c of e.childNodes) if (c.nodeType === 3) t += c.data; return t.replace(/^\n/, ""); };
   define(T, "defaultValue", function () { return textOf(this); }, function (v) { this.textContent = String(v); });
-  define(T, "value", function () { const s = stateOf(this); return (s.dirty ? s.value : textOf(this)).replace(/\r\n?/g, "\n"); }, function (v) { const s = stateOf(this), old = this.value; s.value = String(v); s.dirty = true; if (this.value !== old) { s.start = s.end = this.value.length; s.direction = "none"; } formChanged(this); });
+  define(T, "value", function () { const s = stateOf(this); return (s.dirty ? s.value : textOf(this)).replace(/\r\n?/g, "\n"); }, function (v) { const s = stateOf(this), old = this.value; s.value = v === null ? "" : String(v); s.dirty = true; if (this.value !== old) { s.start = s.end = this.value.length; s.direction = "none"; } formChanged(this); });
   define(T, "type", function () { return "textarea"; });
   define(T, "textLength", function () { return this.value.length; });
   int(T, "rows", "rows", 2); int(T, "cols", "cols", 20); str(T, "wrap", "wrap", "soft");
@@ -983,7 +984,12 @@ const char* const kFormScript = R"JS(
     return true;
   });
   setHelper("wheel", (target, x, y, dx, dy) => target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, deltaX: dx, deltaY: dy, deltaMode: 0 })));
-  setHelper("caret", (target, a, b) => { if (target.setSelectionRange) target.setSelectionRange(a, b); formChanged(target); });
+  // The user's selection: setSelectionRange refuses an email or a number input, whose text the user selects and clicks in like any other.
+  setHelper("caret", (target, a, b) => {
+    if (target instanceof HTMLTextAreaElement || ["text", "search", "tel", "url", "password"].includes(typeOf(target))) target.setSelectionRange(a, b);
+    else if (target instanceof HTMLInputElement) { const s = stateOf(target), n = target.value.length; s.start = Math.min(a, n); s.end = Math.min(Math.max(b, s.start), n); s.direction = "none"; }
+    formChanged(target);
+  });
   setHelper("change", (target) => { target.dispatchEvent(new Event("change", { bubbles: true })); });
   setHelper("formMeta", (target) => {
     const base = { disabled: false, readonly: false, checked: false, indeterminate: false, placeholder: "", label: "", value: "", start: 0, end: 0 };
