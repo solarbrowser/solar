@@ -45,6 +45,8 @@ enum class ToRenderer : uint8_t {
   Microphone = 45,
   // What became of a notification the page showed (U32 number, String "show", "click", "close" or "error").
   Notification = 46,
+  // Another page changed localStorage or sessionStorage (U8 1 for the session's, String origin, String the change).
+  StorageChanged = 47,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -127,7 +129,8 @@ bool Read(net::ipc::Reader& in, NavHead& head);
 struct StorageRequest {
   // (CookieGet and CookieSet are the network's cookies, asked the same way: `origin` the document's, `data` its URL and, after a newline, the line to set; maxBytes 1 where
   // the document is of the same site as the page at the top.)
-  enum class Op : uint8_t { Read, Write, Remove, List, CookieGet, CookieSet } op = Op::Read;
+  // (WebLoad and WebChange are localStorage and sessionStorage: `maxBytes` 1 for the session's, `data` the change, as webapi::WebStorageChange encodes it.)
+  enum class Op : uint8_t { Read, Write, Remove, List, CookieGet, CookieSet, WebLoad, WebChange } op = Op::Read;
   uint32_t id = 0;
   uint8_t area = 0;  // StorageArea
   std::string origin, file;

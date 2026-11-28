@@ -44,6 +44,8 @@ class RemoteNavigation {
   // News of a window the page opened, or was opened by (the bytes of a WindowEvent), on the page's thread.
   void SetWindowHandler(std::function<void(std::string)> handler) { windows_ = std::move(handler); }
   // News of a notification the page showed (the bytes of a Notification), the same way.
+  // Another page's change to localStorage or sessionStorage (the bytes of a StorageChanged), the same way.
+  void SetStorageHandler(std::function<void(std::string)> handler) { storage_ = std::move(handler); }
   void SetNotificationHandler(std::function<void(std::string)> handler) { notifications_ = std::move(handler); }
   // What a navigation that went to another process ends with (the page stays where it is).
   static constexpr const char* kTransferred = "navigation moved to another process";
@@ -62,6 +64,7 @@ class RemoteNavigation {
   std::function<void(std::string)> picked_;
   std::function<void(std::string)> windows_;
   std::function<void(std::string)> notifications_;
+  std::function<void(std::string)> storage_;
   uint32_t next_ = 1;
   std::map<uint32_t, net::FetchHandler*> pending_;  // (the page's thread)
 };

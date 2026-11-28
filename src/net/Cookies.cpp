@@ -7,6 +7,7 @@
 #include "solar/net/Cookies.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "solar/net/HttpDate.h"
 #include "solar/url/Host.h"
@@ -227,6 +228,7 @@ void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, co
   if (same != cookies_.end()) {
     if (request.script && same->httpOnly) return;
     cookie.created = same->created;  // it is the old cookie, changed
+    if (cookie.expires || same->expires) ++version_;
     if (cookie.expires && *cookie.expires <= now) {
       cookies_.erase(same);
       return;
@@ -235,6 +237,7 @@ void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, co
     return;
   }
   if (cookie.expires && *cookie.expires <= now) return;
+  if (cookie.expires) ++version_;
   cookies_.push_back(std::move(cookie));
   Evict(cookies_.back().domain);
 }
@@ -300,6 +303,54 @@ std::string CookieJar::HeaderFor(const url::Url& requestUrl, const CookieRequest
     header += cookie.name.empty() ? cookie.value : cookie.name + "=" + cookie.value;
   }
   return header;
+}
+
+// A line for each cookie, its fields apart by tabs (which no field holds: a cookie with a control character is refused as it comes).
+std::string CookieJar::Save() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto now = clock_();
+  const auto seconds = [](SystemClock::time_point at) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(at.time_since_epoch()).count()); };
+  std::string out;
+  for (const Cookie& c : cookies_) {
+    if (!c.expires || *c.expires <= now) continue;
+    const std::string fields[] = {c.name, c.value, c.domain, c.path, seconds(*c.expires), seconds(c.created),
+                                  std::string{c.hostOnly ? '1' : '0', c.secure ? '1' : '0', c.httpOnly ? '1' : '0', static_cast<char>('0' + static_cast<int>(c.sameSite))}};
+    // (A tab inside a value is one a header may carry: such a cookie is not kept.)
+    bool plain = true;
+    for (const std::string& field : fields) plain = plain && field.find_first_of("\t\n") == std::string::npos;
+    if (!plain) continue;
+    for (const std::string& field : fields) out += field + "\t";
+    out.back() = '\n';
+  }
+  return out;
+}
+
+void CookieJar::Load(std::string_view saved) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto now = clock_();
+  while (!saved.empty()) {
+    const size_t end = saved.find('\n');
+    std::string_view line = saved.substr(0, end);
+    saved = end == std::string_view::npos ? std::string_view() : saved.substr(end + 1);
+    std::vector<std::string_view> fields;
+    for (size_t tab; (tab = line.find('\t')) != std::string_view::npos; line.remove_prefix(tab + 1)) fields.push_back(line.substr(0, tab));
+    fields.push_back(line);
+    if (fields.size() != 7 || fields[6].size() != 4) continue;
+    const auto time = [](std::string_view text) { return SystemClock::time_point(std::chrono::seconds(std::strtoll(std::string(text).c_str(), nullptr, 10))); };
+    Cookie cookie;
+    cookie.name = fields[0];
+    cookie.value = fields[1];
+    cookie.domain = fields[2];
+    cookie.path = fields[3];
+    cookie.expires = time(fields[4]);
+    cookie.created = time(fields[5]);
+    cookie.lastAccessed = now;
+    cookie.hostOnly = fields[6][0] == '1';
+    cookie.secure = fields[6][1] == '1';
+    cookie.httpOnly = fields[6][2] == '1';
+    cookie.sameSite = static_cast<SameSite>(std::clamp(fields[6][3] - '0', 0, 3));
+    if (*cookie.expires > now && !cookie.domain.empty() && cookies_.size() < kMaxTotal) cookies_.push_back(std::move(cookie));
+  }
 }
 
 }  // namespace solar::net

@@ -1161,7 +1161,7 @@ const char* const kWindowScript = R"JS(
   // onload and the like: the handler is a listener on the window.
   const windowHandlerResets = [];
   setHelper("eraseWindowHandlers", () => { for (const reset of windowHandlerResets) reset(); });
-  for (const type of ["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur"]) {
+  for (const type of ["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur", "storage"]) {
     let handler = null;
     let listener = null;
     windowHandlerResets.push(() => { handler = null; listener = null; });
@@ -1534,7 +1534,7 @@ const char* const kEventHandlerScript = R"JS(
   }
   // The content attributes, onclick="..." and the like: a function made of the text, set as the property is. On body
   // and frameset the handlers of the window events are the window's.
-  const windowTypes = new Set(["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur"]);
+  const windowTypes = new Set(["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur", "storage"]);
   __solarSetHelper("contentHandler", (element, name, value) => {
     const type = name.slice(2);
     if (!types.includes(type) && !windowTypes.has(type)) return;

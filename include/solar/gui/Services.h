@@ -41,6 +41,8 @@ class BrowserServices {
     // A file of what the page stores, asked for (answered on `link`): done for an origin the page was let have, and refused for another (a service worker's registrations of an origin
     // may be read: whether a navigation is for a worker is asked before the page is there).
     void Storage(wire::StorageRequest request);
+    // The browser's tab this is the renderer of: what sessionStorage is kept by. Set before the page runs.
+    void SetStorageSession(uint32_t tab);
 
     struct Impl;
 
@@ -51,6 +53,8 @@ class BrowserServices {
 
   // A tab: its page asks for the network through the other end of `networkFd`; the answers to its storage are sent on `link`, which stays until the tab is gone.
   std::unique_ptr<Tab> OpenTab(int networkFd, net::ipc::Channel& link);
+  // A browser's tab was closed: its sessionStorage goes.
+  void ForgetStorageSession(uint32_t tab);
 
   // The browser's loop (where what the network tells is run), and a fetch of its own: a document of a navigation, with the cookies, the cache and the redirects, which `handler` hears of on
   // that loop. Both from any thread (the fetch returns at once; its handle is for the loop's thread to cancel).

@@ -137,7 +137,7 @@ void Write(Writer& out, const StorageRequest& r) {
 }
 
 bool Read(Reader& in, StorageRequest& r) {
-  r.op = in.EnumUpTo(StorageRequest::Op::CookieSet);
+  r.op = in.EnumUpTo(StorageRequest::Op::WebChange);
   r.id = in.U32();
   r.area = in.U8();
   r.origin = in.String(1 << 12);

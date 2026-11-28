@@ -342,7 +342,7 @@ $(BUILD_DIR)/WireTest: $(OBJ_DIR)/tests/WireTest.o $(OBJ_DIR)/src/gui/GlWire.o $
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) $(QUANTA_LINK) -o $@ $^ $(NET_LIBS)
 
-$(BUILD_DIR)/SessionTest: $(OBJ_DIR)/tests/SessionTest.o $(OBJ_DIR)/src/web-api/Storage.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/Settings.o $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/tests/support/TestServer.o $(URL_OBJECTS) $(NET_OBJECTS)
+$(BUILD_DIR)/SessionTest: $(OBJ_DIR)/tests/SessionTest.o $(OBJ_DIR)/src/web-api/Storage.o $(OBJ_DIR)/src/web-api/WebStorageArea.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/Settings.o $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/tests/support/TestServer.o $(URL_OBJECTS) $(NET_OBJECTS)
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) $(QUANTA_LINK) -o $@ $^ $(NET_LIBS)
 

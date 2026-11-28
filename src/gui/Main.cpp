@@ -96,6 +96,7 @@
 #include "solar/web/Messaging.h"
 #include "solar/url/Origin.h"
 #include "solar/web-api/Cookies.h"
+#include "solar/web-api/WebStorage.h"
 #include "solar/web-api/CacheStore.h"
 #include "solar/gui/SdlAudio.h"
 #include "solar/media/Player.h"
@@ -195,6 +196,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
       solar::webapi::InstallCookieNatives(realm);
+      solar::webapi::InstallWebStorageNatives(realm);
       solar::webapi::InstallWebSocketNatives(realm);
       solar::webapi::InstallCryptoNatives(realm);
       solar::webapi::InstallCacheStoreNatives(realm);
@@ -246,6 +248,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     if (pageRealm_ == realm) pageRealm_ = nullptr;
     solar::webapi::ReleaseOwnedWorkers(realm);
     solar::gui::ForgetDialogRealm(realm);
+    solar::webapi::ForgetWebStorageRealm(realm);
     for (auto it = bundles_.begin(); it != bundles_.end(); ++it) {
       if ((*it)->realm.get() == realm) {
         bundles_.erase(it);
@@ -280,6 +283,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
       solar::webapi::InstallCookieNatives(realm);
+      solar::webapi::InstallWebStorageNatives(realm);
       solar::webapi::InstallWebSocketNatives(realm);
       solar::webapi::InstallCryptoNatives(realm);
       solar::webapi::InstallCacheStoreNatives(realm);
@@ -1629,6 +1633,13 @@ int PageMain(Shared& shared, int argc, char** argv) {
   navigator.SetPickedHandler([](std::string bytes) { solar::gui::DeliverPicked(bytes); });
   navigator.SetWindowHandler([](std::string bytes) { solar::gui::DeliverWindowEvent(bytes); });
   navigator.SetNotificationHandler([](std::string bytes) { solar::gui::DeliverNotification(bytes); });
+  navigator.SetStorageHandler([](std::string bytes) {
+    solar::net::ipc::Reader in(bytes);
+    const bool session = in.U8() != 0;
+    const std::string origin = in.String(1 << 12);
+    const std::string change = in.String(size_t{24} << 20);
+    if (in.ok()) solar::webapi::ApplyWebStorageChange(session, origin, change);
+  });
   // (The browser tells its interface page how things are: the state is handed to a function the page has.)
   navigator.SetUiHandler([&realm](std::string state) {
     if (!realm) return;

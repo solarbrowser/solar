@@ -240,7 +240,9 @@ defineInterface('CloseEvent', Event, [member('code', zero, toUnsignedShort), mem
 defineInterface('PageTransitionEvent', Event, [member('persisted', falseValue, toBoolean)]);
 defineInterface('PromiseRejectionEvent', Event, [member('promise', () => undefined, toAny), member('reason', () => undefined, toAny)]);
 defineInterface('StorageEvent', Event, [member('key', nullTarget, (v) => (v === null ? null : String(v))), member('newValue', nullTarget, (v) => (v === null ? null : String(v))),
-  member('oldValue', nullTarget, (v) => (v === null ? null : String(v))), member('storageArea', nullTarget, toAny), member('url', emptyString, toDomString)]);
+  member('oldValue', nullTarget, (v) => (v === null ? null : String(v))), member('storageArea', nullTarget, toAny), member('url', emptyString, toDomString)],
+  ['initStorageEvent', [null, null, null, member('key', nullTarget, (v) => (v === null ? null : String(v))), member('oldValue', nullTarget, (v) => (v === null ? null : String(v))),
+    member('newValue', nullTarget, (v) => (v === null ? null : String(v))), member('url', emptyString, toDomString), member('storageArea', nullTarget, toAny)]]);
 defineInterface('BeforeUnloadEvent', Event, []);
 defineInterface('DeviceMotionEvent', Event, []);
 defineInterface('DeviceOrientationEvent', Event, []);

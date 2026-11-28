@@ -16,6 +16,7 @@
 #include "solar/url/Origin.h"
 #include "solar/url/Parser.h"
 #include "solar/web-api/Cookies.h"
+#include "solar/web-api/WebStorage.h"
 #include "solar/web-api/Storage.h"
 
 namespace solar::gui {
@@ -24,9 +25,29 @@ namespace {
 
 using webapi::StorageArea;
 
-class RemoteStorage final : public webapi::StorageBackend, public webapi::CookieBackend {
+class RemoteStorage final : public webapi::StorageBackend, public webapi::CookieBackend, public webapi::WebStorageBackend {
 public:
   explicit RemoteStorage(net::ipc::Channel& link) : link_(link) {}
+
+  webapi::WebStorageArea Load(bool session, const std::string& origin) override {
+    wire::StorageRequest request;
+    request.op = wire::StorageRequest::Op::WebLoad;
+    request.origin = origin;
+    request.maxBytes = session ? 1 : 0;
+    Reply reply;
+    return Ask(request, reply) && reply.ok ? webapi::WebStorageArea::Decode(reply.data) : webapi::WebStorageArea();
+  }
+  void Change(bool session, const std::string& origin, const webapi::WebStorageChange& change) override {
+    wire::StorageRequest request;
+    request.op = wire::StorageRequest::Op::WebChange;
+    request.origin = origin;
+    request.maxBytes = session ? 1 : 0;
+    request.data = change.Encode();
+    request.id = 0;  // (not waited for)
+    net::ipc::Writer out;
+    wire::Write(out, request);
+    link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::Storage), out.bytes());
+  }
 
   std::string Get(const std::string& url, bool sameSite) override {
     Reply reply;
@@ -162,6 +183,7 @@ void InstallRemoteStorage(net::ipc::Channel& link) {
   g_remote = new RemoteStorage(link);  // (it lives as long as the process: the scripts keep asking until the end)
   webapi::SetStorage(g_remote);
   webapi::SetCookieBackend(g_remote);
+  webapi::SetWebStorageBackend(g_remote);
 }
 
 void DeliverStorageReply(const std::string& bytes) {

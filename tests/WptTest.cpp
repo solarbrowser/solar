@@ -54,6 +54,7 @@
 #include "solar/web-api/CacheStore.h"
 #include "solar/web-api/Compression.h"
 #include "solar/web-api/Cookies.h"
+#include "solar/web-api/WebStorage.h"
 #include "solar/web-api/Crypto.h"
 #include "solar/web-api/IndexedDb.h"
 #include "solar/web-api/WebSocket.h"
@@ -382,6 +383,7 @@ class TestEnvironment : public solar::html::FrameEnvironment, public solar::weba
       solar::web::InstallFetchApis(realm);
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallCookieNatives(realm);
+      solar::webapi::InstallWebStorageNatives(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
       solar::webapi::InstallWebSocketNatives(realm);
       solar::webapi::InstallCryptoNatives(realm);
@@ -1082,6 +1084,8 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   const auto jar = std::make_shared<solar::net::CookieJar>();
   const auto cookies = solar::webapi::MakeJarCookies(jar);
   solar::webapi::SetCookieBackend(cookies.get());
+  const auto storage = solar::webapi::MakeMemoryWebStorage();
+  solar::webapi::SetWebStorageBackend(storage.get());
   // (SOLAR_NET_THREAD=1: the network is a service on a thread of its own, as in the window.)
   std::unique_ptr<solar::net::HttpClient> inlineClient;
   std::unique_ptr<solar::net::ThreadedNetworkService> threadedNetwork;
@@ -1118,7 +1122,7 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   const bool isHtml = name.ends_with(".html") || name.ends_with(".xhtml") || name.ends_with(".svg") || name.ends_with(".htm");
   // A .window.js is a script of a page, which has a window and a document as any page does.
   // (The CSS ones declare themselves for window and worker, and the window is what they get.)
-  const bool isWindowScript = name.ends_with(".window.js") || (name.ends_with(".any.js") && (path.find("/wpt/css/") != std::string::npos || path.find("/wpt/xhr/") != std::string::npos || path.find("/wpt/fetch/") != std::string::npos || path.find("/wpt/websockets/") != std::string::npos || path.find("/wpt/service-workers/") != std::string::npos || path.find("/wpt/workers/") != std::string::npos || path.find("/wpt/urlpattern/") != std::string::npos || path.find("/wpt/cookiestore/") != std::string::npos || path.find("/wpt/fs/") != std::string::npos || path.find("/wpt/badging/") != std::string::npos));
+  const bool isWindowScript = name.ends_with(".window.js") || (name.ends_with(".any.js") && (path.find("/wpt/css/") != std::string::npos || path.find("/wpt/xhr/") != std::string::npos || path.find("/wpt/fetch/") != std::string::npos || path.find("/wpt/websockets/") != std::string::npos || path.find("/wpt/service-workers/") != std::string::npos || path.find("/wpt/workers/") != std::string::npos || path.find("/wpt/urlpattern/") != std::string::npos || path.find("/wpt/cookiestore/") != std::string::npos || path.find("/wpt/fs/") != std::string::npos || path.find("/wpt/badging/") != std::string::npos || path.find("/wpt/webstorage/") != std::string::npos));
   solar::dom::Document* document = nullptr;
   if (isHtml || isWindowScript) {
     // A page: it has a window and a document of its own, which its scripts run in.

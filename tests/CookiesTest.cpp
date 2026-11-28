@@ -390,6 +390,39 @@ int main(int argc, char** argv) {
     Check("expired cookies are dropped when the jar is looked at", c.jar.size() == 102);
   }
 
+  {
+    Clocked c;
+    c.jar.Store(U("https://example.com/"), "lasting=a b; Max-Age=100; Secure; HttpOnly; SameSite=Strict; Path=/p", {});
+    c.jar.Store(U("https://example.com/"), "passing=1", {});
+    c.jar.Store(U("https://sub.example.com/"), "wide=2; Domain=example.com; Max-Age=50", {});
+    const std::string saved = c.jar.Save();
+    Clocked back;
+    back.now = c.now;
+    back.jar.Load(saved);
+    Check("the cookies with an end are kept over a restart, the session's are not", back.jar.size() == 2 && saved.find("passing") == std::string::npos);
+    const std::string header = Header(back, "https://example.com/p");
+    Check("and they are what they were", header.find("lasting=a b") != std::string::npos && header.find("wide=2") != std::string::npos && Header(back, "http://example.com/p").find("lasting") == std::string::npos &&
+                                             back.jar.Save() == saved);
+    back.now += 60s;
+    back.jar.Load(saved);
+    Check("what has ended is not read back", back.jar.Save().find("wide") == std::string::npos);
+    const uint64_t before = c.jar.version();
+    c.jar.Store(U("https://example.com/"), "another=1", {});
+    Check("a session cookie is nothing to save", c.jar.version() == before);
+    c.jar.Store(U("https://example.com/"), "lasting=; Max-Age=0; Secure; Path=/p", {});
+    Check("a removed one is", c.jar.version() != before);
+  }
+  {
+    Clocked c;
+    const CookieRequest script{true, false, true};
+    c.jar.Store(U("http://example.com/"), "hidden=1; HttpOnly", {});
+    c.jar.Store(U("http://example.com/"), "hidden=2", script);
+    c.jar.Store(U("http://example.com/"), "mine=1; HttpOnly", script);
+    c.jar.Store(U("http://example.com/"), "seen=1", script);
+    Check("a script neither sees nor replaces an HttpOnly cookie, nor sets one", c.jar.HeaderFor(U("http://example.com/"), script) == "seen=1" &&
+                                                                                      c.jar.HeaderFor(U("http://example.com/"), {}) == "hidden=1; seen=1");
+  }
+
   std::printf("cookies: %d/%d passed\n", total - failed, total);
   return failed == 0 ? 0 : 1;
 }

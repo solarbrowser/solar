@@ -8,10 +8,12 @@
 
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <future>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <set>
@@ -30,6 +32,7 @@
 #include "solar/url/UrlApi.h"
 #include "solar/web/Scripts.h"
 #include "solar/web-api/Storage.h"
+#include "solar/web-api/WebStorage.h"
 #include "solar/url/Parser.h"
 #include "solar/url/Serializer.h"
 
@@ -51,6 +54,35 @@ std::string FileOfAddress(const std::string& address) {
   return decoded;
 }
 
+namespace {
+
+// Where the cookies are kept: SOLAR_COOKIES_FILE; beside the storage where its place was named (tests); else in the user's data directory.
+std::string CookieFile() {
+  if (const char* given = std::getenv("SOLAR_COOKIES_FILE")) return given;
+  const std::string storage = webapi::StorageDirectory();
+  if (storage.empty()) return "";
+  if (std::getenv("SOLAR_IDB_DIR")) return storage + "-cookies";
+  return (std::filesystem::path(storage).parent_path() / "cookies").string();
+}
+
+// Written whole or not at all, and readable by the user alone: cookies are as good as passwords.
+void WritePrivate(const std::string& path, const std::string& bytes) {
+  namespace fs = std::filesystem;
+  std::error_code error;
+  fs::create_directories(fs::path(path).parent_path(), error);
+  const std::string temporary = path + ".new";
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write, error);
+    out << bytes;
+    if (!out.flush()) return;
+  }
+  fs::rename(temporary, path, error);
+}
+
+}  // namespace
+
 struct BrowserServices::Impl {
   std::unique_ptr<net::Loop> loop = net::Loop::Create();
   std::thread thread;
@@ -64,17 +96,60 @@ struct BrowserServices::Impl {
   std::condition_variable storageWake;
   std::deque<std::function<void()>> storageJobs;
   bool storageStop = false;
+  // localStorage and sessionStorage (the storage thread's): an area by the browser's tab (0 for localStorage) and the origin, and who has read it and is told of changes.
+  using WebAreaKey = std::pair<uint32_t, std::string>;
+  struct WebArea {
+    webapi::WebStorageArea items;
+    bool loaded = false, dirty = false;
+    std::vector<std::weak_ptr<BrowserServices::Tab::Impl>> readers;
+  };
+  std::map<WebAreaKey, WebArea> webAreas;
+  uint64_t savedCookies = 0;
+  WebArea& WebAreaOf(const WebAreaKey& key) {
+    WebArea& area = webAreas[key];
+    if (!area.loaded) {
+      area.loaded = true;
+      if (key.first == 0) {
+        if (auto bytes = disk.Read(webapi::StorageArea::Kv, key.second, webapi::StorageId(webapi::StorageArea::Kv, "localstorage"))) area.items = webapi::WebStorageArea::Decode(*bytes);
+      }
+    }
+    return area;
+  }
+  // What has changed since it was last written: localStorage of the origins, and the cookies that outlast the browser.
+  void Flush() {
+    for (auto& [key, area] : webAreas) {
+      if (!area.dirty) continue;
+      area.dirty = false;
+      disk.Write(webapi::StorageArea::Kv, key.second, webapi::StorageId(webapi::StorageArea::Kv, "localstorage"), area.items.Encode());
+    }
+    if (cookies && cookies->version() != savedCookies && !cookieFile.empty()) {
+      savedCookies = cookies->version();
+      WritePrivate(cookieFile, cookies->Save());
+    }
+  }
+  std::string cookieFile = CookieFile();
   void StorageLoop() {
+    auto flushed = std::chrono::steady_clock::now();
     for (;;) {
       std::function<void()> job;
+      bool stop = false;
       {
         std::unique_lock<std::mutex> lock(storageMutex);
-        storageWake.wait(lock, [&] { return storageStop || !storageJobs.empty(); });
-        if (storageJobs.empty()) return;
-        job = std::move(storageJobs.front());
-        storageJobs.pop_front();
+        storageWake.wait_for(lock, std::chrono::seconds(1), [&] { return storageStop || !storageJobs.empty(); });
+        if (!storageJobs.empty()) {
+          job = std::move(storageJobs.front());
+          storageJobs.pop_front();
+        } else {
+          stop = storageStop;
+        }
       }
-      job();
+      if (job) job();
+      const auto now = std::chrono::steady_clock::now();
+      if (stop || now - flushed >= std::chrono::seconds(1)) {
+        flushed = now;
+        Flush();
+      }
+      if (stop) return;
     }
   }
   void DoStorage(std::function<void()> job) {
@@ -96,6 +171,7 @@ struct BrowserServices::Tab::Impl {
   // The origins the page may ask for, here as well as in the network's host (the storage is asked of the browser with an origin, and the same set says which it may be).
   std::mutex originsMutex;
   std::set<std::string> origins;
+  std::atomic<uint32_t> session{0};  // the browser's tab
   void AllowOrigin(const std::string& origin) {
     {
       std::lock_guard<std::mutex> lock(originsMutex);
@@ -172,6 +248,10 @@ BrowserServices::BrowserServices() : impl_(std::make_unique<Impl>()) {
 
   Impl* impl = impl_.get();
   impl->cookies = std::make_shared<net::CookieJar>();
+  if (!impl->cookieFile.empty()) {
+    std::ifstream in(impl->cookieFile, std::ios::binary);
+    if (in) impl->cookies->Load(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+  }
   net::HttpClientOptions options;
   options.cookies = impl->cookies;
   impl->network = std::make_unique<net::ThreadedNetworkService>(*impl->loop, std::move(options));
@@ -248,17 +328,50 @@ void BrowserServices::Tab::KeepOnlyOrigin(const std::string& origin) {
   });
 }
 
+void BrowserServices::Tab::SetStorageSession(uint32_t tab) { impl_->session.store(tab); }
+
+void BrowserServices::ForgetStorageSession(uint32_t tab) {
+  impl_->DoStorage([impl = impl_.get(), tab] { std::erase_if(impl->webAreas, [tab](const auto& entry) { return entry.first.first == tab && tab != 0; }); });
+}
+
 void BrowserServices::Tab::Storage(wire::StorageRequest request) {
   std::shared_ptr<Impl> keep = impl_;
   const auto area = static_cast<webapi::StorageArea>(request.area);
   // (The origin is the page's own, or the registrations of a worker, which are read to see whether a navigation is for one.)
   const bool registrations = area == webapi::StorageArea::Kv && request.op == wire::StorageRequest::Op::Read && request.file == webapi::StorageId(area, "sw-registrations");
-  const bool allowed = keep->MayHave(request.origin) || registrations;
+  // (A file's pages have no origin to be asked about: their area is named for them.)
+  const bool allowed = keep->MayHave(request.origin == "file://" ? "null" : request.origin) || registrations;
   keep->services.DoStorage([keep, request = std::move(request), area, allowed] {
     if (!keep->alive->load()) return;
     bool ok = false;
     std::string data;
-    if (allowed && (request.op == wire::StorageRequest::Op::CookieGet || request.op == wire::StorageRequest::Op::CookieSet)) {
+    if (allowed && (request.op == wire::StorageRequest::Op::WebLoad || request.op == wire::StorageRequest::Op::WebChange)) {
+      const bool session = request.maxBytes == 1;
+      BrowserServices::Impl::WebArea& web = keep->services.WebAreaOf({session ? keep->session.load() : 0u, request.origin});
+      if (request.op == wire::StorageRequest::Op::WebLoad) {
+        ok = true;
+        data = web.items.Encode();
+        std::erase_if(web.readers, [&](const auto& reader) {
+          const auto at = reader.lock();
+          return !at || at == keep;
+        });
+        web.readers.push_back(keep);
+      } else {
+        webapi::WebStorageChange change;
+        if (!webapi::WebStorageChange::Decode(request.data, change)) return;
+        change.ApplyTo(web.items);
+        web.dirty = !session;
+        net::ipc::Writer told;
+        told.U8(session ? 1 : 0);
+        told.String(request.origin);
+        told.String(request.data);
+        for (const auto& reader : web.readers) {
+          const auto other = reader.lock();
+          if (other && other != keep && other->alive->load()) other->link.SendRaw(static_cast<uint8_t>(wire::ToRenderer::StorageChanged), told.bytes());
+        }
+        return;  // (not answered: the page does not wait)
+      }
+    } else if (allowed && (request.op == wire::StorageRequest::Op::CookieGet || request.op == wire::StorageRequest::Op::CookieSet)) {
       const size_t newline = request.data.find('\n');
       const std::optional<url::Url> at = url::Parse(request.data.substr(0, newline));
       // (The URL is of the origin the page was found to have.)
@@ -284,7 +397,9 @@ void BrowserServices::Tab::Storage(wire::StorageRequest request) {
           for (const std::string& id : disk.List(area, request.origin)) data += id + "\n";
           break;
         case wire::StorageRequest::Op::CookieGet:
-        case wire::StorageRequest::Op::CookieSet: break;
+        case wire::StorageRequest::Op::CookieSet:
+        case wire::StorageRequest::Op::WebLoad:
+        case wire::StorageRequest::Op::WebChange: break;
       }
     }
     net::ipc::Writer out;

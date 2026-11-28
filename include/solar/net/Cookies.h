@@ -45,7 +45,7 @@ struct CookieRequest {
 };
 
 // The cookies a browser keeps (RFC 6265bis): what Set-Cookie headers give it and what it puts in
-// Cookie headers. In memory, for as long as the jar lives. Any thread.
+// Cookie headers. In memory; Save and Load keep them over a restart. Any thread.
 class CookieJar {
  public:
   using Clock = std::function<std::chrono::system_clock::time_point()>;
@@ -62,6 +62,14 @@ class CookieJar {
   // The Cookie header's value for those, empty if there are none.
   std::string HeaderFor(const url::Url& url, const CookieRequest& request);
 
+  // The cookies that outlast the browser (those with a time they end), as bytes for a file, and back. A session cookie is not among them.
+  std::string Save() const;
+  void Load(std::string_view saved);
+  // Grows with every change of what Save would give.
+  uint64_t version() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return version_;
+  }
   size_t size() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return cookies_.size();
@@ -73,6 +81,7 @@ class CookieJar {
 
   Clock clock_;
   mutable std::mutex mutex_;
+  uint64_t version_ = 0;
   std::vector<Cookie> cookies_;  // oldest first
 };
 

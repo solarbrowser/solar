@@ -617,6 +617,7 @@ std::shared_ptr<Host> Session::Impl::StartHost(uint32_t tab, const std::string& 
   }
   host->link = std::make_unique<net::ipc::Channel>(windowPair.first);
   host->tab_ = services.OpenTab(networkPair.first, *host->link);
+  host->tab_->SetStorageSession(host->tab);
   // The renderer is made for this page: its origin is the one it may ask the network for from the start. (A service worker of the site answers the navigation in the renderer, before
   // any response comes from here, and its own fetch of the page was refused until the head of a response had named the origin: soundcloud was a network error on every visit after
   // the first. The interface's pages have no site to ask for.)
@@ -935,6 +936,7 @@ void Session::Impl::CloseTab(uint32_t tab) {
     const size_t position = static_cast<size_t>(where - order.begin());
     order.erase(where);
     tabs.erase(tab);
+    services.ForgetStorageSession(tab);
     wasActive = active == tab;
     last = order.empty();
     if (wasActive && !order.empty()) next = order[std::min(position, order.size() - 1)];
