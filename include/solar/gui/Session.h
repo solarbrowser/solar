@@ -85,6 +85,8 @@ class Session {
   std::string DownloadPath(uint32_t id) const;
   // Where the user chose a download is to be kept (empty: it is not wanted).
   void ChooseDownloadPath(uint32_t id, const std::string& path);
+  // Files dragged from outside and dropped on the page at x, y (the page's own measure).
+  void FilesDropped(uint32_t host, int x, int y, const std::vector<std::string>& paths);
   void ClipboardText(uint32_t host, uint32_t request, const std::string& text);
   // What the user picked (nothing where it was cancelled): read here and given to the page.
   void FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths);

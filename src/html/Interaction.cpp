@@ -242,6 +242,14 @@ void ClearSelection(dom::Document* document) {
   CallHelper(document, "clearSelection", nullptr, 0);
 }
 
+bool DispatchDrag(dom::Document* document, const char* phase, dom::Element* target, double x, double y, const Quanta::Value* files) {
+  if (!document || !document->context) return false;
+  Context& ctx = *document->context;
+  Value arguments[] = {qe::FromUtf8(ctx, phase), target ? qe::FromObject(target) : qe::Null(), qe::FromNumber(x), qe::FromNumber(y), files ? *files : qe::Undefined()};
+  const Value result = CallHelper(document, "drag", arguments, 5);
+  return !qe::IsUndefined(result) && qe::ToBoolean(result);
+}
+
 std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Element* target, const char* type, const std::string& text) {
   if (!document || !document->context) return std::nullopt;
   Context& ctx = *document->context;

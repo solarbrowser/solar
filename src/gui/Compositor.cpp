@@ -474,6 +474,14 @@ UiEvent ToUiEvent(const wire::Input& in) {
       event.wheel.mouse_x = in.xrel;
       event.wheel.mouse_y = in.yrel;
       break;
+    case wire::Input::Kind::FileOver:
+      event.type = SDL_EVENT_DROP_POSITION;
+      event.drop.x = in.x;
+      event.drop.y = in.y;
+      break;
+    case wire::Input::Kind::FileLeave:
+      event.type = SDL_EVENT_DROP_COMPLETE;
+      break;
     case wire::Input::Kind::PointerUnlock:
       event.type = SDL_EVENT_WINDOW_FOCUS_LOST;  // (what the page hears of it: the window does not have the pointer for it any more)
       break;

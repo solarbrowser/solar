@@ -98,6 +98,13 @@ struct Picking {
   std::vector<PickedFile> files;
 };
 std::map<uint32_t, Picking> g_picking;
+std::function<void(int, int, const std::function<Value(Context&)>&)> g_drop;
+
+Value FilesOf(Context& ctx, std::vector<PickedFile>& picked) {
+  std::vector<Value> files;
+  for (PickedFile& file : picked) files.push_back(qe::FromObject(web::NewFile(ctx, std::move(file.bytes), file.name, file.type, static_cast<int64_t>(file.changed))));
+  return qe::NewArray(ctx, files);
+}
 
 Value PickFiles(Context& ctx, Value, qe::Args args, Value) {
   if (args.size() < 3) return qe::Undefined();
@@ -278,6 +285,8 @@ void DeliverPicked(const std::string& bytes) {
   net::ipc::Reader in(bytes);
   const uint32_t id = in.U32();
   const uint8_t part = in.U8();
+  // (The id 0 is what was dropped on the page: nothing asked for it.)
+  if (in.ok() && id == 0 && part == static_cast<uint8_t>(wire::PickedPart::File)) g_picking.try_emplace(0, Picking{nullptr, nullptr, {}});
   const auto found = g_picking.find(id);
   if (!in.ok() || found == g_picking.end()) return;
   if (part == static_cast<uint8_t>(wire::PickedPart::File)) {
@@ -294,18 +303,16 @@ void DeliverPicked(const std::string& bytes) {
     return;
   }
   const bool any = in.Bool();
+  const int x = in.I32(), y = in.I32();
   Picking picking = std::move(found->second);
   g_picking.erase(found);
+  if (id == 0) {
+    if (in.ok() && any && g_drop) g_drop(x, y, [&](Context& ctx) { return FilesOf(ctx, picking.files); });
+    return;
+  }
   picking.realm->Run([&] {
     Context& ctx = picking.realm->GetContext();
-    Value answer = qe::Null();
-    if (in.ok() && any) {
-      std::vector<Value> files;
-      for (PickedFile& file : picking.files) {
-        files.push_back(qe::FromObject(web::NewFile(ctx, std::move(file.bytes), file.name, file.type, static_cast<int64_t>(file.changed))));
-      }
-      answer = qe::NewArray(ctx, files);
-    }
+    const Value answer = in.ok() && any ? FilesOf(ctx, picking.files) : qe::Null();
     const Value arguments[] = {answer};
     qe::Call(ctx, picking.callback->Get(), qe::Undefined(), arguments);
   });
@@ -329,6 +336,8 @@ void DeliverWindowEvent(const std::string& bytes) {
     qe::Call(ctx, listener->second->Get(), qe::Undefined(), arguments);
   });
 }
+
+void SetDropHandler(std::function<void(int, int, const std::function<Value(Context&)>&)> handler) { g_drop = std::move(handler); }
 
 void EndDialogs() {
   std::lock_guard<std::mutex> lock(g_mutex);

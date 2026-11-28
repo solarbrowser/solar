@@ -140,6 +140,9 @@ void SelectText(dom::Document* document, dom::Node* anchor, uint32_t anchorOffse
 void SelectContents(dom::Document* document, dom::Element* element);
 void ClearSelection(dom::Document* document);
 std::string SelectedText(dom::Document* document);
+// A drag of the pointer (phase "start", "over", "drop", "cancel") or of files from outside ("fileover", "fileleave", "filedrop" with an array of File), with `target` under it:
+// true for "start" where a drag began, and for "over" and the drops where the page takes what is dragged.
+bool DispatchDrag(dom::Document* document, const char* phase, dom::Element* target, double x, double y, const Quanta::Value* files = nullptr);
 // The copy, cut or paste event of the keyboard, at `target` (the body where null), with what is being pasted: nothing where no script stopped it, and otherwise what the
 // script put on the clipboard.
 std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Element* target, const char* type, const std::string& text);

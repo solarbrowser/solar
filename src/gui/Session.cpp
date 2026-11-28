@@ -266,7 +266,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   std::atomic<bool> dialogsShown{true};
   Session::Locator locator;
   std::set<std::pair<uint32_t, uint32_t>> picking;  // the (host, request) a file dialog is open for (the loop's thread)
-  void FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths);
+  void FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths, int x = 0, int y = 0);
   std::string permissionsFile;
   void OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value);
   void ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text);
@@ -1617,7 +1617,7 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
   PushState();
 }
 
-void Session::Impl::FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths) {
+void Session::Impl::FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths, int x, int y) {
   picking.erase({hostId, request});
   const std::shared_ptr<Host> host = Find(hostId);
   if (!host || host->gone) return;
@@ -1657,7 +1657,11 @@ void Session::Impl::FilesPicked(uint32_t hostId, uint32_t request, const std::ve
       if (got > 0) send(wire::PickedPart::Bytes, [&](net::ipc::Writer& out) { out.String(piece.substr(0, got)); });
     }
   }
-  send(wire::PickedPart::End, [&](net::ipc::Writer& out) { out.Bool(any); });
+  send(wire::PickedPart::End, [&](net::ipc::Writer& out) {
+    out.Bool(any);
+    out.I32(x);
+    out.I32(y);
+  });
 }
 
 void Session::Impl::AnswerDialog(uint32_t id, bool ok, const std::string& text) {
@@ -1871,6 +1875,10 @@ void Session::SetDialogsShown(bool shown) { impl_->dialogsShown = shown; }
 
 void Session::ClipboardText(uint32_t host, uint32_t request, const std::string& text) {
   impl_->services.Post([impl = impl_, host, request, text] { impl->ReplyDialog(host, request, text.size() <= wire::kMaxClipboard, text.size() <= wire::kMaxClipboard ? text : std::string()); });
+}
+
+void Session::FilesDropped(uint32_t host, int x, int y, const std::vector<std::string>& paths) {
+  impl_->services.Post([impl = impl_, host, x, y, paths] { impl->FilesPicked(host, 0, paths, x, y); });
 }
 
 void Session::FilesPicked(uint32_t host, uint32_t request, const std::vector<std::string>& paths) {

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 
 #include "quanta/Embed.h"
@@ -27,6 +28,8 @@ bool DeliverDialogReply(const std::string& bytes);
 void DeliverPermissionReply(const std::string& bytes);
 // The same for what was picked for __solarPickFiles(accept, multiple, callback) (a Picked message; the page's thread): callback(files), or null where nothing was.
 void DeliverPicked(const std::string& bytes);
+// What takes the files dropped on the page (Picked with the id 0), on the page's thread: where, and what makes the array of File in a context.
+void SetDropHandler(std::function<void(int x, int y, const std::function<Quanta::Value(Quanta::Context&)>& files)> handler);
 // A WindowEvent as it came (the page's thread): given to the listener of the realm that opened the window, or the page's own.
 void DeliverWindowEvent(const std::string& bytes);
 // The page is going: what waits is told no (any thread), and the callbacks of a realm are let go of (the page's thread).

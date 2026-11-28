@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Drag and drop</title>
+<!-- By hand: ./solar tests/web-api/dragdrop.html. Move the cards between the columns, drag the link into the box, and drop files from a file manager on the dashed box or on the input. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; max-width: 700px; user-select: none; }
+  .columns { display: flex; gap: 16px; margin-bottom: 12px; }
+  .column { width: 200px; height: 130px; padding: 8px; border: 2px solid #8886; border-radius: 8px; }
+  .column.over { border-color: #3b6cf6; }
+  .card { padding: 6px 10px; margin-bottom: 6px; background: #3b6cf633; border-radius: 6px; }
+  .box { width: 420px; height: 70px; padding: 8px; margin-bottom: 12px; border: 2px dashed #8888; border-radius: 8px; }
+  .box.over { border-color: #3b6cf6; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 110px; white-space: pre-wrap; }
+</style>
+<div class="columns">
+  <div class="column" id="todo"><div class="card" draggable="true" id="one">card one</div><div class="card" draggable="true" id="two">card two</div></div>
+  <div class="column" id="done"></div>
+</div>
+<p style="height:24px;margin:0 0 12px"><a id="link" href="https://example.org/">a link to drag</a></p>
+<div class="box" id="drop">drop the link, or files, here</div>
+<p style="height:32px;margin:0 0 8px"><input type="file" id="file" multiple></p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("DD " + text); };
+  for (const card of document.querySelectorAll(".card")) {
+    card.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", card.id); e.dataTransfer.effectAllowed = "move"; log("dragstart " + card.id); });
+    card.addEventListener("dragend", (e) => log("dragend " + card.id + " " + e.dataTransfer.dropEffect));
+    card.addEventListener("click", () => log("click " + card.id));
+  }
+  for (const column of document.querySelectorAll(".column")) {
+    column.addEventListener("dragover", (e) => e.preventDefault());
+    column.addEventListener("dragenter", (e) => { column.classList.add("over"); });
+    column.addEventListener("dragleave", (e) => { if (!column.contains(document.elementFromPoint(e.clientX, e.clientY))) column.classList.remove("over"); });
+    column.addEventListener("drop", (e) => {
+      e.preventDefault();
+      column.classList.remove("over");
+      const id = e.dataTransfer.getData("text/plain");
+      column.appendChild(document.getElementById(id));
+      log("drop " + id + " in " + column.id);
+    });
+  }
+  const box = document.getElementById("drop");
+  box.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    box.classList.add("over");
+    if (box.dataset.said !== "yes") { box.dataset.said = "yes"; log("over the box: types " + e.dataTransfer.types.join(",") + ", data before the drop '" + e.dataTransfer.getData("text/plain") + "'"); }
+  });
+  box.addEventListener("dragleave", () => box.classList.remove("over"));
+  box.addEventListener("drop", (e) => {
+    e.preventDefault();
+    box.classList.remove("over");
+    if (e.dataTransfer.files.length) {
+      for (const f of e.dataTransfer.files) f.text().then((t) => log("file " + f.name + " " + f.size + " bytes '" + f.type + "': " + t.slice(0, 30).trim()));
+    } else log("dropped text " + e.dataTransfer.getData("text/uri-list"));
+  });
+  document.getElementById("file").addEventListener("change", (e) => log("input has " + Array.from(e.target.files, (f) => f.name).join(", ")));
+</script>

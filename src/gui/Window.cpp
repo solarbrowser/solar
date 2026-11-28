@@ -175,6 +175,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   bool fullscreen = false, barFocused = false;
   // The interface may be taller than its bar for a while (a menu that comes down over the page): how many points more.
   int overlay = 0;
+  std::vector<std::string> droppedFiles;  // of the drop that is coming in, and where
+  float dropX = 0, dropY = 0;
   int overlayLeft = 0, overlayRight = 0;  // where it is, across the window (none: all of it, as a menu is)
   bool overlayFull = false;  // all the way down, however tall the window is
   // Where the tabs are: along the top (the bar is the top of the window, 88 points), or in a column at the side (the bar of the address is 48 points high at the top, and the column 240 wide at the left; the
@@ -794,6 +796,22 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             SDL_PushEvent(&wheel);
             std::this_thread::sleep_for(std::chrono::milliseconds(every));
           }
+        } else if (step.rfind("dropfile:", 0) == 0) {
+          // dropfile:x,y,path: a file dragged in from outside and dropped there.
+          float x = 0, y = 0;
+          int used = 0;
+          std::sscanf(step.c_str() + 9, "%f,%f,%n", &x, &y, &used);
+          static std::string path;
+          path = step.substr(9 + static_cast<size_t>(used));
+          for (const Uint32 type : {SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_COMPLETE}) {
+            SDL_Event drop{};
+            drop.type = type;
+            drop.drop.x = x;
+            drop.drop.y = y;
+            if (type == SDL_EVENT_DROP_FILE) drop.drop.data = path.c_str();
+            SDL_PushEvent(&drop);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+          }
         } else if (step.rfind("drag:", 0) == 0) {
           // drag:x1,y1,x2,y2: the button goes down at the first place, the pointer goes to the second in steps, and the button is let go.
           float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
@@ -1000,6 +1018,34 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           input.x = event.button.x;
           input.y = event.button.y;
           break;
+        // Files dragged in from outside: the page hears where they are, and what is dropped on it is read and given to it.
+        case SDL_EVENT_DROP_BEGIN:
+          droppedFiles.clear();
+          forward = false;
+          break;
+        case SDL_EVENT_DROP_POSITION:
+          input.kind = wire::Input::Kind::FileOver;
+          input.x = dropX = event.drop.x;
+          input.y = dropY = event.drop.y;
+          break;
+        case SDL_EVENT_DROP_FILE:
+          if (event.drop.data) droppedFiles.push_back(event.drop.data);
+          dropX = event.drop.x;
+          dropY = event.drop.y;
+          forward = false;
+          break;
+        case SDL_EVENT_DROP_COMPLETE: {
+          const float x = dropX - static_cast<float>(leftPoints()), y = dropY - static_cast<float>(barPoints());
+          if (!droppedFiles.empty() && x >= 0 && y >= 0) {
+            const float zoom = static_cast<float>(session.ActiveZoom());
+            session.FilesDropped(session.current(), static_cast<int>(x / zoom), static_cast<int>(y / zoom), droppedFiles);
+            forward = false;
+          } else {
+            input.kind = wire::Input::Kind::FileLeave;
+          }
+          droppedFiles.clear();
+          break;
+        }
         case SDL_EVENT_WINDOW_FOCUS_LOST:
           releasePointer();
           forward = false;
@@ -1012,7 +1058,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         uint32_t target = session.current();
         const float barPts = static_cast<float>(barPoints()), leftPts = static_cast<float>(leftPoints());
         const float barExtent = barPts > 0 ? barPts + (sideTabs ? 0.0f : static_cast<float>(overlay)) : 0;
-        const bool mouse = input.kind == wire::Input::Kind::Motion || input.kind == wire::Input::Kind::ButtonDown || input.kind == wire::Input::Kind::ButtonUp || input.kind == wire::Input::Kind::Wheel;
+        const bool mouse = input.kind == wire::Input::Kind::FileOver || input.kind == wire::Input::Kind::Motion || input.kind == wire::Input::Kind::ButtonDown || input.kind == wire::Input::Kind::ButtonUp || input.kind == wire::Input::Kind::Wheel;
         if (mouse) {
           // The bar is the top of the window and the page the rest (its y starts under the bar); a button that went down in one keeps what follows until it is up.
           const float y = input.kind == wire::Input::Kind::Wheel ? input.yrel : input.y;
@@ -1040,7 +1086,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             capture = 0;
           }
           if (side == 1) {
-            target = session.chrome();
+            if (input.kind == wire::Input::Kind::FileOver) input.kind = wire::Input::Kind::FileLeave;  // (the page's: the interface takes no files)
+            else target = session.chrome();
           } else if (input.kind == wire::Input::Kind::Wheel) {
             input.yrel -= barPts;
             input.xrel -= leftPts;
