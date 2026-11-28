@@ -368,7 +368,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
     std::string frame;
   };
   std::map<uint32_t, Opening> openings;
-  std::set<uint32_t> capturing;  // the hosts with a camera running (under the lock)
+  std::map<uint32_t, std::pair<bool, bool>> capturing;  // the hosts with a camera, a microphone running (under the lock)
   bool MayOpen(const Host& host, const std::string& address);
   void OnWindowOp(const std::shared_ptr<Host>& host, uint32_t tab, wire::WindowOp op, const std::string& a, const std::string& b);
   void WindowEvent(uint32_t tab, uint8_t kind, uint32_t from, const std::string& origin, const std::string& data, const std::string& wanted);
@@ -1568,6 +1568,7 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
   dialog.text = text;
   dialog.value = value;
   std::string decided;
+  bool microphoneAllowed = false;
   size_t waiting = 0;
   {
     std::lock_guard<std::mutex> lock(mutex);
@@ -1577,21 +1578,30 @@ void Session::Impl::OnDialog(const std::shared_ptr<Host>& host, uint32_t request
       if (const std::optional<url::Url> at = url::Parse(tab->second.entries[static_cast<size_t>(tab->second.index)])) dialog.origin = url::SerializeOrigin(*at);
     }
     const std::string asked = kind == wire::DialogKind::Position ? std::string("geolocation") : kind == wire::DialogKind::ClipboardRead ? std::string("clipboard-read")
-                              : kind == wire::DialogKind::OpenCamera || kind == wire::DialogKind::Cameras ? std::string("camera") : text;
-    if (permission || kind == wire::DialogKind::Position || kind == wire::DialogKind::ClipboardRead || kind == wire::DialogKind::OpenCamera || kind == wire::DialogKind::Cameras) {
+                              : kind == wire::DialogKind::OpenCamera || kind == wire::DialogKind::Devices ? std::string("camera")
+                              : kind == wire::DialogKind::OpenMicrophone ? std::string("microphone") : text;
+    if (permission || kind == wire::DialogKind::Position || kind == wire::DialogKind::ClipboardRead || kind == wire::DialogKind::OpenCamera || kind == wire::DialogKind::Devices || kind == wire::DialogKind::OpenMicrophone) {
       const auto found = permissions.find(dialog.origin + "\t" + asked);
       if (found != permissions.end()) decided = found->second;
     }
     for (const Dialog& d : dialogs) waiting += d.host == host->id;
+    if (kind == wire::DialogKind::Devices) {
+      const auto found = permissions.find(dialog.origin + "\tmicrophone");
+      microphoneAllowed = found != permissions.end() && found->second == "granted";
+    }
   }
   if (kind == wire::DialogKind::OpenCamera) {
     // (The browser's own record says whether it may be used.)
     if (decided != "granted" || !events.openCamera) return ReplyDialog(host->id, request, false, "NotAllowedError");
     return events.openCamera(host->id, request, text);
   }
-  if (kind == wire::DialogKind::Cameras) {
-    if (!events.listCameras) return ReplyDialog(host->id, request, true, "");
-    return events.listCameras(host->id, request, decided == "granted");
+  if (kind == wire::DialogKind::OpenMicrophone) {
+    if (decided != "granted" || !events.openMicrophone) return ReplyDialog(host->id, request, false, "NotAllowedError");
+    return events.openMicrophone(host->id, request, text);
+  }
+  if (kind == wire::DialogKind::Devices) {
+    if (!events.listDevices) return ReplyDialog(host->id, request, true, "");
+    return events.listDevices(host->id, request, decided == "granted", microphoneAllowed);
   }
   if (kind == wire::DialogKind::ClipboardRead) {
     // (Allowed for the origin by the browser's own record, and of the page in front: not of one in the background.)
@@ -1739,7 +1749,7 @@ void Session::Impl::PushState() {
       const TabState& t = tabs.at(id);
       if (!first) json += ",";
       first = false;
-      json += "{\"id\":" + std::to_string(id) + ",\"title\":" + JsonString(t.title) + ",\"url\":" + JsonString(addressOf(t)) + ",\"loading\":" + (t.loading ? "true" : "false") + ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"audible\":" + (TabSoundsLocked(id) ? "true" : "false") + ",\"camera\":" + (capturing.count(t.current) ? "true" : "false") + "}";
+      json += "{\"id\":" + std::to_string(id) + ",\"title\":" + JsonString(t.title) + ",\"url\":" + JsonString(addressOf(t)) + ",\"loading\":" + (t.loading ? "true" : "false") + ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"audible\":" + (TabSoundsLocked(id) ? "true" : "false") + ",\"camera\":" + (capturing.count(t.current) && capturing.at(t.current).first ? "true" : "false") + ",\"microphone\":" + (capturing.count(t.current) && capturing.at(t.current).second ? "true" : "false") + "}";
     }
     json += "],\"active\":" + std::to_string(active);
     if (const TabState* t = ActiveTab()) {
@@ -1889,11 +1899,11 @@ void Session::DialogAnswered(uint32_t host, uint32_t request, bool ok, const std
   impl_->services.Post([impl = impl_, host, request, ok, text] { impl->ReplyDialog(host, request, ok, text); });
 }
 
-void Session::SetCapturing(uint32_t host, bool capturing) {
-  impl_->services.Post([impl = impl_, host, capturing] {
+void Session::SetCapturing(uint32_t host, bool camera, bool microphone) {
+  impl_->services.Post([impl = impl_, host, camera, microphone] {
     {
       std::lock_guard<std::mutex> lock(impl->mutex);
-      if (capturing) impl->capturing.insert(host);
+      if (camera || microphone) impl->capturing[host] = {camera, microphone};
       else impl->capturing.erase(host);
     }
     impl->PushState();
@@ -2367,7 +2377,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const uint8_t kind = in.U8();
       const std::string text = in.String(wire::kMaxDialogText);
       const std::string value = in.String(wire::kMaxDialogText);
-      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::Cameras)) return false;
+      if (!in.ok() || kind > static_cast<uint8_t>(wire::DialogKind::OpenMicrophone)) return false;
       impl_->services.Post([impl = impl_, host, request, kind, text, value] { impl->OnDialog(host, request, static_cast<wire::DialogKind>(kind), text, value); });
       return true;
     }

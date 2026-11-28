@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Microphone</title>
+<!-- By hand: python3 -m http.server 8000 -d tests/web-api, then ./solar http://localhost:8000/microphone.html. Speak: the bar follows. -->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+  button { font: inherit; padding: 4px 12px; margin: 0 8px 8px 0; }
+  #meter { width: 320px; height: 16px; border: 1px solid #8886; border-radius: 8px; overflow: hidden; margin: 8px 0; }
+  #level { width: 0; height: 100%; background: #4a8; }
+  pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 90px; white-space: pre-wrap; }
+</style>
+<p><button id="start">start the microphone</button><button id="measure">what is heard</button><button id="mute">mute / unmute</button><button id="stop">stop</button><button id="list">which devices</button></p>
+<div id="meter"><div id="level"></div></div>
+<pre id="log"></pre>
+<script>
+  const log = (text) => { document.getElementById("log").textContent += text + "\n"; console.log("MIC " + text); };
+  let stream = null, analyser = null, context = null;
+  const loudness = () => {
+    const data = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(data);
+    return Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length);
+  };
+  const loudest = () => {
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteFrequencyData(bins);
+    return Math.round(bins.indexOf(Math.max(...bins)) * context.sampleRate / analyser.fftSize);
+  };
+  document.getElementById("start").addEventListener("click", () => navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => {
+    stream = s;
+    log("got " + s.getTracks().map((t) => t.kind + " '" + t.label + "' " + t.readyState).join(", "));
+    context = new AudioContext();
+    analyser = context.createAnalyser();
+    context.createMediaStreamSource(s).connect(analyser);
+    setInterval(() => { document.getElementById("level").style.width = Math.min(100, loudness() * 400) + "%"; }, 50);
+  }, (e) => log(e.name + ": " + e.message)));
+  document.getElementById("measure").addEventListener("click", () => log("level " + loudness().toFixed(3) + ", loudest near " + loudest() + " Hz"));
+  document.getElementById("mute").addEventListener("click", () => { for (const t of stream.getAudioTracks()) { t.enabled = !t.enabled; log(t.enabled ? "unmuted" : "muted"); } });
+  document.getElementById("stop").addEventListener("click", () => { for (const t of stream ? stream.getTracks() : []) { t.stop(); log("stopped, " + t.readyState); } });
+  document.getElementById("list").addEventListener("click", () => navigator.mediaDevices.enumerateDevices().then((d) => log(d.map((x) => x.kind + " '" + x.label + "'").join(", "))));
+</script>

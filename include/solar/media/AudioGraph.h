@@ -33,7 +33,7 @@ struct Buffer {
 };
 
 enum class Kind : uint8_t {
-  Gain, BufferSource, Oscillator, ScriptProcessor, StereoPanner, Biquad, Delay, Analyser, ConstantSource, ChannelSplitter, ChannelMerger, Compressor,
+  Gain, BufferSource, Oscillator, ScriptProcessor, StereoPanner, Biquad, Delay, Analyser, ConstantSource, ChannelSplitter, ChannelMerger, Compressor, MediaStream,
 };
 
 // What an operation on a parameter is (AudioParam's methods).
@@ -49,7 +49,14 @@ enum class Setting : uint8_t {
   FftSize,        // analyser
   SmoothingTimeConstant,
   ChannelCount,   // the number of channels a node mixes its inputs to (0: as many as the inputs have)
+  Stream,         // media stream source: the number of the live sound it plays
 };
+
+// Sound that comes as it is made (a microphone's), mono at 48000 a second, by the stream's number: whoever receives it puts it here and the MediaStream nodes of graphs play it
+// as it arrives. A stream that is not enabled gives silence; one that has ended takes nothing more. Any thread.
+void PutLiveSound(uint32_t stream, const float* samples, size_t count);
+void EnableLiveSound(uint32_t stream, bool enabled);
+void EndLiveSound(uint32_t stream);
 
 class Engine {
  public:

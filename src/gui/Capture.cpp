@@ -24,6 +24,43 @@ bool CameraSystem() {
   return ready;
 }
 
+bool SoundSystem() {
+  static const bool ready = SDL_InitSubSystem(SDL_INIT_AUDIO);
+  return ready;
+}
+
+class SdlMicrophone final : public MicrophoneCapture {
+ public:
+  SdlMicrophone(SDL_AudioStream* stream, std::function<void(const std::string&)> sound, std::function<void()> ended)
+      : stream_(stream), sound_(std::move(sound)), ended_(std::move(ended)), thread_([this] { Run(); }) {}
+  ~SdlMicrophone() override {
+    stop_ = true;
+    thread_.join();
+    SDL_DestroyAudioStream(stream_);
+  }
+
+ private:
+  void Run() {
+    float heard[4800];
+    std::string bytes;
+    while (!stop_) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      const int got = SDL_GetAudioStreamData(stream_, heard, sizeof(heard));
+      if (got < 0) break;
+      if (got == 0) continue;
+      bytes.assign(reinterpret_cast<const char*>(heard), static_cast<size_t>(got));
+      sound_(bytes);
+    }
+    if (!stop_ && ended_) ended_();
+  }
+
+  SDL_AudioStream* stream_;
+  std::function<void(const std::string&)> sound_;
+  std::function<void()> ended_;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
+
 class SdlCamera final : public CameraCapture {
  public:
   SdlCamera(SDL_Camera* camera, int width, int height, std::function<void(int, int, const std::string&)> picture, std::function<void()> ended)
@@ -126,6 +163,39 @@ std::unique_ptr<CameraCapture> CameraCapture::Start(const std::string& device, i
     return nullptr;
   }
   return std::make_unique<SdlCamera>(camera, width, height, std::move(picture), std::move(ended));
+}
+
+std::vector<CaptureDevice> Microphones() {
+  std::vector<CaptureDevice> out;
+  if (!SoundSystem()) return out;
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioRecordingDevices(&count);
+  for (int i = 0; ids && i < count; ++i) {
+    const char* name = SDL_GetAudioDeviceName(ids[i]);
+    out.push_back({"m" + std::to_string(ids[i]), name ? name : "Microphone"});
+  }
+  SDL_free(ids);
+  return out;
+}
+
+std::unique_ptr<MicrophoneCapture> MicrophoneCapture::Start(const std::string& device, std::function<void(const std::string&)> sound, std::function<void()> ended) {
+  if (!SoundSystem()) return nullptr;
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioRecordingDevices(&count);
+  SDL_AudioDeviceID chosen = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+  for (int i = 0; ids && i < count; ++i) {
+    if ("m" + std::to_string(ids[i]) == device) chosen = ids[i];
+  }
+  SDL_free(ids);
+  if (count <= 0) return nullptr;
+  const SDL_AudioSpec spec{SDL_AUDIO_F32, 1, 48000};
+  SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(chosen, &spec, nullptr, nullptr);
+  if (!stream || !SDL_ResumeAudioStreamDevice(stream)) {
+    std::fprintf(stderr, "microphone: %s\n", SDL_GetError());
+    if (stream) SDL_DestroyAudioStream(stream);
+    return nullptr;
+  }
+  return std::make_unique<SdlMicrophone>(stream, std::move(sound), std::move(ended));
 }
 
 }  // namespace solar::gui

@@ -78,7 +78,7 @@ Value Call(Context& ctx, Value, qe::Args args, Value) {
     case CurrentTime: return qe::FromNumber(engine->currentTime());
     case CreateNode: {
       const int kind = static_cast<int>(num(2));
-      if (kind < 0 || kind > static_cast<int>(audio::Kind::Compressor)) return qe::FromNumber(-1);
+      if (kind < 0 || kind > static_cast<int>(audio::Kind::MediaStream)) return qe::FromNumber(-1);
       return qe::FromNumber(engine->CreateNode(static_cast<audio::Kind>(kind), static_cast<int>(num(3)), static_cast<int>(num(4)), static_cast<int>(num(5))));
     }
     case DeleteNode: engine->DeleteNode(id(2)); break;

@@ -102,6 +102,24 @@ struct Edge {
   int output, input;
 };
 
+// ---- Live sound ----
+constexpr double kLiveRate = 48000;
+struct LiveSound {
+  std::mutex mutex;
+  std::vector<float> ring = std::vector<float>(48000);
+  uint64_t written = 0;
+  bool enabled = true, ended = false;
+};
+std::mutex g_liveMutex;
+std::map<uint32_t, std::shared_ptr<LiveSound>> g_live;
+
+std::shared_ptr<LiveSound> LiveSoundOf(uint32_t stream) {
+  std::lock_guard<std::mutex> lock(g_liveMutex);
+  auto& slot = g_live[stream];
+  if (!slot) slot = std::make_shared<LiveSound>();
+  return slot;
+}
+
 // ---- A node ----
 struct Node {
   uint32_t id = 0;
@@ -148,6 +166,9 @@ struct Node {
   int count = 2;
   // compressor
   double envelope = 0;
+  // media stream source
+  std::shared_ptr<LiveSound> live;
+  double livePos = -1;
 };
 
 void MakeFft(std::vector<std::complex<double>>& a) {
@@ -304,6 +325,26 @@ void Engine::Impl::Process(Node& n) {
       FillParam(n, 0, gain);
       n.out.Clear(in.channels);
       for (int c = 0; c < in.channels; ++c) for (int i = 0; i < kQuantum; ++i) n.out.d[c][i] = in.d[c][i] * gain[i];
+      break;
+    }
+    case Kind::MediaStream: {
+      n.out.Clear(1);
+      if (!n.live) break;
+      std::lock_guard<std::mutex> lock(n.live->mutex);
+      const double step = kLiveRate / rate, written = static_cast<double>(n.live->written);
+      // (Joined near what is newest, and again where it has fallen a tenth of a second behind.)
+      if (n.livePos < 0 || written - n.livePos > kLiveRate / 10) n.livePos = std::max(0.0, written - kLiveRate / 50);
+      if (n.livePos + kQuantum * step + 1 >= written) break;  // (not yet here)
+      if (n.live->enabled && !n.live->ended) {
+        const std::vector<float>& ring = n.live->ring;
+        for (int i = 0; i < kQuantum; ++i) {
+          const double at = n.livePos + i * step;
+          const uint64_t whole = static_cast<uint64_t>(at);
+          const float part = static_cast<float>(at - static_cast<double>(whole)), a = ring[whole % ring.size()], b = ring[(whole + 1) % ring.size()];
+          n.out.d[0][i] = a + (b - a) * part;
+        }
+      }
+      n.livePos += kQuantum * step;
       break;
     }
     case Kind::ConstantSource: {
@@ -609,6 +650,27 @@ void Engine::Impl::RenderQuantum(Block& destinationBlock) {
   rendered.fetch_add(kQuantum);
 }
 
+void PutLiveSound(uint32_t stream, const float* samples, size_t count) {
+  const std::shared_ptr<LiveSound> live = LiveSoundOf(stream);
+  std::lock_guard<std::mutex> lock(live->mutex);
+  if (live->ended) return;
+  for (size_t i = 0; i < count; ++i) live->ring[(live->written + i) % live->ring.size()] = samples[i];
+  live->written += count;
+}
+
+void EnableLiveSound(uint32_t stream, bool enabled) {
+  const std::shared_ptr<LiveSound> live = LiveSoundOf(stream);
+  std::lock_guard<std::mutex> lock(live->mutex);
+  live->enabled = enabled;
+}
+
+// (The entry stays, without its sound: what is still on the way when it ends is dropped.)
+void EndLiveSound(uint32_t stream) {
+  const std::shared_ptr<LiveSound> live = LiveSoundOf(stream);
+  std::lock_guard<std::mutex> lock(live->mutex);
+  live->ended = true;
+}
+
 // ---- The engine ----
 
 Engine::Engine(double rate, int channels, bool realtime) : rate_(rate), channels_(channels), realtime_(realtime), impl_(std::make_unique<Impl>()) {
@@ -734,6 +796,7 @@ uint32_t Engine::CreateNode(Kind kind, int a, int b, int c) {
     case Kind::ChannelSplitter:
     case Kind::ChannelMerger: node->count = std::clamp(a, 1, kMostChannels); break;
     case Kind::Analyser: node->smoothed.assign(16384, 0.f); break;
+    case Kind::MediaStream: break;
   }
   const uint32_t id = node->id;
   impl_->nodes[id] = std::move(node);
@@ -835,6 +898,7 @@ void Engine::Set(uint32_t id, Setting setting, double value) {
     case Setting::FftSize: n->fftSize = std::clamp(static_cast<int>(value), 32, 32768); break;
     case Setting::SmoothingTimeConstant: n->smoothing = std::clamp(value, 0.0, 1.0); break;
     case Setting::ChannelCount: n->channelCount = std::clamp(static_cast<int>(value), 0, kMostChannels); break;
+    case Setting::Stream: n->live = LiveSoundOf(static_cast<uint32_t>(value)); break;
   }
 }
 

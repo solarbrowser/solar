@@ -9,9 +9,9 @@
   if (typeof audioN !== "function" || typeof EventTarget !== "function") return;
 
   const OP = { New: 0, Close: 1, Start: 2, Suspend: 3, Time: 4, Node: 5, Delete: 6, Connect: 7, ConnectParam: 8, ConnectDest: 9, Disconnect: 10, SetParam: 11, GetParam: 12, Set: 13, StartSource: 14, StopSource: 15, Poll: 16, ProcIn: 17, ProcOut: 18, ProcDone: 19, AnTime: 20, AnFreq: 21, SetBuffer: 22, Render: 23 };
-  const KIND = { Gain: 0, BufferSource: 1, Oscillator: 2, ScriptProcessor: 3, StereoPanner: 4, Biquad: 5, Delay: 6, Analyser: 7, Constant: 8, Splitter: 9, Merger: 10, Compressor: 11 };
+  const KIND = { Gain: 0, BufferSource: 1, Oscillator: 2, ScriptProcessor: 3, StereoPanner: 4, Biquad: 5, Delay: 6, Analyser: 7, Constant: 8, Splitter: 9, Merger: 10, Compressor: 11, MediaStream: 12 };
   const PARAM_OP = { Set: 0, SetAt: 1, Linear: 2, Exp: 3, Target: 4, Cancel: 5, CancelHold: 6 };
-  const SETTING = { Wave: 0, Filter: 1, Loop: 2, LoopStart: 3, LoopEnd: 4, Fft: 5, Smoothing: 6, Channels: 7 };
+  const SETTING = { Wave: 0, Filter: 1, Loop: 2, LoopStart: 3, LoopEnd: 4, Fft: 5, Smoothing: 6, Channels: 7, Stream: 8 };
   const DESTINATION = 4294967295;
   const PRIVATE = Symbol("private"), kStart = Symbol("start");
 
@@ -371,6 +371,21 @@
   tag(ConvolverNode, "ConvolverNode");
   class MediaElementAudioSourceNode extends AudioNode { constructor(ctx) { super(PRIVATE); AudioNode.init(this, ctx, KIND.Gain, 0, 0, 0, { inputs: 0 }); } }
   tag(MediaElementAudioSourceNode, "MediaElementAudioSourceNode");
+  // A microphone's sound (mediastream.js has the stream; its audio track says which live sound it is).
+  class MediaStreamAudioSourceNode extends AudioNode {
+    constructor(ctx, options) {
+      super(PRIVATE);
+      contextOf(ctx, "MediaStreamAudioSourceNode");
+      const stream = options && options.mediaStream;
+      if (typeof MediaStream !== "function" || !(stream instanceof MediaStream)) throw typeError("Failed to construct 'MediaStreamAudioSourceNode': Failed to read the 'mediaStream' property: it is not a 'MediaStream'.");
+      const track = stream.getAudioTracks()[0];
+      if (!track) throw fail("InvalidStateError", "Failed to construct 'MediaStreamAudioSourceNode': MediaStream has no audio track");
+      AudioNode.init(this, ctx, KIND.MediaStream, 0, 0, 0, { inputs: 0, mediaStream: stream });
+      audioN(OP.Set, cid(ctx), hidden.get(this).id, SETTING.Stream, track._stream);
+    }
+    get mediaStream() { return nodeState(this).mediaStream; }
+  }
+  tag(MediaStreamAudioSourceNode, "MediaStreamAudioSourceNode");
   class AudioListener {
     constructor() { throw typeError("Illegal constructor"); }
     setPosition() {} setOrientation() {}
@@ -406,6 +421,7 @@
     createWaveShaper() { return new WaveShaperNode(this); }
     createConvolver() { return new ConvolverNode(this); }
     createMediaElementSource() { return new MediaElementAudioSourceNode(this); }
+    createMediaStreamSource(mediaStream) { return new MediaStreamAudioSourceNode(this, { mediaStream }); }
     createPeriodicWave() { return {}; }
     createScriptProcessor(bufferSize = 4096, inputs = 2, outputs = 2) {
       bufferSize = bufferSize >>> 0; inputs >>>= 0; outputs >>>= 0;
@@ -614,7 +630,7 @@
   tag(OfflineAudioContext, "OfflineAudioContext");
   fixHandlers((handlerOf(OfflineAudioContext, "complete"), OfflineAudioContext), ["complete"]);
 
-  for (const [name, value] of Object.entries({ AudioContext, OfflineAudioContext, BaseAudioContext, AudioBuffer, AudioParam, AudioNode, AudioDestinationNode, GainNode, AudioScheduledSourceNode, OscillatorNode, ConstantSourceNode, AudioBufferSourceNode, StereoPannerNode, BiquadFilterNode, DelayNode, DynamicsCompressorNode, ChannelSplitterNode, ChannelMergerNode, AnalyserNode, ScriptProcessorNode, AudioProcessingEvent, PannerNode, WaveShaperNode, ConvolverNode, AudioListener, MediaElementAudioSourceNode })) {
+  for (const [name, value] of Object.entries({ AudioContext, OfflineAudioContext, BaseAudioContext, AudioBuffer, AudioParam, AudioNode, AudioDestinationNode, GainNode, AudioScheduledSourceNode, OscillatorNode, ConstantSourceNode, AudioBufferSourceNode, StereoPannerNode, BiquadFilterNode, DelayNode, DynamicsCompressorNode, ChannelSplitterNode, ChannelMergerNode, AnalyserNode, ScriptProcessorNode, AudioProcessingEvent, PannerNode, WaveShaperNode, ConvolverNode, AudioListener, MediaElementAudioSourceNode, MediaStreamAudioSourceNode })) {
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: false });
   }
   Object.defineProperty(globalThis, "webkitAudioContext", { value: AudioContext, writable: true, configurable: true, enumerable: false });

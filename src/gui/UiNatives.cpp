@@ -8,13 +8,16 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/gui/Wire.h"
+#include "solar/media/AudioGraph.h"
 #include "solar/media/Player.h"
 #include "solar/web/FetchBindingsInternal.h"
 
@@ -235,6 +238,7 @@ class LiveCamera final : public media::VideoSource {
 std::mutex g_camerasMutex;
 std::map<uint32_t, std::shared_ptr<LiveCamera>> g_cameras;  // by the stream's number (under g_camerasMutex)
 uint64_t g_nextPicture = 1;
+std::set<uint32_t> g_microphones;  // the streams of the page that are sound (under g_camerasMutex)
 
 std::shared_ptr<LiveCamera> CameraOf(uint32_t stream) {
   std::lock_guard<std::mutex> lock(g_camerasMutex);
@@ -279,6 +283,7 @@ void CloseStream(uint32_t stream) {
       found->second->End();
       g_cameras.erase(found);
     }
+    if (g_microphones.erase(stream)) media::audio::EndLiveSound(stream);
   }
   net::ipc::Writer out;
   out.U32(stream);
@@ -322,8 +327,25 @@ Value CameraOpen(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+Value MicrophoneOpen(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() >= 2) AskLater(ctx, wire::DialogKind::OpenMicrophone, qe::ToWtf8(ctx, args[0]), args[1]);
+  return qe::Undefined();
+}
+
+// __solarMicEnable(stream, enabled): also how the page's side says it has a stream.
+Value MicrophoneEnable(Context&, Value, qe::Args args, Value) {
+  if (args.size() < 2) return qe::Undefined();
+  const uint32_t stream = static_cast<uint32_t>(args[0].to_number());
+  {
+    std::lock_guard<std::mutex> lock(g_camerasMutex);
+    g_microphones.insert(stream);
+  }
+  media::audio::EnableLiveSound(stream, args[1].to_boolean());
+  return qe::Undefined();
+}
+
 Value CameraList(Context& ctx, Value, qe::Args args, Value) {
-  if (!args.empty()) AskLater(ctx, wire::DialogKind::Cameras, "", args[0]);
+  if (!args.empty()) AskLater(ctx, wire::DialogKind::Devices, "", args[0]);
   return qe::Undefined();
 }
 
@@ -354,6 +376,8 @@ void InstallDialogNatives(qe::Realm& realm, net::ipc::Channel& link) {
   qe::DefineGlobalFunction(ctx, "__solarCameraShow", CameraShow, 2);
   qe::DefineGlobalFunction(ctx, "__solarCameraSize", CameraSize, 1);
   qe::DefineGlobalFunction(ctx, "__solarCameraClose", CameraClose, 1);
+  qe::DefineGlobalFunction(ctx, "__solarMicOpen", MicrophoneOpen, 2);
+  qe::DefineGlobalFunction(ctx, "__solarMicEnable", MicrophoneEnable, 2);
 }
 
 void OpenWindow(net::ipc::Channel& link, const std::string& address, bool activate) { SendOpenWindow(link, address, "GET", "", "", activate); }
@@ -472,6 +496,16 @@ void DeliverCamera(const std::string& bytes) {
   camera->Put(std::move(frame));
 }
 
+void DeliverMicrophone(const std::string& bytes) {
+  net::ipc::Reader in(bytes);
+  const uint32_t stream = in.U32();
+  const std::string sound = in.String(size_t{1} << 20);
+  if (!in.ok() || sound.size() % sizeof(float) != 0) return;
+  std::vector<float> samples(sound.size() / sizeof(float));
+  std::memcpy(samples.data(), sound.data(), sound.size());
+  media::audio::PutLiveSound(stream, samples.data(), samples.size());
+}
+
 void EndDialogs() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_ended = true;
@@ -484,11 +518,12 @@ void ForgetDialogRealm(qe::Realm* realm) {
   g_windowListeners.erase(realm);
   std::erase_if(g_openedFrom, [realm](const auto& entry) { return entry.second == realm; });
   if (g_topWindow == realm) {
-    // (The page is left, in a process that may go on: its cameras are not.)
+    // (The page is left, in a process that may go on: its cameras and microphones are not.)
     std::vector<uint32_t> running;
     {
       std::lock_guard<std::mutex> lock(g_camerasMutex);
       for (const auto& [stream, camera] : g_cameras) running.push_back(stream);
+      running.insert(running.end(), g_microphones.begin(), g_microphones.end());
     }
     for (uint32_t stream : running) CloseStream(stream);
     g_topWindow = nullptr;

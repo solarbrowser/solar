@@ -45,7 +45,7 @@ struct Message {
   std::string bytes;
   int fd = -1;
 };
-constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListCameras = 0xF8;
+constexpr uint8_t kGone = 0xFE, kShown = 0xFD, kAskSave = 0xFC, kPickFiles = 0xFB, kReadClipboard = 0xFA, kOpenCamera = 0xF9, kListDevices = 0xF8, kOpenMicrophone = 0xF7;
 
 // What the window knows of one page's process: the pictures it can make, mapped to be read.
 struct View {
@@ -147,7 +147,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // A download is asked about: the window asks the user where it is to be kept (the number is in `host`, the suggested path in the bytes).
   events.askSave = [&](uint32_t id, const std::string& suggested) { push(Message{id, kAskSave, suggested, -1}); };
   events.openCamera = [&](uint32_t host, uint32_t request, const std::string& device) { push(Message{host, kOpenCamera, std::to_string(request) + "\t" + device, -1}); };
-  events.listCameras = [&](uint32_t host, uint32_t request, bool named) { push(Message{host, kListCameras, std::to_string(request) + "\t" + (named ? "1" : "0"), -1}); };
+  events.openMicrophone = [&](uint32_t host, uint32_t request, const std::string& device) { push(Message{host, kOpenMicrophone, std::to_string(request) + "\t" + device, -1}); };
+  events.listDevices = [&](uint32_t host, uint32_t request, bool cameras, bool microphones) { push(Message{host, kListDevices, std::to_string(request) + "\t" + (cameras ? "1" : "0") + (microphones ? "1" : "0"), -1}); };
   events.readClipboard = [&](uint32_t host, uint32_t request) { push(Message{host, kReadClipboard, std::to_string(request), -1}); };
   events.pickFiles = [&](uint32_t host, uint32_t request, const std::string& accept, bool multiple) {
     push(Message{host, kPickFiles, std::to_string(request) + "\t" + (multiple ? "1" : "0") + "\t" + accept, -1});
@@ -165,9 +166,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   std::map<uint32_t, Uint64> heardAt;  // the page, and when a stream of it last had something to play (SDL_GetTicks)
   std::map<uint32_t, bool> soundTold;  // what the interface was last told of the page
   std::map<uint64_t, Stream> audio;
-  // The cameras that run for pages, by the host and the stream's number.
+  // The cameras and microphones that run for pages, by the host and the stream's number.
   std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<CameraCapture>> cameras;
-  uint32_t nextCamera = 1;
+  std::map<std::pair<uint32_t, uint32_t>, std::unique_ptr<MicrophoneCapture>> microphones;
+  uint32_t nextStream = 1;
   SDL_TimerID audioTimer = 0;
   constexpr size_t kMostStreams = 16;
   const auto streamKey = [](uint32_t host, uint32_t id) { return (static_cast<uint64_t>(host) << 32) | id; };
@@ -269,18 +271,18 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     session.Broadcast(wire::ToRenderer::Resize, out.bytes());
     session.SendChrome(wire::ToRenderer::Resize, chromeGeometry());
   };
-  const auto closeCameras = [&](uint32_t host, uint32_t stream) {
-    bool left = false, closed = false;
-    for (auto it = cameras.begin(); it != cameras.end();) {
-      if (it->first.first == host && (!stream || it->first.second == stream)) {
-        it = cameras.erase(it);
-        closed = true;
-      } else {
-        left = left || it->first.first == host;
-        ++it;
-      }
-    }
-    if (closed && !left) session.SetCapturing(host, false);
+  const auto tellCapturing = [&](uint32_t host) {
+    const auto has = [host](const auto& running) {
+      const auto first = running.lower_bound({host, 0});
+      return first != running.end() && first->first.first == host;
+    };
+    session.SetCapturing(host, has(cameras), has(microphones));
+  };
+  // (Stream 0: all of the host's.)
+  const auto closeCaptures = [&](uint32_t host, uint32_t stream) {
+    const auto of = [host, stream](const auto& entry) { return entry.first.first == host && (!stream || entry.first.second == stream); };
+    const size_t closed = std::erase_if(cameras, of) + std::erase_if(microphones, of);
+    if (closed) tellCapturing(host);
   };
   const auto stopAudioOf = [&](uint32_t host) {
     for (auto it = audio.begin(); it != audio.end();) it = (it->first >> 32) == host ? audio.erase(it) : std::next(it);
@@ -313,14 +315,14 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       views.erase(message.host);
       titles.erase(message.host);
       stopAudioOf(message.host);
-      closeCameras(message.host, 0);
+      closeCaptures(message.host, 0);
       if (!message.bytes.empty() && message.bytes[0] != 0) running = false;
       return;
     }
     if (message.type == kOpenCamera) {
       const size_t tab = message.bytes.find('\t');
       const uint32_t host = message.host, request = static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10));
-      const uint32_t stream = nextCamera++;
+      const uint32_t stream = nextStream++;
       std::unique_ptr<CameraCapture> camera;
       if (cameras.size() < 4) {
         // (The device, and the size wanted: "id width height".)
@@ -342,14 +344,37 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       }
       if (!camera) return session.DialogAnswered(host, request, false, "NotFoundError");
       cameras[{host, stream}] = std::move(camera);
-      session.SetCapturing(host, true);
+      tellCapturing(host);
       session.DialogAnswered(host, request, true, std::to_string(stream));
       return;
     }
-    if (message.type == kListCameras) {
-      const bool named = message.bytes.ends_with("\t1");
+    if (message.type == kOpenMicrophone) {
+      const size_t tab = message.bytes.find('\t');
+      const uint32_t host = message.host, request = static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10));
+      const uint32_t stream = nextStream++;
+      std::unique_ptr<MicrophoneCapture> microphone;
+      if (microphones.size() < 4) {
+        microphone = MicrophoneCapture::Start(message.bytes.substr(tab + 1),
+            [&session, host, stream](const std::string& sound) {
+              Writer out;
+              out.U32(stream);
+              out.String(sound);
+              session.Send(host, wire::ToRenderer::Microphone, out.bytes());
+            },
+            nullptr);
+      }
+      if (!microphone) return session.DialogAnswered(host, request, false, "NotFoundError");
+      microphones[{host, stream}] = std::move(microphone);
+      tellCapturing(host);
+      session.DialogAnswered(host, request, true, std::to_string(stream));
+      return;
+    }
+    if (message.type == kListDevices) {
+      const size_t tab = message.bytes.find('\t');
+      const std::string named = message.bytes.substr(tab + 1);
       std::string list;
-      for (const CaptureDevice& device : Cameras()) list += device.id + "\t" + (named ? device.label : std::string()) + "\n";
+      for (const CaptureDevice& device : Cameras()) list += "videoinput\t" + device.id + "\t" + (named[0] == '1' ? device.label : std::string()) + "\n";
+      for (const CaptureDevice& device : Microphones()) list += "audioinput\t" + device.id + "\t" + (named[1] == '1' ? device.label : std::string()) + "\n";
       session.DialogAnswered(message.host, static_cast<uint32_t>(std::strtoul(message.bytes.c_str(), nullptr, 10)), true, list);
       return;
     }
@@ -499,7 +524,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         break;
       case wire::ToBrowser::CameraClose: {
         const uint32_t stream = in.U32();
-        if (in.ok() && stream) closeCameras(message.host, stream);
+        if (in.ok() && stream) closeCaptures(message.host, stream);
         break;
       }
       case wire::ToBrowser::Clipboard:

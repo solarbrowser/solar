@@ -8,7 +8,7 @@
   video, canvas { width: 320px; height: 240px; background: #8883; border-radius: 8px; vertical-align: top; margin-right: 8px; }
   pre { padding: 12px; border: 1px solid #8884; border-radius: 8px; min-height: 90px; white-space: pre-wrap; }
 </style>
-<p><button id="start">start the camera</button><button id="shot">take a picture</button><button id="stop">stop</button><button id="list">which cameras</button><button id="leave">leave (the camera must go off)</button></p>
+<p><button id="start">start the camera</button><button id="shot">take a picture</button><button id="stop">stop</button><button id="list">which devices</button><button id="leave">leave (the camera must go off)</button></p>
 <p><video id="view" autoplay playsinline muted></video><canvas id="picture" width="320" height="240"></canvas></p>
 <pre id="log"></pre>
 <script>
@@ -31,5 +31,5 @@
   document.getElementById("stop").addEventListener("click", () => { for (const t of stream ? stream.getTracks() : []) { t.stop(); log("stopped, " + t.readyState); } });
   document.getElementById("leave").addEventListener("click", () => location.assign("camera.html?left"));
   if (location.search) log("back, camera off");
-  document.getElementById("list").addEventListener("click", () => navigator.mediaDevices.enumerateDevices().then((d) => log(d.length + " camera(s): " + d.map((x) => x.kind + " '" + x.label + "'").join(", "))));
+  document.getElementById("list").addEventListener("click", () => navigator.mediaDevices.enumerateDevices().then((d) => log(d.length + " device(s): " + d.map((x) => x.kind + " '" + x.label + "'").join(", "))));
 </script>
