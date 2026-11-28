@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,10 +40,12 @@ struct CookieRequest {
   bool sameSite = true;
   // It loads a page in the top-level browsing context, so a Lax cookie may go along cross-site.
   bool topLevelNavigation = false;
+  // A script asks (document.cookie): HttpOnly cookies are not its to read, set or replace.
+  bool script = false;
 };
 
 // The cookies a browser keeps (RFC 6265bis): what Set-Cookie headers give it and what it puts in
-// Cookie headers. In memory, for as long as the jar lives.
+// Cookie headers. In memory, for as long as the jar lives. Any thread.
 class CookieJar {
  public:
   using Clock = std::function<std::chrono::system_clock::time_point()>;
@@ -59,13 +62,17 @@ class CookieJar {
   // The Cookie header's value for those, empty if there are none.
   std::string HeaderFor(const url::Url& url, const CookieRequest& request);
 
-  size_t size() const { return cookies_.size(); }
+  size_t size() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cookies_.size();
+  }
 
  private:
   void RemoveExpired(std::chrono::system_clock::time_point now);
   void Evict(const std::string& domain);
 
   Clock clock_;
+  mutable std::mutex mutex_;
   std::vector<Cookie> cookies_;  // oldest first
 };
 

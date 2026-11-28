@@ -125,7 +125,9 @@ bool Read(net::ipc::Reader& in, NavHead& head);
 // A file of what the page stores (IndexedDB, the Cache API, a service worker's registrations), asked of the browser: the origin it is of is the page's (the browser checks it is one the page
 // was let have), the id is of the file and not a path. For a list the answer is the ids, a line each.
 struct StorageRequest {
-  enum class Op : uint8_t { Read, Write, Remove, List } op = Op::Read;
+  // (CookieGet and CookieSet are the network's cookies, asked the same way: `origin` the document's, `data` its URL and, after a newline, the line to set; maxBytes 1 where
+  // the document is of the same site as the page at the top.)
+  enum class Op : uint8_t { Read, Write, Remove, List, CookieGet, CookieSet } op = Op::Read;
   uint32_t id = 0;
   uint8_t area = 0;  // StorageArea
   std::string origin, file;

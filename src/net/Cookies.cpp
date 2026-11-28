@@ -159,6 +159,7 @@ void CookieJar::RemoveExpired(SystemClock::time_point now) {
 }
 
 void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, const CookieRequest& request) {
+  std::lock_guard<std::mutex> lock(mutex_);
   std::optional<ParsedCookie> parsedOr = ParseSetCookie(setCookie);
   if (!parsedOr || !requestUrl.host) return;
   ParsedCookie& parsed = *parsedOr;
@@ -200,6 +201,7 @@ void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, co
   if (cookie.expires && *cookie.expires > now + kMaxLifetime) cookie.expires = now + kMaxLifetime;
 
   // What the request may set.
+  if (request.script && cookie.httpOnly) return;
   if (cookie.secure && !secureRequest) return;
   if (cookie.sameSite == SameSite::None && !cookie.secure) return;
   if ((cookie.sameSite == SameSite::Strict || cookie.sameSite == SameSite::Lax) && !request.sameSite) return;
@@ -223,6 +225,7 @@ void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, co
   auto same = std::find_if(cookies_.begin(), cookies_.end(),
                            [&](const Cookie& c) { return c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path; });
   if (same != cookies_.end()) {
+    if (request.script && same->httpOnly) return;
     cookie.created = same->created;  // it is the old cookie, changed
     if (cookie.expires && *cookie.expires <= now) {
       cookies_.erase(same);
@@ -258,6 +261,7 @@ void CookieJar::Evict(const std::string& domain) {
 }
 
 std::vector<Cookie> CookieJar::Matching(const url::Url& requestUrl, const CookieRequest& request) {
+  std::lock_guard<std::mutex> lock(mutex_);
   std::vector<Cookie> matches;
   if (!requestUrl.host) return matches;
   const std::string& host = *requestUrl.host;
@@ -270,6 +274,7 @@ std::vector<Cookie> CookieJar::Matching(const url::Url& requestUrl, const Cookie
     if (cookie.hostOnly ? host != cookie.domain : !DomainMatches(host, cookie.domain)) continue;
     if (!PathMatches(path, cookie.path)) continue;
     if (cookie.secure && !secureRequest) continue;
+    if (request.script && cookie.httpOnly) continue;
     // A cookie that does not say is held to Lax, so a cross-site request carries it only when it is
     // a navigation: the user went there, rather than a page sending the browser.
     if (!request.sameSite) {

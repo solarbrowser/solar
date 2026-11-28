@@ -20,6 +20,7 @@
 
 #include "solar/gui/Settings.h"
 #include "solar/net/ContentFilter.h"
+#include "solar/net/Cookies.h"
 #include "solar/net/HttpClient.h"
 #include "solar/net/Loop.h"
 #include "solar/net/NetworkThread.h"
@@ -55,6 +56,7 @@ struct BrowserServices::Impl {
   std::thread thread;
   std::atomic<std::thread::id> loopThread{};  // (what runs on the loop's thread need not wait its turn)
   std::unique_ptr<net::ThreadedNetworkService> network;
+  std::shared_ptr<net::CookieJar> cookies;
   // What the pages store is read and written on a thread of its own (the disk is waited for there and not on the loop of the network).
   webapi::DiskStorage disk{webapi::StorageDirectory()};
   std::thread storageThread;
@@ -169,7 +171,10 @@ BrowserServices::BrowserServices() : impl_(std::make_unique<Impl>()) {
   net::SetRequestBlocker(BlockedByFilter);
 
   Impl* impl = impl_.get();
-  impl->network = std::make_unique<net::ThreadedNetworkService>(*impl->loop);
+  impl->cookies = std::make_shared<net::CookieJar>();
+  net::HttpClientOptions options;
+  options.cookies = impl->cookies;
+  impl->network = std::make_unique<net::ThreadedNetworkService>(*impl->loop, std::move(options));
   std::promise<void> ready;
   impl->storageThread = std::thread([impl] { impl->StorageLoop(); });
   impl->thread = std::thread([impl, &ready] {
@@ -253,7 +258,17 @@ void BrowserServices::Tab::Storage(wire::StorageRequest request) {
     if (!keep->alive->load()) return;
     bool ok = false;
     std::string data;
-    if (allowed) {
+    if (allowed && (request.op == wire::StorageRequest::Op::CookieGet || request.op == wire::StorageRequest::Op::CookieSet)) {
+      const size_t newline = request.data.find('\n');
+      const std::optional<url::Url> at = url::Parse(request.data.substr(0, newline));
+      // (The URL is of the origin the page was found to have.)
+      if (at && url::SerializeOrigin(*at) == request.origin) {
+        ok = true;
+        const net::CookieRequest asked{request.maxBytes == 1, false, true};
+        if (request.op == wire::StorageRequest::Op::CookieGet) data = keep->services.cookies->HeaderFor(*at, asked);
+        else if (newline != std::string::npos) keep->services.cookies->Store(*at, std::string_view(request.data).substr(newline + 1), asked);
+      }
+    } else if (allowed) {
       webapi::DiskStorage& disk = keep->services.disk;
       switch (request.op) {
         case wire::StorageRequest::Op::Read:
@@ -268,6 +283,8 @@ void BrowserServices::Tab::Storage(wire::StorageRequest request) {
           ok = true;
           for (const std::string& id : disk.List(area, request.origin)) data += id + "\n";
           break;
+        case wire::StorageRequest::Op::CookieGet:
+        case wire::StorageRequest::Op::CookieSet: break;
       }
     }
     net::ipc::Writer out;

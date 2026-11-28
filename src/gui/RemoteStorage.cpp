@@ -13,6 +13,9 @@
 #include <mutex>
 
 #include "solar/gui/Wire.h"
+#include "solar/url/Origin.h"
+#include "solar/url/Parser.h"
+#include "solar/web-api/Cookies.h"
 #include "solar/web-api/Storage.h"
 
 namespace solar::gui {
@@ -21,9 +24,21 @@ namespace {
 
 using webapi::StorageArea;
 
-class RemoteStorage final : public webapi::StorageBackend {
- public:
+class RemoteStorage final : public webapi::StorageBackend, public webapi::CookieBackend {
+public:
   explicit RemoteStorage(net::ipc::Channel& link) : link_(link) {}
+
+  std::string Get(const std::string& url, bool sameSite) override {
+    Reply reply;
+    wire::StorageRequest request = Cookie(wire::StorageRequest::Op::CookieGet, url, url, sameSite);
+    return Ask(request, reply) && reply.ok ? std::move(reply.data) : std::string();
+  }
+  void Set(const std::string& url, const std::string& line, bool sameSite) override {
+    // (Waited for: what the page asks of the network next goes with the cookie.)
+    Reply reply;
+    wire::StorageRequest request = Cookie(wire::StorageRequest::Op::CookieSet, url, url + "\n" + line.substr(0, 1 << 13), sameSite);
+    Ask(request, reply);
+  }
 
   std::optional<std::string> Read(StorageArea area, const std::string& origin, const std::string& id, size_t maxBytes) override {
     wire::StorageRequest request;
@@ -103,6 +118,15 @@ class RemoteStorage final : public webapi::StorageBackend {
   }
 
  private:
+  static wire::StorageRequest Cookie(wire::StorageRequest::Op op, const std::string& url, std::string data, bool sameSite) {
+    wire::StorageRequest request;
+    request.op = op;
+    const std::optional<url::Url> at = url::Parse(url);
+    request.origin = at ? url::SerializeOrigin(*at) : std::string();
+    request.data = std::move(data);
+    request.maxBytes = sameSite ? 1 : 0;
+    return request;
+  }
   // Asks and waits (the script that stores is waiting for the answer: a file is what it is). Where the browser does not answer in half a minute, or is gone, it is a failure.
   bool Ask(wire::StorageRequest& request, Reply& reply) {
     request.id = next_++;
@@ -137,6 +161,7 @@ RemoteStorage* g_remote = nullptr;
 void InstallRemoteStorage(net::ipc::Channel& link) {
   g_remote = new RemoteStorage(link);  // (it lives as long as the process: the scripts keep asking until the end)
   webapi::SetStorage(g_remote);
+  webapi::SetCookieBackend(g_remote);
 }
 
 void DeliverStorageReply(const std::string& bytes) {

@@ -95,6 +95,7 @@
 #include "solar/web/JsEventLoop.h"
 #include "solar/web/Messaging.h"
 #include "solar/url/Origin.h"
+#include "solar/web-api/Cookies.h"
 #include "solar/web-api/CacheStore.h"
 #include "solar/gui/SdlAudio.h"
 #include "solar/media/Player.h"
@@ -193,6 +194,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       bundle->host = std::make_unique<solar::web::FetchHost>(realm.GetContext(), config);
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
+      solar::webapi::InstallCookieNatives(realm);
       solar::webapi::InstallWebSocketNatives(realm);
       solar::webapi::InstallCryptoNatives(realm);
       solar::webapi::InstallCacheStoreNatives(realm);
@@ -277,6 +279,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::web::InstallFetchApis(realm);
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
+      solar::webapi::InstallCookieNatives(realm);
       solar::webapi::InstallWebSocketNatives(realm);
       solar::webapi::InstallCryptoNatives(realm);
       solar::webapi::InstallCacheStoreNatives(realm);

@@ -202,7 +202,7 @@
   define("WorkerNavigator", WorkerNavigator);
   define("navigator", new WorkerNavigator(), true);
   define("origin", origin, true);
-  define("isSecureContext", location.protocol === "https:" || location.hostname === "localhost" || location.protocol === "blob:", true);
+  define("isSecureContext", location.protocol === "https:" || location.protocol === "file:" || location.protocol === "blob:" || location.hostname === "localhost" || location.hostname === "127.0.0.1", true);
   define("crossOriginIsolated", false, true);
   define("reportError", function reportError(error) {
     const event = new ErrorEvent("error", { error, message: error && error.message ? String(error.message) : String(error), cancelable: true });
