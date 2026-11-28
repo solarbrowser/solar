@@ -534,6 +534,19 @@ const char* const kFormScript = R"JS(
     if (to) to.dispatchEvent(new MouseEvent("mouseover", init(from, true)));
     for (const e of after.slice().reverse()) if (!before.includes(e)) e.dispatchEvent(new MouseEvent("mouseenter", init(from, false)));
   });
+  // What the user typed is committed with a change event, at Enter or when the control loses the focus (https://html.spec.whatwg.org/multipage/input.html#common-event-behaviors).
+  const commitChange = (e) => {
+    const s = stateOf(e);
+    if (s.committed === undefined) return;
+    const was = s.committed;
+    s.committed = undefined;
+    if (e.value !== was) e.dispatchEvent(trusted(new Event("change", { bubbles: true })));
+  };
+  // (Listened to on the window before anything of the page's does, so that change comes before blur.)
+  addEventListener("blur", (event) => {
+    const target = event.composedPath()[0];
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) commitChange(target);
+  }, true);
   // Typing: the control takes the text, as the user's input does.
   setHelper("input", (target, text, kind) => {
     if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
@@ -542,6 +555,7 @@ const char* const kFormScript = R"JS(
     if (kind === "enter") {
       if (target instanceof HTMLTextAreaElement) { text = "\n"; kind = "text"; }
       else {
+        commitChange(target);
         const f = target.form;
         if (!f) return true;
         // Implicit submission: the form's default button is clicked; with none, the form is submitted if it has one text field.
@@ -563,6 +577,8 @@ const char* const kFormScript = R"JS(
     const ok = target.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, data: data || null, inputType: kind === "backspace" ? "deleteContentBackward" : kind === "delete" ? "deleteContentForward" : "insertText" }));
     if (!ok) return true;
     const next = v.slice(0, start) + data + v.slice(end);
+    const edited = stateOf(target);
+    if (edited.committed === undefined) edited.committed = v;
     const st = stateOf(target); st.value = target instanceof HTMLInputElement ? sanitizeTyping(target, next) : next; st.dirty = true; st.start = st.end = Math.min(start + data.length, st.value.length);
     target.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: data || null, inputType: kind === "backspace" ? "deleteContentBackward" : kind === "delete" ? "deleteContentForward" : "insertText" }));
     formChanged(target);
