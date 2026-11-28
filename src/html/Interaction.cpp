@@ -284,6 +284,16 @@ void SetCaret(dom::Document* document, dom::Element* target, size_t start, size_
   CallHelper(document, "caret", arguments, 3);
 }
 
+void NoteElementScrolled(dom::Element* element) {
+  dom::Document* document = element ? element->nodeDocument : nullptr;
+  if (!document || !document->context) return;
+  Context& ctx = *document->context;
+  const Value note = qe::Get(ctx, qe::FromObject(ctx.get_global_object()), "__solarElementScrolled");
+  if (!qe::IsCallable(note)) return;
+  Value argument = dom::NodeValue(element);
+  qe::Call(ctx, note, qe::Undefined(), qe::Args(&argument, 1));
+}
+
 void FireChange(dom::Document* document, dom::Element* target) {
   if (!document || !document->context || !target) return;
   Value arguments[] = {qe::FromObject(target)};

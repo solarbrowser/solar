@@ -11,6 +11,7 @@
 #include "solar/layout/Internal.h"
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
+#include "solar/html/Frames.h"
 
 namespace solar::layout {
 
@@ -176,6 +177,7 @@ Value Scroll(Context& ctx, Value, qe::Args args, Value) {
   double minX = 0, minY = 0, maxX = 0, maxY = 0;
   ScrollBounds(*tree, viewport ? nullptr : element, minX, minY, maxX, maxY);
   auto& position = tree->scroll[key];
+  const std::pair<double, double> before = position;
   if (args.size() >= 4 && qe::ToBoolean(args[1])) {
     const double x = qe::ToNumber(ctx, args[2]), y = qe::ToNumber(ctx, args[3]);
     position.first = std::isnan(x) ? position.first : std::max(minX, std::min(maxX, x));
@@ -188,6 +190,8 @@ Value Scroll(Context& ctx, Value, qe::Args args, Value) {
     // What is near the viewport is worked out from where it is scrolled to.
     if (document->contentVisibilityAutoSeen) tree->builtFor = 0;
     AskForContentVisibilityFrame();
+    // (The viewport's own scroll event is the window's: __solarScrolled.)
+    if (!viewport && position != before) html::NoteElementScrolled(element);
   }
   qe::ArrayPush(ctx, out, qe::FromNumber(position.first));
   qe::ArrayPush(ctx, out, qe::FromNumber(position.second));

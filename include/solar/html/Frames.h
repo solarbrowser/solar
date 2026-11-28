@@ -150,6 +150,8 @@ std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Eleme
 // A turn of the wheel over `target`; false if a script cancelled it.
 bool DispatchWheel(dom::Document* document, dom::Element* target, double x, double y, double dx, double dy);
 void FireChange(dom::Document* document, dom::Element* target);
+// An element's scroll position moved (by the user or by script): its scroll event is fired at the next frame of its document.
+void NoteElementScrolled(dom::Element* element);
 // The caret (or the selection, when the two differ) of a text control, in UTF-16 units of its value.
 void SetCaret(dom::Document* document, dom::Element* target, size_t start, size_t end);
 

@@ -1138,6 +1138,15 @@ const char* const kWindowScript = R"JS(
     scrollSent = [x, y];
     document.dispatchEvent(new Event("scroll", { bubbles: true }));
   });
+  // An element's scroll event, which does not bubble: also at the next frame, once however far it went.
+  const scrolledElements = new Set();
+  Object.defineProperty(globalThis, "__solarElementScrolled", { value: function (element) { scrolledElements.add(element); scheduleFrame(); }, configurable: true });
+  frameSteps.push(() => {
+    if (!scrolledElements.size) return;
+    const elements = [...scrolledElements];
+    scrolledElements.clear();
+    for (const element of elements) element.dispatchEvent(new Event("scroll"));
+  });
   Object.defineProperty(globalThis, "__solarAddFrameEndStep", { value: function (step) { frameEndSteps.push(step); }, configurable: true });
   Object.defineProperty(globalThis, "__solarAddFrameStep", { value: function (step) { frameSteps.push(step); }, configurable: true });
   Object.defineProperty(globalThis, "__solarFrameHook", { value: function (run, end, wants) {

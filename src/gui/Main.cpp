@@ -3208,6 +3208,10 @@ int PageMain(Shared& shared, int argc, char** argv) {
               const double nx = std::clamp(position.first + stepX, 0.0, std::max(0.0, maxX)), ny = std::clamp(position.second + stepY, 0.0, std::max(0.0, maxY));
               if (nx == position.first && ny == position.second) return false;
               position = {nx, ny};
+              if (key->IsElement()) {
+                auto* element = const_cast<solar::dom::Element*>(static_cast<const solar::dom::Element*>(key));
+                if (qe::Realm* its = element->nodeDocument->realm) solar::html::RunInRealm(*its, [&] { solar::html::NoteElementScrolled(element); });
+              }
               solar::layout::ApplySticky(tree);
               dirty = true;
               return true;
