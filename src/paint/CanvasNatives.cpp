@@ -329,7 +329,7 @@ Value Str(Context& ctx, Value, qe::Args args, Value) {
   const std::string text = qe::ToWtf8(ctx, args[2]);
   Value result = qe::Undefined();
   switch (op) {
-    case 0: result = qe::FromBool(s->SetFont(text)); break;
+    case 0: result = qe::FromBool(s->SetFont(text, dom::AssociatedDocument(ctx))); break;
     case 1: result = qe::FromBool(s->SetBlend(text)); break;
     case 2:
     case 3: {

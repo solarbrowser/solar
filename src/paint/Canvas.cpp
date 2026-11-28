@@ -10,6 +10,7 @@
 #include <map>
 #include <regex>
 
+#include "solar/css/Fonts.h"
 #include "solar/paint/CanvasSurface.h"
 #include "include/core/SkContourMeasure.h"
 #include "include/core/SkData.h"
@@ -334,19 +335,17 @@ void CanvasSurface::SetShadow(double blur, double dx, double dy, SkColor4f color
   state_.shadowColor = color;
 }
 
-bool CanvasSurface::SetFont(const std::string& text) {
+bool CanvasSurface::SetFont(const std::string& text, dom::Document* document) {
   FontSpec spec;
   if (!ParseFont(text, spec)) return false;
   font::Request request;
   request.families = spec.families;
+  request.families.push_back("sans-serif");
   request.weight = spec.weight;
   request.style = spec.style;
   sk_sp<SkTypeface> typeface;
-  if (std::shared_ptr<font::Face> face = font::Database::System().Match(request)) typeface = TypefaceFor(face);
-  if (!typeface) {
-    request.families = {"sans-serif"};
-    if (std::shared_ptr<font::Face> face = font::Database::System().Match(request)) typeface = TypefaceFor(face);
-  }
+  const std::vector<std::shared_ptr<font::Face>> faces = css::FontsForRequest(document, request);
+  if (!faces.empty()) typeface = TypefaceFor(faces.front());
   state_.fontText = text;
   state_.fontSize = static_cast<float>(spec.size);
   state_.typeface = typeface;

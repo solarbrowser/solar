@@ -28,6 +28,10 @@
 #include "solar/font/Face.h"
 #include "solar/paint/Canvas.h"
 
+namespace solar::dom {
+class Document;
+}
+
 namespace solar::paint {
 
 // A canvas's surface and its 2D drawing state (https://html.spec.whatwg.org/multipage/canvas.html#the-canvas-state): what CanvasRenderingContext2D does is done here, the
@@ -87,7 +91,8 @@ class CanvasSurface {
   void SetTextAlign(int align) { state_.textAlign = align; }
   void SetTextBaseline(int baseline) { state_.textBaseline = baseline; }
   void SetDirection(int direction) { state_.direction = direction; }
-  bool SetFont(const std::string& font);
+  // The families are those of `document` (its @font-face and FontFace fonts) before the system's.
+  bool SetFont(const std::string& font, dom::Document* document = nullptr);
   void SetFilter(sk_sp<SkImageFilter> filter) { state_.filter = std::move(filter); }
   SkMatrix Matrix() const { return canvas_->getTotalMatrix(); }
 
