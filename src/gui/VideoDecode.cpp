@@ -7,12 +7,14 @@
 #include "solar/gui/VideoDecode.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -48,44 +50,71 @@ bool Debug() {
 
 // ---- The GPU's side ----
 
-struct Device {
-  AVBufferRef* ref = nullptr;
-  AVPixelFormat format = AV_PIX_FMT_NONE;
+// The card's driver: open while there is a decoder, and for a while after (a page that goes from one video to the next, or shows previews, is not made to wait for it each time),
+// then let go of with what it takes: a few hundred megabytes. A process that never sees a video does not load it.
+constexpr auto kIdleKept = std::chrono::seconds(10);
+struct Card {
+  std::mutex mutex;
+  AVBufferRef* device = nullptr;
+  int users = 0;
+  uint64_t idle = 0;  // counts the times it fell idle, so that only the last one's wait ends it
+  bool none = false;  // there is no decoder to be had: not tried again
 };
+Card& TheCard() {
+  static Card card;
+  return card;
+}
+std::atomic<AVPixelFormat> g_cardFormat{AV_PIX_FMT_NONE};
 
-// The card, opened when the first video asks (a process that never sees one does not load the driver's libraries).
-const Device& TheDevice() {
-  static Device device;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    if (!media::LoadFfmpeg()) return;
+// The device, for one more decoder (null where there is none); LeaveCard gives it back.
+AVBufferRef* TakeCard() {
+  Card& card = TheCard();
+  std::lock_guard lock(card.mutex);
+  if (!card.device && !card.none) {
     const struct {
       AVHWDeviceType type;
       AVPixelFormat format;
       const char* name;
     } kinds[] = {{AV_HWDEVICE_TYPE_CUDA, AV_PIX_FMT_CUDA, "NVDEC"}, {AV_HWDEVICE_TYPE_VAAPI, AV_PIX_FMT_VAAPI, "VA-API"}};
     for (const auto& kind : kinds) {
-      if (g_api.av_hwdevice_ctx_create(&device.ref, kind.type, nullptr, nullptr, 0) >= 0) {
-        device.format = kind.format;
+      if (g_api.av_hwdevice_ctx_create(&card.device, kind.type, nullptr, nullptr, 0) >= 0) {
+        g_cardFormat = kind.format;
         if (Debug()) std::fprintf(stderr, "video: decoding on the card with %s\n", kind.name);
-        return;
+        break;
       }
     }
-    if (Debug()) std::fprintf(stderr, "video: the card has no decoder to be had\n");
-  });
-  return device;
+    card.none = !card.device;
+    if (card.none && Debug()) std::fprintf(stderr, "video: the card has no decoder to be had\n");
+  }
+  if (card.device) ++card.users;
+  return card.device;
+}
+
+void LeaveCard() {
+  Card& card = TheCard();
+  std::lock_guard lock(card.mutex);
+  if (--card.users > 0) return;
+  std::thread([since = ++card.idle] {
+    std::this_thread::sleep_for(kIdleKept);
+    Card& card = TheCard();
+    std::lock_guard lock(card.mutex);
+    if (card.users > 0 || card.idle != since || !card.device) return;
+    g_api.av_buffer_unref(&card.device);
+    if (Debug()) std::fprintf(stderr, "video: the card's driver is let go of\n");
+  }).detach();
 }
 
 // Only the card's own format: what it cannot decode (a profile, a depth) is an error here, and the page decodes it itself.
 AVPixelFormat OnTheCard(AVCodecContext*, const AVPixelFormat* offered) {
   for (const AVPixelFormat* p = offered; *p != AV_PIX_FMT_NONE; ++p) {
-    if (*p == TheDevice().format) return *p;
+    if (*p == g_cardFormat) return *p;
   }
   return AV_PIX_FMT_NONE;
 }
 
 struct CardDecoder {
   AVCodecContext* context = nullptr;
+  bool onCard = false;  // it has taken the card, and gives it back
   // Where a picture is brought back from the card to (kept from one to the next).
   AVFrame* frame = nullptr;
   AVFrame* copy = nullptr;
@@ -93,6 +122,7 @@ struct CardDecoder {
     if (context) g_api.avcodec_free_context(&context);
     if (frame) g_api.av_frame_free(&frame);
     if (copy) g_api.av_frame_free(&copy);
+    if (onCard) LeaveCard();
   }
 };
 
@@ -149,12 +179,14 @@ std::unique_ptr<CardDecoder> OpenOnCard(net::ipc::Reader& in) {
   const std::string extradata = in.String(kMostExtradata);
   if (!in.ok() || width <= 0 || height <= 0 || width > kMostSide || height > kMostSide || num <= 0 || den <= 0) return nullptr;
   if (codec != AV_CODEC_ID_H264 && codec != AV_CODEC_ID_HEVC && codec != AV_CODEC_ID_VP8 && codec != AV_CODEC_ID_VP9 && codec != AV_CODEC_ID_AV1) return nullptr;
-  const Device& device = TheDevice();
-  if (!device.ref) return nullptr;
+  if (!media::LoadFfmpeg()) return nullptr;
   // (FFmpeg's own decoder with the card behind it; AV1's is only the card's, dav1d being preferred by name.)
   const AVCodec* found = codec == AV_CODEC_ID_AV1 ? g_api.avcodec_find_decoder_by_name("av1") : g_api.avcodec_find_decoder(static_cast<AVCodecID>(codec));
   if (!found) return nullptr;
   auto decoder = std::make_unique<CardDecoder>();
+  AVBufferRef* device = TakeCard();
+  if (!device) return nullptr;
+  decoder->onCard = true;
   decoder->context = g_api.avcodec_alloc_context3(found);
   if (!decoder->context) return nullptr;
   AVCodecContext& context = *decoder->context;
@@ -168,7 +200,7 @@ std::unique_ptr<CardDecoder> OpenOnCard(net::ipc::Reader& in) {
     std::memcpy(context.extradata, extradata.data(), extradata.size());
     context.extradata_size = static_cast<int>(extradata.size());
   }
-  context.hw_device_ctx = g_api.av_buffer_ref(device.ref);
+  context.hw_device_ctx = g_api.av_buffer_ref(device);
   context.get_format = OnTheCard;
   context.thread_count = 1;
   decoder->frame = g_api.av_frame_alloc();
@@ -185,7 +217,7 @@ bool KeepPictures(net::ipc::Channel& channel, Client& client, CardDecoder& decod
   while (good && g_api.avcodec_receive_frame(decoder.context, frame) >= 0) {
     const int width = frame->width, height = frame->height;
     // (Eight bits only: the card also decodes ten and twelve, whose planes are of two bytes each and are not what is kept here.)
-    good = frame->format == TheDevice().format && frame->hw_frames_ctx && reinterpret_cast<const AVHWFramesContext*>(frame->hw_frames_ctx->data)->sw_format == AV_PIX_FMT_NV12 && width > 0 && height > 0 &&
+    good = frame->format == g_cardFormat && frame->hw_frames_ctx && reinterpret_cast<const AVHWFramesContext*>(frame->hw_frames_ctx->data)->sw_format == AV_PIX_FMT_NV12 && width > 0 && height > 0 &&
            width <= kMostSide && height <= kMostSide && client.held < kMostHeld;
     if (good && (!copy->buf[0] || copy->width != width || copy->height != height)) {
       g_api.av_frame_unref(copy);
