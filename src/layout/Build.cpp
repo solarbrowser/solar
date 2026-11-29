@@ -833,8 +833,8 @@ class Builder {
     lastToken_ = token;
     // (The style of the element above, as it is read of it now: it is made from that and what is declared for this element.)
     const BoxStyle* above = nullptr;
-    if (pseudo.empty()) {
-      if (dom::Element* up = css::StyleParentOf(element)) {
+    if (pseudo.empty() || css::DeltaPseudo(pseudo)) {
+      if (dom::Element* up = pseudo.empty() ? css::StyleParentOf(element) : element) {
         if (up->layoutStyle) above = &static_cast<const BoxStyle*>(up->layoutStyle.get())->Physical();
       }
     }

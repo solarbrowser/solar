@@ -5623,12 +5623,13 @@ bool StyleReader::FastInit(uint64_t now) {
     if (!element_->nodeDocument || AnimatedValuesSuppressed() || StartingStyleFor(element_, pseudo_)) return false;
     if (element_->nodeDocument->animationStyleSeen && element_->nodeDocument->styleFlushedVersion != FlushVersion()) return false;
     if (!InDocumentTree(element_)) return false;
-    ElementStyle& style = StyleOf(element_, "");
+    // (A pseudo-element inherits from the element it is of.)
+    ElementStyle& style = StyleOf(element_, pseudo_);
     if (!style.built) return false;
     memo_ = style.memo;
     cascade_ = &style.cascade;
     hasLogical_ = style.hasLogical;
-    dom::Element* up = FlatParent(element_);
+    dom::Element* up = pseudo_.empty() ? FlatParent(element_) : element_;
     if (up) {
       ElementStyle& above = StyleOf(up, "");
       if (above.built) parentMemo_ = above.memo;
@@ -5669,9 +5670,11 @@ std::vector<int> PropertyIndicesOf(std::initializer_list<const char*> names) {
   return out;
 }
 
+bool DeltaPseudo(const std::string& pseudo) { return pseudo == "before" || pseudo == "after" || pseudo == "marker"; }
+
 bool StyleReader::CanDelta() {
   static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr;
-  if (off || !pseudo_.empty()) return false;
+  if (off || (!pseudo_.empty() && !DeltaPseudo(pseudo_))) return false;
   const uint64_t now = (((dom::DocumentVersion() * 1000003 + g_styleVersion) * 1000003 + g_cacheVersion) * 1000003 + g_animationVersion) * 1000003 + dom::StateVersion();
   // (A style is made of the values that are there for the element: it has to be made, and none of them given by an animation.)
   ComputedValue(ctx_, element_, "display", pseudo_);

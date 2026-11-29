@@ -292,7 +292,7 @@ std::shared_ptr<const BoxStyle> ReadStyle(Quanta::Context& ctx, dom::Element* el
   // A style made from the style of the element above and what is declared for the element: what nothing declares is what the element above has (inherited) or the initial value (the members
   // of a style that is made are the initial ones), and is not read property by property.
   static const bool noDelta = std::getenv("SOLAR_NO_DELTA_STYLE") != nullptr;
-  const bool delta = parent && !noDelta && pseudo.empty() && reader.CanDelta();
+  const bool delta = parent && !noDelta && (pseudo.empty() || solar::css::DeltaPseudo(pseudo)) && reader.CanDelta();
   const auto get = [&](const char* property) { return reader.Get(property); };
   // Whether the properties are read: always when the style is not made from the one above, else when one of them is declared for the element.
 #define DECLARED(...) (!delta || reader.AnyDeclared([]() -> const std::vector<int>* { static const std::vector<int> indices = solar::css::PropertyIndicesOf({__VA_ARGS__}); return &indices; }()))

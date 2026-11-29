@@ -74,6 +74,8 @@ std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element);
 
 // Many computed values of one element (or one of its pseudo-elements) in a row: the same as ComputedValue, without what each call does around the lookup.
 // The element a style is inherited from (the parent in the flat tree), or none.
+// The pseudo-elements whose styles can be made from the style they inherit from and what is declared for them (see StyleReader::CanDelta): those with a box of their own under their element.
+bool DeltaPseudo(const std::string& pseudo);
 dom::Element* StyleParentOf(dom::Element* element);
 // The numbers of properties (their places in the list of them), for asking about them without the name.
 std::vector<int> PropertyIndicesOf(std::initializer_list<const char*> names);
