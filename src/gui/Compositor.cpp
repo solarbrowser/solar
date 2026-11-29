@@ -49,6 +49,7 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
   uint64_t generations = 0;
   // The GPU's process draws the pictures where there is one (the page's process has no GPU to do it with itself); where it does not, or stops, the page draws them with the CPU.
   std::unique_ptr<GpuClient> gpu = gpuFd >= 0 ? std::make_unique<GpuClient>(gpuFd) : nullptr;
+  media::SetPlanarFrames(gpu != nullptr);
   std::vector<Slot> slots(3);
   uint64_t frameSerial = 0;
   bool stalledForBuffer = false;
@@ -369,6 +370,7 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
       if (!drawn && !gpu->ok()) {
         std::fprintf(stderr, "the GPU's process is gone: the page draws by itself\n");
         gpu.reset();
+        media::SetPlanarFrames(false);
         paint::gl::DisableComposition();  // (a canvas of WebGL is then read into the page again)
       } else if (!drawn) {
         std::fprintf(stderr, "the GPU's process did not draw: this picture is drawn by the page\n");

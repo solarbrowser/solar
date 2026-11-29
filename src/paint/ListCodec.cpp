@@ -500,14 +500,19 @@ std::vector<EncodedMessage> ListEncoder::Dynamic() {
   std::vector<EncodedMessage> messages;
   for (Video& video : videos_) {
     if (std::shared_ptr<const media::VideoFrame> frame = video.source->Frame()) {
-      if (frame->width > 0 && frame->height > 0 && frame->width <= kMostPixels && frame->height <= kMostPixels && frame->bgra.size() == static_cast<size_t>(frame->width) * frame->height * 4 &&
+      if (frame->width > 0 && frame->height > 0 && frame->width <= kMostPixels && frame->height <= kMostPixels && frame->pixels.size() == media::VideoFrame::Bytes(frame->format, frame->width, frame->height) &&
           (!video.sentAny || frame->serial != video.sentSerial)) {
         Writer w;
         w.U64(video.id);
-        w.U8(0);
+        const bool planar = frame->format == media::VideoFrame::Format::I420;
+        w.U8(planar ? 2 : 0);
         w.U32(static_cast<uint32_t>(frame->width)); w.U32(static_cast<uint32_t>(frame->height));
         w.U64(frame->serial);
-        w.Bytes(frame->bgra.data(), frame->bgra.size());
+        if (planar) {
+          w.U8(static_cast<uint8_t>(frame->matrix));
+          w.Bool(frame->fullRange);
+        }
+        w.Bytes(frame->pixels.data(), frame->pixels.size());
         messages.push_back({ListMessage::DefineBitmap, w.Take()});
         video.sentSerial = frame->serial;
         video.sentAny = true;
@@ -622,13 +627,21 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
       const uint8_t kind = r.U8();
       const uint32_t width = r.U32(), height = r.U32();
       const uint64_t serial = r.U64();
+      // (Kind 0: a video's frame in B G R A; 1: a canvas; 2: a video's frame in planes, which says how its colors are made.)
+      const uint8_t matrix = kind == 2 ? r.U8() : 0;
+      const bool fullRange = kind == 2 && r.Bool();
       std::string pixels = r.String(size_t{256} << 20);
-      if (!r.ok() || id == 0 || kind > 1 || width == 0 || height == 0 || width > kMostPixels || height > kMostPixels || pixels.size() != static_cast<size_t>(width) * height * 4) return false;
-      if (kind == 0) {
+      const media::VideoFrame::Format format = kind == 2 ? media::VideoFrame::Format::I420 : media::VideoFrame::Format::Bgra;
+      if (!r.ok() || id == 0 || kind > 2 || matrix > static_cast<uint8_t>(media::VideoFrame::Matrix::Bt2020) || width == 0 || height == 0 || width > kMostPixels || height > kMostPixels ||
+          pixels.size() != media::VideoFrame::Bytes(format, static_cast<int>(width), static_cast<int>(height))) return false;
+      if (kind != 1) {
         auto frame = std::make_shared<media::VideoFrame>();
         frame->width = static_cast<int>(width);
         frame->height = static_cast<int>(height);
-        frame->bgra.assign(pixels.begin(), pixels.end());
+        frame->format = format;
+        frame->matrix = static_cast<media::VideoFrame::Matrix>(matrix);
+        frame->fullRange = fullRange;
+        frame->pixels.assign(pixels.begin(), pixels.end());
         frame->serial = serial;
         auto& video = s.videos[id];
         if (!video) video = std::make_shared<RemoteVideo>();

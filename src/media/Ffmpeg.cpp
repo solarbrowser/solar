@@ -5,7 +5,9 @@
  */
 
 #include "solar/media/FfmpegApi.h"
+#include "solar/media/Player.h"
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -87,6 +89,39 @@ bool LoadFfmpeg() {
   static bool loaded = false;
   std::call_once(once, [] { loaded = Load(); });
   return loaded;
+}
+
+namespace {
+std::atomic<bool> g_planarFrames{false};
+}  // namespace
+
+void SetPlanarFrames(bool planar) { g_planarFrames = planar; }
+bool PlanarFrames() { return g_planarFrames; }
+
+void SetSourceColors(SwsContext* sws, VideoFrame::Matrix matrix, bool fullRange) {
+  const int space = matrix == VideoFrame::Matrix::Bt709 ? SWS_CS_ITU709 : matrix == VideoFrame::Matrix::Bt2020 ? SWS_CS_BT2020 : SWS_CS_ITU601;
+  g_api.sws_setColorspaceDetails(sws, g_api.sws_getCoefficients(space), fullRange ? 1 : 0, g_api.sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+}
+
+const uint8_t* VideoFrame::Bgra() const {
+  if (width <= 0 || height <= 0 || pixels.size() != Bytes(format, width, height)) return nullptr;
+  if (format == Format::Bgra) return pixels.data();
+  std::call_once(convert_, [this] {
+    if (!LoadFfmpeg()) return;
+    SwsContext* sws = g_api.sws_getCachedContext(nullptr, width, height, AV_PIX_FMT_YUV420P, width, height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws) return;
+    SetSourceColors(sws, matrix, fullRange);
+    const int half = (width + 1) / 2;
+    const uint8_t* u = pixels.data() + static_cast<size_t>(width) * height;
+    const uint8_t* from[4] = {pixels.data(), u, u + static_cast<size_t>(half) * ((height + 1) / 2), nullptr};
+    const int fromStride[4] = {width, half, half, 0};
+    converted_.resize(Bytes(Format::Bgra, width, height));
+    uint8_t* to[4] = {converted_.data(), nullptr, nullptr, nullptr};
+    const int toStride[4] = {width * 4, 0, 0, 0};
+    g_api.sws_scale(sws, from, fromStride, 0, height, to, toStride);
+    g_api.sws_freeContext(sws);
+  });
+  return converted_.empty() ? nullptr : converted_.data();
 }
 
 }  // namespace solar::media

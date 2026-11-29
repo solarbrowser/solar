@@ -27,6 +27,9 @@
 #include "include/effects/SkImageFilters.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
+#include "include/core/SkYUVAPixmaps.h"
+#include "include/gpu/ganesh/GrRecordingContext.h"
+#include "include/gpu/ganesh/SkImageGanesh.h"
 #include "include/effects/SkDashPathEffect.h"
 #include "include/effects/SkGradient.h"
 #include "solar/font/Database.h"
@@ -451,6 +454,28 @@ struct SkiaPainter::Impl {
   };
   std::unordered_map<const media::VideoSource*, VideoPicture> videoPictures;
 
+  // A frame in planes becomes textures whose colors the GPU makes as it draws; without a GPU (or if that fails) it is drawn from B G R A.
+  static sk_sp<SkImage> VideoImage(SkCanvas& canvas, const std::shared_ptr<const media::VideoFrame>& frame) {
+    const int w = frame->width, h = frame->height;
+    if (frame->format == media::VideoFrame::Format::I420 && canvas.recordingContext() && frame->pixels.size() == media::VideoFrame::Bytes(frame->format, w, h)) {
+      const int cw = (w + 1) / 2, ch = (h + 1) / 2;
+      SkYUVColorSpace colors = frame->fullRange ? kJPEG_Full_SkYUVColorSpace : kRec601_Limited_SkYUVColorSpace;
+      if (frame->matrix == media::VideoFrame::Matrix::Bt709) colors = frame->fullRange ? kRec709_Full_SkYUVColorSpace : kRec709_Limited_SkYUVColorSpace;
+      if (frame->matrix == media::VideoFrame::Matrix::Bt2020) colors = frame->fullRange ? kBT2020_8bit_Full_SkYUVColorSpace : kBT2020_8bit_Limited_SkYUVColorSpace;
+      const SkYUVAInfo info({w, h}, SkYUVAInfo::PlaneConfig::kY_U_V, SkYUVAInfo::Subsampling::k420, colors);
+      const SkImageInfo luma = SkImageInfo::Make(w, h, kGray_8_SkColorType, kOpaque_SkAlphaType), chroma = SkImageInfo::Make(cw, ch, kGray_8_SkColorType, kOpaque_SkAlphaType);
+      const uint8_t* y = frame->pixels.data();
+      const uint8_t* u = y + static_cast<size_t>(w) * h;
+      const SkPixmap planes[SkYUVAInfo::kMaxPlanes] = {{luma, y, static_cast<size_t>(w)}, {chroma, u, static_cast<size_t>(cw)}, {chroma, u + static_cast<size_t>(cw) * ch, static_cast<size_t>(cw)}, {}};
+      if (sk_sp<SkImage> image = SkImages::TextureFromYUVAPixmaps(canvas.recordingContext(), SkYUVAPixmaps::FromExternalPixmaps(info, planes))) return image;
+    }
+    const uint8_t* bgra = frame->Bgra();
+    if (!bgra) return nullptr;
+    auto* keep = new std::shared_ptr<const media::VideoFrame>(frame);
+    sk_sp<SkData> data = SkData::MakeWithProc(bgra, media::VideoFrame::Bytes(media::VideoFrame::Format::Bgra, w, h), [](const void*, void* context) { delete static_cast<std::shared_ptr<const media::VideoFrame>*>(context); }, keep);
+    return SkImages::RasterFromData(SkImageInfo::Make(w, h, kBGRA_8888_SkColorType, kOpaque_SkAlphaType), data, static_cast<size_t>(w) * 4);
+  }
+
 
   // The controls of a video that has the attribute (https://html.spec.whatwg.org/multipage/media.html#user-interface): a bar over the bottom of the picture, with play or pause,
   // the position (and what is buffered), the time, the sound with its slider, and full screen. Where each part is, is media/Controls.h's, which the script that takes the
@@ -698,10 +723,7 @@ struct SkiaPainter::Impl {
     }
     VideoPicture& picture = videoPictures[item.player.get()];
     if (!picture.image || picture.serial != frame->serial) {
-      const SkImageInfo info = SkImageInfo::Make(frame->width, frame->height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
-      auto* keep = new std::shared_ptr<const media::VideoFrame>(frame);
-      sk_sp<SkData> data = SkData::MakeWithProc(frame->bgra.data(), frame->bgra.size(), [](const void*, void* context) { delete static_cast<std::shared_ptr<const media::VideoFrame>*>(context); }, keep);
-      picture.image = SkImages::RasterFromData(info, data, static_cast<size_t>(frame->width) * 4);
+      picture.image = VideoImage(canvas, frame);
       picture.serial = frame->serial;
     }
     if (!picture.image) return;

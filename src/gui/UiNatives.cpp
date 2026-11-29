@@ -471,7 +471,8 @@ class PipPump {
       }
       if (source) Tell(source->State());
       const std::shared_ptr<const media::VideoFrame> frame = source ? source->Frame() : nullptr;
-      if (!frame || frame->width <= 0 || frame->height <= 0 || frame->bgra.size() < static_cast<size_t>(frame->width) * static_cast<size_t>(frame->height) * 4) continue;
+      const uint8_t* bgra = frame ? frame->Bgra() : nullptr;
+      if (!bgra) continue;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         if (frame->serial == serial_) continue;
@@ -483,7 +484,7 @@ class PipPump {
       pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
       const int step = (frame->width << 16) / w, rise = (frame->height << 16) / h;
       for (int y = 0; y < h; ++y) {
-        const uint8_t* from = frame->bgra.data() + static_cast<size_t>((y * rise) >> 16) * static_cast<size_t>(frame->width) * 4;
+        const uint8_t* from = bgra + static_cast<size_t>((y * rise) >> 16) * static_cast<size_t>(frame->width) * 4;
         char* to = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4;
         for (int x = 0, at = 0; x < w; ++x, at += step) std::memcpy(to + x * 4, from + (at >> 16) * 4, 4);
       }
@@ -778,7 +779,7 @@ void DeliverCamera(const std::string& bytes) {
   auto frame = std::make_shared<media::VideoFrame>();
   frame->width = width;
   frame->height = height;
-  frame->bgra.assign(pixels.begin(), pixels.end());
+  frame->pixels.assign(pixels.begin(), pixels.end());
   {
     std::lock_guard<std::mutex> lock(g_camerasMutex);
     frame->serial = g_nextPicture++;

@@ -376,16 +376,33 @@ struct Player::Impl {
 
   // ---- Decoding ----
   std::shared_ptr<VideoFrame> Convert(const AVFrame* frame, double pts) {
-    sws = g_api.sws_getCachedContext(sws, frame->width, frame->height, static_cast<AVPixelFormat>(frame->format), frame->width, frame->height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
-    if (!sws) return nullptr;
     auto out = std::make_shared<VideoFrame>();
     out->width = frame->width;
     out->height = frame->height;
-    out->bgra.resize(static_cast<size_t>(frame->width) * frame->height * 4);
-    uint8_t* planes[4] = {out->bgra.data(), nullptr, nullptr, nullptr};
+    out->pts = pts;
+    // (What does not say is taken as high definition is made, or as standard definition was.)
+    out->matrix = frame->colorspace == AVCOL_SPC_BT709 ? VideoFrame::Matrix::Bt709
+                  : frame->colorspace == AVCOL_SPC_BT2020_NCL || frame->colorspace == AVCOL_SPC_BT2020_CL ? VideoFrame::Matrix::Bt2020
+                  : frame->colorspace == AVCOL_SPC_UNSPECIFIED && frame->height >= 720 ? VideoFrame::Matrix::Bt709
+                                                                                      : VideoFrame::Matrix::Bt601;
+    out->fullRange = frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P;
+    if (PlanarFrames() && (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
+      out->format = VideoFrame::Format::I420;
+      out->pixels.reserve(VideoFrame::Bytes(out->format, frame->width, frame->height));
+      for (int plane = 0; plane < 3; ++plane) {
+        const int w = plane ? (frame->width + 1) / 2 : frame->width, h = plane ? (frame->height + 1) / 2 : frame->height;
+        const uint8_t* row = frame->data[plane];
+        for (int y = 0; y < h; ++y, row += frame->linesize[plane]) out->pixels.insert(out->pixels.end(), row, row + w);
+      }
+      return out;
+    }
+    sws = g_api.sws_getCachedContext(sws, frame->width, frame->height, static_cast<AVPixelFormat>(frame->format), frame->width, frame->height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws) return nullptr;
+    SetSourceColors(sws, out->matrix, out->fullRange);
+    out->pixels.resize(VideoFrame::Bytes(out->format, frame->width, frame->height));
+    uint8_t* planes[4] = {out->pixels.data(), nullptr, nullptr, nullptr};
     int strides[4] = {frame->width * 4, 0, 0, 0};
     g_api.sws_scale(sws, frame->data, frame->linesize, 0, frame->height, planes, strides);
-    out->pts = pts;
     return out;
   }
 

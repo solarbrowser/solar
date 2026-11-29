@@ -176,13 +176,14 @@ class FfmpegRecorder final : public Recorder {
       // The picture first: the file's header waits for its size.
       if (setup_.picture && !paused) {
         const std::shared_ptr<const VideoFrame> frame = setup_.picture->Frame();
-        if (frame && frame->serial != lastSerial && frame->width > 1 && frame->height > 1) {
+        const uint8_t* bgra = frame && frame->serial != lastSerial && frame->width > 1 && frame->height > 1 ? frame->Bgra() : nullptr;
+        if (bgra) {
           lastSerial = frame->serial;
           if (!header_ && (!OpenPicture(frame->width, frame->height) || !WriteHeader())) break;
           const int64_t at = std::chrono::duration_cast<std::chrono::milliseconds>(now - started_ - away).count();
           if (at > pictureAt && g_api.av_frame_make_writable(image_) >= 0) {
             scale_ = g_api.sws_getCachedContext(scale_, frame->width, frame->height, AV_PIX_FMT_BGRA, picture_->width, picture_->height, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
-            const uint8_t* from[4] = {frame->bgra.data(), nullptr, nullptr, nullptr};
+            const uint8_t* from[4] = {bgra, nullptr, nullptr, nullptr};
             const int stride[4] = {frame->width * 4, 0, 0, 0};
             if (scale_) g_api.sws_scale(scale_, from, stride, 0, frame->height, image_->data, image_->linesize);
             image_->pts = pictureAt = at;

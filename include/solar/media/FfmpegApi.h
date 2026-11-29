@@ -19,6 +19,8 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include "solar/media/Player.h"
+
 namespace solar::media {
 
 // X(library, function): the libraries are avformat, avcodec, avutil, swscale and swresample.
@@ -42,6 +44,7 @@ namespace solar::media {
   X(avutil, av_frame_clone) X(avutil, av_channel_layout_default) X(avutil, av_channel_layout_copy)                        \
   X(avutil, av_channel_layout_uninit)                                                                                      \
   X(swscale, sws_getCachedContext) X(swscale, sws_scale) X(swscale, sws_freeContext)                                      \
+  X(swscale, sws_getCoefficients) X(swscale, sws_setColorspaceDetails)                                                     \
   X(swresample, swr_alloc_set_opts2) X(swresample, swr_init) X(swresample, swr_free) X(swresample, swr_convert)           \
   X(swresample, swr_get_out_samples)
 
@@ -54,5 +57,7 @@ struct FfmpegApi {
 extern FfmpegApi g_api;
 // True once the libraries are loaded (they are loaded on the first call, and the answer is kept).
 bool LoadFfmpeg();
+// How a converter from YUV is to read the colors of what it is given.
+void SetSourceColors(SwsContext* sws, VideoFrame::Matrix matrix, bool fullRange);
 
 }  // namespace solar::media

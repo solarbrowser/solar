@@ -112,8 +112,8 @@ int main() {
   {
     auto frame = std::make_shared<solar::media::VideoFrame>();
     frame->width = 8; frame->height = 4; frame->serial = 3;
-    frame->bgra.assign(8 * 4 * 4, 0);
-    for (size_t i = 0; i < frame->bgra.size(); i += 4) { frame->bgra[i] = 255; frame->bgra[i + 3] = 255; }
+    frame->pixels.assign(8 * 4 * 4, 0);
+    for (size_t i = 0; i < frame->pixels.size(); i += 4) { frame->pixels[i] = 255; frame->pixels[i + 3] = 255; }
     video->frame = frame;
     video->state.videoWidth = 8;
     video->state.videoHeight = 4;
@@ -175,8 +175,9 @@ int main() {
     size_t definitions = 0;
     for (const EncodedMessage& m : again) if (m.type == ListMessage::DefineFace || m.type == ListMessage::DefineImage) ++definitions;
     Check("a list sent again has no definitions", definitions == 0);
-    auto frame = std::make_shared<solar::media::VideoFrame>(*video->frame);
-    frame->serial = 4;
+    auto frame = std::make_shared<solar::media::VideoFrame>();
+    frame->width = 8; frame->height = 4; frame->serial = 4;
+    frame->pixels = video->frame->pixels;
     video->frame = frame;
     const auto dynamic = encoder.Dynamic();
     bool newFrame = false, state = false;
@@ -186,6 +187,23 @@ int main() {
     bool frameAgain = false;
     for (const EncodedMessage& m : quiet) if (m.type == ListMessage::DefineBitmap) frameAgain = true;
     Check("a frame that was sent is not sent again", !frameAgain);
+  }
+  // A frame in planes is carried as it is.
+  {
+    auto frame = std::make_shared<solar::media::VideoFrame>();
+    frame->width = 7; frame->height = 5; frame->serial = 5;
+    frame->format = solar::media::VideoFrame::Format::I420;
+    frame->matrix = solar::media::VideoFrame::Matrix::Bt709;
+    for (size_t i = 0; i < solar::media::VideoFrame::Bytes(frame->format, 7, 5); ++i) frame->pixels.push_back(static_cast<uint8_t>(i));
+    video->frame = frame;
+    for (const EncodedMessage& m : encoder.Dynamic()) decoder.Apply(m.type, m.bytes);
+    std::shared_ptr<const solar::media::VideoFrame> there;
+    if (const auto list = decoder.list()) {
+      for (const auto& item : list->items) {
+        if (const auto* v = std::get_if<DrawVideo>(&item)) there = v->player->Frame();
+      }
+    }
+    Check("a frame in planes arrives with its planes and its colors", there && there->format == frame->format && there->matrix == frame->matrix && !there->fullRange && there->width == 7 && there->height == 5 && there->pixels == frame->pixels);
   }
   // What nothing has any more is let go of.
   {

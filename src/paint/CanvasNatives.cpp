@@ -477,11 +477,12 @@ Value ImageFromVideo(Context& ctx, Value, qe::Args args, Value) {
   const std::shared_ptr<media::VideoSource> player = media::SourceOf(element);
   if (!player) return qe::Undefined();
   const std::shared_ptr<const media::VideoFrame> frame = player->Frame();
-  if (!frame || frame->width <= 0 || frame->height <= 0) return qe::Undefined();
+  const uint8_t* bgra = frame ? frame->Bgra() : nullptr;
+  if (!bgra) return qe::Undefined();
   const SkImageInfo info = SkImageInfo::Make(frame->width, frame->height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
   SkBitmap bitmap;
   if (!bitmap.tryAllocPixels(info)) return qe::Undefined();
-  std::memcpy(bitmap.getPixels(), frame->bgra.data(), frame->bgra.size());
+  std::memcpy(bitmap.getPixels(), bgra, media::VideoFrame::Bytes(media::VideoFrame::Format::Bgra, frame->width, frame->height));
   bitmap.setImmutable();
   return ImageResult(*n, ctx, bitmap.asImage());
 }

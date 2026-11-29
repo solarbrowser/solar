@@ -89,13 +89,34 @@ class ByteStream {
   uint64_t ahead_ = uint64_t{16} << 20;
 };
 
-// One picture of a video, as the sink draws it: B, G, R, A in a byte each (the byte order of the platform's N32 on little-endian machines), opaque.
+// One picture of a video, opaque. Bgra: B, G, R, A in a byte each (the byte order of the platform's N32 on little-endian machines). I420: the picture as most decoders give it,
+// a plane of Y and then one of U and one of V at half the size each way (rounded up), for a drawer that has the GPU to make the colors.
 struct VideoFrame {
+  enum class Format : uint8_t { Bgra, I420 };
+  enum class Matrix : uint8_t { Bt601, Bt709, Bt2020 };
   int width = 0, height = 0;  // in pixels
-  std::vector<uint8_t> bgra;
+  Format format = Format::Bgra;
+  Matrix matrix = Matrix::Bt601;
+  bool fullRange = false;
+  std::vector<uint8_t> pixels;
   double pts = 0;
   uint64_t serial = 0;  // which picture this is (it changes with each)
+
+  static size_t Bytes(Format format, int width, int height) {
+    const size_t area = static_cast<size_t>(width) * static_cast<size_t>(height);
+    return format == Format::Bgra ? area * 4 : area + 2 * (static_cast<size_t>(width + 1) / 2) * (static_cast<size_t>(height + 1) / 2);
+  }
+  // The picture as B, G, R, A, converted on the first asking where it is not kept so. Null where that cannot be done.
+  const uint8_t* Bgra() const;
+
+ private:
+  mutable std::once_flag convert_;
+  mutable std::vector<uint8_t> converted_;
 };
+
+// Whether players hand pictures on in the decoder's planes: only where what draws them has a GPU, since converting later costs the same and happens on the drawing's thread.
+void SetPlanarFrames(bool planar);
+bool PlanarFrames();
 
 // What plays the sound. The program gives the factory (the GUI has SDL's); with none the media plays without sound.
 class AudioOutput {
