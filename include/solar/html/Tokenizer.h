@@ -54,6 +54,26 @@ struct Token {
   }
 };
 
+// The tokens made and not yet taken, nearly always none or one. A token is two hundred bytes, of which a std::deque holds two to a block: it made and gave back a block for every other
+// character of a document. This keeps its room and begins again at the front each time it is emptied.
+class TokenQueue {
+ public:
+  bool empty() const { return head_ == tokens_.size(); }
+  Token& front() { return tokens_[head_]; }
+  void push_back(Token&& token) { tokens_.push_back(std::move(token)); }
+  void pop_front() {
+    if (++head_ == tokens_.size()) clear();
+  }
+  void clear() {
+    tokens_.clear();
+    head_ = 0;
+  }
+
+ private:
+  std::vector<Token> tokens_;
+  size_t head_ = 0;
+};
+
 class Tokenizer {
  public:
   // The states the tree builder puts the tokenizer in (and the tests start it in); the rest are its own.
@@ -234,7 +254,7 @@ class Tokenizer {
   size_t reported_ = 0;  // input positions below it have had their input stream errors reported
   State state_ = State::Data;
   State returnState_ = State::Data;
-  std::deque<Token> queue_;
+  TokenQueue queue_;
   std::vector<std::string> errors_;
 
   Token current_;
