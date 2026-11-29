@@ -48,7 +48,7 @@ struct JsMutationObserver : DOMObject {
   std::vector<Node*> nodes;  // those it is registered on, which it removes itself from
   bool pending = false;      // in the list of observers with records to give out
   // Only for the observers the host's own scripts make (see __solarObserveTags): the names of the elements it cares about, and then a childList record is only made for a change
-  // that adds or removes one of them (or a tree that has one). Without it, a page that is parsed makes a record of every node it inserts for each of these observers.
+  // that adds or removes one of them (or a tree that has one), and an attributes record only for one of them. Without it, a page that is parsed makes a record of every node it inserts for each of these observers.
   std::vector<std::string> tags;
 
   void Visit(Quanta::Visitor& visitor) {
@@ -161,6 +161,7 @@ void Queue(PendingRecord base, bool coalesce = false) {
       }
       auto* observer = static_cast<JsMutationObserver*>(registration.observer);
       if (base.type == "childList" && !observer->tags.empty() && !TouchesTags(base, observer->tags)) continue;
+      if (base.type == "attributes" && !observer->tags.empty() && !(base.target && base.target->IsElement() && std::find(observer->tags.begin(), observer->tags.end(), static_cast<Element*>(base.target)->localName) != observer->tags.end())) continue;
       auto found = std::find_if(interested.begin(), interested.end(), [&](const Interest& i) { return i.observer == observer; });
       if (found == interested.end()) {
         interested.push_back({observer, std::nullopt});

@@ -300,9 +300,16 @@
       if (holding) { if (s.complete) resumeLoad(); else s.release = resumeLoad; }
     };
     const scan = (root) => { if (root.nodeType === 1) for (const el of root.localName === "img" ? [root] : root.querySelectorAll("img")) start(el); };
-    const watcher = new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) scan(n); });
-    watcher.observe(document, { childList: true, subtree: true });
-    __solarObserveTags(watcher, ["img"]);  // (a record only for what adds an img: not one for each node the parser inserts)
+    // A source given to an image that is there (setAttribute, as a video page gives its thumbnails theirs) is a picture to load as much as one it came with: the page waits for
+    // its load event before showing it, and layout does not ask for a picture that is not shown.
+    const watcher = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === "attributes") load(r.target);
+        else for (const n of r.addedNodes) scan(n);
+      }
+    });
+    watcher.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "srcset", "sizes"] });
+    __solarObserveTags(watcher, ["img"]);  // (a record only for what adds an img or changes one: not one for each node the parser inserts)
     document.addEventListener("DOMContentLoaded", () => scan(document.documentElement), { once: true });
   }
 })();
