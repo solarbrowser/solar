@@ -5573,9 +5573,11 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
     const auto at = brought.find(document);
     if (at != brought.end() && at->second == now && document->layoutTree) return;
     // A query is of the containers above an element (a pseudo-element's, of its element too): the style of one under none, which never asked of one, is made of no size that layout
-    // finds, and layout is not made for it. (A video page asked for the display of its root element and the place of a button after every change.) Not the first time: what the containers
-    // are is not known yet, and making styles before layout has looked is not the same as making them in it.
-    if (element && document->layoutTree && at != brought.end() && !StyleFlushSuppressed() && !EntryOf(element).usesContainer && !UnderSizeContainer(pseudo.empty() ? FlatParent(element) : element)) return;
+    // finds, and layout is not made for it. Not the first time: what the containers are is not known yet, and making styles before layout has looked is not the same as making them in
+    // it. For what the animation engine reads (StyleFlushSuppressed) the element itself counts too: the layouts brought about for an animated container are what starts the transitions
+    // its new size asks for. (The engine's scans forced 377 of the 379 layouts of fifty seconds of a video page, and not one found a container of another size.)
+    if (element && document->layoutTree && at != brought.end() && !EntryOf(element).usesContainer &&
+        !UnderSizeContainer(pseudo.empty() && !StyleFlushSuppressed() ? FlatParent(element) : element)) return;
     // A page that is still loading and takes long to lay out (a layout at every step, for the sizes of containers, would be most of the time it takes to load) has its layout
     // brought up to date not more often than four times the time it took lets be: what is asked of its styles meanwhile is made from the sizes of the last layout.
     static std::chrono::steady_clock::time_point lastEnd;
