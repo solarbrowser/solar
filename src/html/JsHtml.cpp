@@ -539,6 +539,10 @@ Value NavigateTo(Context& ctx, Value, qe::Args args, Value) {
   if (document && !args.empty()) RequestNavigation(document, qe::ToWtf8(ctx, args[0]), args.size() > 1 && qe::ToBoolean(args[1]));
   return qe::Undefined();
 }
+Value Reload(Context& ctx, Value, qe::Args, Value) {
+  if (dom::Document* document = dom::AssociatedDocument(ctx)) RequestReload(document);
+  return qe::Undefined();
+}
 Value SubmitPost(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
   if (document && args.size() >= 3) {
@@ -659,6 +663,7 @@ void Install(Host& host) {
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);
   qe::DefineGlobalFunction(ctx, "__solarFormChanged", FormChanged, 1);
   qe::DefineGlobalFunction(ctx, "__solarNavigate", NavigateTo, 2);
+  qe::DefineGlobalFunction(ctx, "__solarReload", Reload, 0);
   qe::DefineGlobalFunction(ctx, "__solarSubmitPost", SubmitPost, 3);
 
   qe::DefineStaticMethod(qe::Get(ctx, qe::FromObject(dom::InterfacePrototype(ctx, dom::Interface::Document)), "constructor").as_object(), "parseHTMLUnsafe", ParseHtmlUnsafe, 1);
@@ -922,6 +927,8 @@ const char* const kWindowScript = R"JS(
   const getDocument = __solarDocument;
   const setDocumentUrl = __solarSetDocumentUrl;
   const navigateTo = __solarNavigate;
+  const reloadNow = __solarReload;
+  delete globalThis.__solarReload;
   Object.defineProperty(globalThis, "__solarMoveUrl", { value: setDocumentUrl, configurable: true });
   // (The history script, which keeps the entries, gives back what a navigation to a fragment does.)
   let fragmentNavigate = (href) => setDocumentUrl(href);
@@ -1055,7 +1062,7 @@ const char* const kWindowScript = R"JS(
   for (const name of ["assign", "replace"]) {
     Object.defineProperty(location, name, { value: function (next) { fragmentOnly(String(next), name === "replace"); }, writable: false, enumerable: true, configurable: false });
   }
-  Object.defineProperty(location, "reload", { value: function () { navigateTo(url().href, true); }, writable: false, enumerable: true, configurable: false });
+  Object.defineProperty(location, "reload", { value: function () { reloadNow(); }, writable: false, enumerable: true, configurable: false });
   Object.defineProperty(location, "toString", { value: function () { return url().href; }, writable: false, enumerable: true, configurable: false });
   Object.defineProperty(globalThis, "location", { get() { return location; }, set(value) { fragmentOnly(String(value)); }, enumerable: true, configurable: false });
   Object.defineProperty(Document.prototype, "location", { get() { return this === getDocument() ? location : null; }, set(value) { if (this === getDocument()) fragmentOnly(String(value)); }, enumerable: true, configurable: true });

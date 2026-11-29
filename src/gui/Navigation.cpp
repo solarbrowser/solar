@@ -89,12 +89,13 @@ void RemoteNavigation::HistoryGo(int delta) {
   link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::HistoryGo), out.bytes());
 }
 
-void RemoteNavigation::SameDocument(uint8_t what, int delta, const std::string& address, const std::string& state) {
+void RemoteNavigation::SameDocument(uint8_t what, int delta, const std::string& address, const std::string& state, uint32_t mover) {
   net::ipc::Writer out;
   out.U8(what);
   out.I32(delta);
   out.String(address);
   out.String(state);
+  out.U32(mover);
   link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::SameDocument), out.bytes());
 }
 
@@ -199,8 +200,14 @@ void RemoteNavigation::Handle(wire::ToRenderer type, const std::string& bytes) {
       return;
     }
     case wire::ToRenderer::Traverse: {
-      const int delta = in.I32();
-      if (in.ok() && traverse_) traverse_(delta);
+      const uint32_t count = in.U32();
+      Steps steps;
+      for (uint32_t i = 0; in.ok() && i < count && i < 256; ++i) {
+        const uint32_t mover = in.U32();
+        const int delta = in.I32();
+        steps.emplace_back(mover, delta);
+      }
+      if (in.ok() && traverse_) traverse_(std::move(steps));
       return;
     }
     case wire::ToRenderer::NavRestart: {

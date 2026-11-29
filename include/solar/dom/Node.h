@@ -539,6 +539,7 @@ struct Document : Node {
   Element* frameElement = nullptr;
   // The room its frame had when it was last laid out (less than 0: it has not been): what its media queries and innerWidth are of.
   double frameViewportWidth = -1, frameViewportHeight = -1;
+  uint32_t historyMover = 0;  // the number of a frame's document among those that made entries of the window's history (0: none)
   // How many of the frames in it are still loading, and what to do when that has come to none after the
   // document is done being parsed: the load event waits for them.
   uint32_t pendingFrameLoads = 0;

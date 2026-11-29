@@ -980,19 +980,35 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   struct Requested {
     std::string url, method, body, type;
     bool replace = false;
+    bool reload = false;
   };
   std::optional<Requested> requested_;
   void Navigate(solar::dom::Document*, const std::string& url, bool replace, const std::string& method, const std::string& body, const std::string& type) override {
     requested_ = Requested{url, method, body, type, replace};
   }
+  void Reload(solar::dom::Document*, const std::string& url) override {
+    requested_ = Requested{url, "GET", "", "", false, true};
+  }
+  uint32_t nextMover_ = 1;  // for the frames' documents that make entries of the window's history
   // The history.state of the entry the document being made is of.
   std::string historyState_;
   std::string HistoryState(solar::dom::Document* document) override { return document && !document->frameElement ? historyState_ : std::string(); }
   void HistoryChanged(solar::dom::Document* document, int what, int delta, const std::string& url, const std::string& state) override {
-    // (The window's history is of the page at the top; a frame's moves are its own.)
-    if (!navigator_ || !document || document->frameElement || document->realm != pageRealm_) return;
-    if (what == 3) navigator_->HistoryGo(delta);
-    else navigator_->SameDocument(static_cast<uint8_t>(what), delta, url, state);
+    if (!navigator_ || !document) return;
+    // A frame's entries are entries of the window's too (back undoes them), told apart by a number of its document.
+    solar::dom::Document* top = document;
+    for (int depth = 0; top->frameElement && top->frameElement->nodeDocument && depth < 16; ++depth) top = top->frameElement->nodeDocument;
+    if (what == 3) {
+      navigator_->HistoryGo(delta);
+      return;
+    }
+    if (document != top) {
+      if (what == 1) return;  // (what a frame replaces is the frame's own)
+      if (!document->historyMover) document->historyMover = nextMover_++;
+      navigator_->SameDocument(static_cast<uint8_t>(what), delta, url, std::string(), document->historyMover);
+      return;
+    }
+    navigator_->SameDocument(static_cast<uint8_t>(what), delta, url, state, 0);
   }
 };
 
@@ -1605,8 +1621,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
   // (The browser asks this page to go to an address: it is done from the page's own loop, where the navigations are.)
   std::optional<std::pair<std::string, int>> goToRequest;
   navigator.SetGoTo([&goToRequest](std::string address, int entry) { goToRequest = std::make_pair(std::move(address), entry); });
-  std::optional<int> traverseRequest;
-  navigator.SetTraverse([&traverseRequest](int delta) { traverseRequest = delta; });
+  std::deque<solar::gui::RemoteNavigation::Steps> traverseRequests;
+  navigator.SetTraverse([&traverseRequests](solar::gui::RemoteNavigation::Steps steps) { traverseRequests.push_back(std::move(steps)); });
   shared.SetNavigationSink([&navigator](solar::gui::wire::ToRenderer type, std::string bytes) { navigator.Deliver(type, std::move(bytes)); });
   if (const int told = shared.blocking.load(); told >= 0) navigator.Deliver(solar::gui::wire::ToRenderer::Blocking, std::string(1, static_cast<char>(told)));
   // The sink names the navigator and, through it, the loop, which are this thread's: when the page ends they are destroyed, and the thread of the window's messages must not be
@@ -2191,17 +2207,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
       break;
     }
   };
-  // Back (-1) and forward (1): along the entries a script made with pushState if there are any that way, else along the pages of the window.
-  const auto goInHistory = [&](int delta) {
-    bool handled = false;
-    solar::html::RunInRealm(*realm, [&] { handled = solar::html::HistoryStep(document, delta); });
-    if (handled) {
-      dirty = true;
-      return;
-    }
-    // (The history of the window is the browser's: the pages come and go.)
-    navigator.HistoryGo(delta);
-  };
+  // Back (-1) and forward (1): the window's history, which the browser keeps (the entries the page and its frames made among them).
+  const auto goInHistory = [&](int delta) { navigator.HistoryGo(delta); };
   // The text control that has the focus, if one has.
   const auto focusedTextControl = [&]() -> solar::dom::Element* {
     solar::dom::Element* focused = document ? document->focusedElement : nullptr;
@@ -3796,10 +3803,16 @@ int PageMain(Shared& shared, int argc, char** argv) {
     events.Step(std::chrono::milliseconds(4));
     stepMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
     if (timing && solar::dom::DocumentVersion() != beforeStep) std::fprintf(stderr, "step changed the document by %llu\n", (unsigned long long)(solar::dom::DocumentVersion() - beforeStep));
-    if (traverseRequest) {
-      const int delta = *traverseRequest;
-      traverseRequest.reset();
-      if (realm) solar::html::RunInRealm(*realm, [&] { solar::html::HistoryStep(document, delta); });
+    while (!traverseRequests.empty()) {
+      const solar::gui::RemoteNavigation::Steps steps = std::move(traverseRequests.front());
+      traverseRequests.pop_front();
+      for (const auto& [mover, delta] : steps) {
+        solar::dom::Document* of = realm ? solar::html::DocumentOfMover(document, mover) : nullptr;
+        bool moved = false;
+        if (of && of->realm) solar::html::RunInRealm(*of->realm, [&] { moved = solar::html::HistoryStep(of, delta); });
+        // (A frame that is gone has nothing to undo: the window's place moves all the same.)
+        if (!moved && mover != 0) navigator.SameDocument(2, delta, std::string(), std::string(), mover);
+      }
       dirty = true;
     }
     if (goToRequest) {
@@ -3810,7 +3823,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
     if (browser.requested_) {
       const Browser::Requested request = std::move(*browser.requested_);
       browser.requested_.reset();
-      navigate(request.url, request.method, request.body, request.type);
+      navigate(request.url, request.method, request.body, request.type,
+               request.reload ? solar::gui::wire::Navigate::Kind::Reload : request.replace ? solar::gui::wire::Navigate::Kind::Replace : solar::gui::wire::Navigate::Kind::New);
     }
     settleNavigation();
     // (SOLAR_GUI_SCROLL=n: the page is scrolled n times, a step each frame, for timing it.)

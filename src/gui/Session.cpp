@@ -247,6 +247,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
     struct Kept {
       uint64_t document = 0;
       std::string state;
+      uint32_t mover = 0;  // whose script made the entry: the page's own document (0) or one of its frames'
     };
     std::vector<Kept> kept;
     uint64_t lastDocument = 0;
@@ -422,7 +423,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   void OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate request);
   void AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab);
   void OnCommitted(const std::shared_ptr<Host>& host, const std::string& address, uint32_t id);
-  void OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address, const std::string& state);
+  void OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address, const std::string& state, uint32_t mover);
   // The state of the entry a navigation of a step along the history, or of a reload, is for.
   std::string StateFor(uint32_t tab, int entry, const std::string& address);
   void OnHistoryGo(const std::shared_ptr<Host>& host, int delta);
@@ -472,7 +473,7 @@ struct Navigation : net::FetchHandler {
         wire::NavHead head{id, event.status, event.text, event.address, {}};
         // (A step along the history, or a reload: the document that comes is given the state its entry has. Not after a redirect, which is another address.)
         const auto info = host.infos.find(id);
-        if (info != host.infos.end() && info->second.kind != wire::Navigate::Kind::New) head.state = session->StateFor(host.tab, info->second.entry, event.address);
+        if (info != host.infos.end() && (info->second.kind == wire::Navigate::Kind::Reload || info->second.kind == wire::Navigate::Kind::Traversal)) head.state = session->StateFor(host.tab, info->second.entry, event.address);
         wire::Write(out, head);
       }
         session->SendTo(host, wire::ToRenderer::NavHead, out.bytes());
@@ -1267,6 +1268,11 @@ void Session::Impl::OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate
   } else if (parsed->scheme != "http" && parsed->scheme != "https") {
     return NavError(*host, request.id, "unsupported scheme");
   }
+  if (kind == wire::Navigate::Kind::Reload || kind == wire::Navigate::Kind::Replace) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = tabs.find(host->tab);
+    entry = found == tabs.end() ? -1 : found->second.index;
+  }
   if (kind == wire::Navigate::Kind::Traversal) {
     // (A step along the history is to an entry there is, for the address the entry has.)
     std::lock_guard<std::mutex> lock(mutex);
@@ -1328,6 +1334,17 @@ void Session::Impl::OnCommitted(const std::shared_ptr<Host>& host, const std::st
       case wire::Navigate::Kind::Reload:
         if (t.index >= 0) t.entries[static_cast<size_t>(t.index)] = text;
         break;
+      case wire::Navigate::Kind::Replace:
+        if (t.index >= 0) {
+          t.entries[static_cast<size_t>(t.index)] = text;
+          t.kept.resize(t.entries.size());
+          t.kept[static_cast<size_t>(t.index)] = {};
+          break;
+        }
+        t.entries.push_back(text);
+        t.kept.push_back({});
+        t.index = static_cast<int>(t.entries.size()) - 1;
+        break;
       case wire::Navigate::Kind::Traversal:
         if (info.entry >= 0 && info.entry < static_cast<int>(t.entries.size())) {
           t.index = info.entry;
@@ -1350,41 +1367,59 @@ std::string Session::Impl::StateFor(uint32_t tab, int entry, const std::string& 
   return found->second.kept[static_cast<size_t>(entry)].state;
 }
 
-// The page moved in its history without another document.
-void Session::Impl::OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address, const std::string& state) {
+// The page, or a frame of it, moved in its history without another document.
+void Session::Impl::OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address, const std::string& state, uint32_t mover) {
   if (host->gone || host->chrome) return;
   const std::optional<url::Url> parsed = url::Parse(address);
-  if (!parsed || SiteFor(*parsed) != host->site) return;
   {
     std::lock_guard<std::mutex> lock(mutex);
     const auto found = tabs.find(host->tab);
     if (found == tabs.end() || found->second.current != host->id) return;
     TabState& t = found->second;
     if (t.index < 0 || t.index >= static_cast<int>(t.entries.size())) return;
-    // (A document gives itself addresses of its own origin only: the browser does not take a page's word for another.)
-    const std::optional<url::Url> here = url::Parse(t.entries[static_cast<size_t>(t.index)]);
-    if (!here || url::SerializeOrigin(*here) != url::SerializeOrigin(*parsed)) return;
-    const std::string text = url::Serialize(*parsed);
-    const uint64_t document = t.kept[static_cast<size_t>(t.index)].document;
+    const TabState::Kept here = t.kept[static_cast<size_t>(t.index)];
+    std::string text;
+    if (mover == 0) {
+      // (A document gives itself addresses of its own origin only: the browser does not take a page's word for another.)
+      const std::optional<url::Url> now = url::Parse(t.entries[static_cast<size_t>(t.index)]);
+      if (!parsed || SiteFor(*parsed) != host->site || !now || url::SerializeOrigin(*now) != url::SerializeOrigin(*parsed)) return;
+      text = url::Serialize(*parsed);
+    }
     if (what == 0) {
+      // (An entry a frame makes is of the same page: its address and state are the ones that were there.)
+      TabState::Kept made = mover == 0 ? TabState::Kept{here.document, state, 0} : TabState::Kept{here.document, here.state, mover};
+      if (mover != 0) text = t.entries[static_cast<size_t>(t.index)];
       t.entries.resize(static_cast<size_t>(t.index + 1));
       t.kept.resize(static_cast<size_t>(t.index + 1));
       t.entries.push_back(text);
-      t.kept.push_back({document, state});
+      t.kept.push_back(std::move(made));
       if (t.entries.size() > kMostEntries) {
         t.entries.erase(t.entries.begin());
         t.kept.erase(t.kept.begin());
       }
       t.index = static_cast<int>(t.entries.size()) - 1;
     } else if (what == 1) {
+      if (mover != 0) return;
       t.kept[static_cast<size_t>(t.index)].state = state;
       if (t.entries[static_cast<size_t>(t.index)] == text) return;
       t.entries[static_cast<size_t>(t.index)] = text;
     } else {
-      const int to = t.index + delta;
-      if (to < 0 || to >= static_cast<int>(t.entries.size()) || t.kept[static_cast<size_t>(to)].document != document) return;
+      // Back by n: before the nth entry of the mover's counted from here. Forward by n: on the nth entry of the mover's after here.
+      int to = t.index, left = delta < 0 ? -delta : delta;
+      while (left > 0) {
+        if (delta < 0) {
+          if (to <= 0) return;
+          if (t.kept[static_cast<size_t>(to)].mover == mover) --left;
+          --to;
+        } else {
+          if (to + 1 >= static_cast<int>(t.entries.size())) return;
+          ++to;
+          if (t.kept[static_cast<size_t>(to)].mover == mover) --left;
+        }
+        if (t.kept[static_cast<size_t>(to)].document != here.document) return;
+      }
       t.index = to;
-      t.entries[static_cast<size_t>(to)] = text;
+      if (mover == 0) t.entries[static_cast<size_t>(to)] = text;
     }
   }
   PushState();
@@ -1446,7 +1481,7 @@ void Session::Impl::ChangeZoom(int step) {
 void Session::Impl::GoToEntry(uint32_t tab, int entry) {
   std::string address;
   std::shared_ptr<Host> now;
-  int within = 0;  // how far the entry is from the current one, where both are of the document that is shown
+  std::vector<std::pair<uint32_t, int>> steps;  // how the entry is reached from the current one, where both are of the document that is shown
   {
     std::lock_guard<std::mutex> lock(mutex);
     const auto found = tabs.find(tab);
@@ -1455,11 +1490,23 @@ void Session::Impl::GoToEntry(uint32_t tab, int entry) {
     address = t.entries[static_cast<size_t>(entry)];
     const auto host = hosts.find(t.current);
     if (host != hosts.end()) now = host->second;
-    if (t.index >= 0 && t.index < static_cast<int>(t.kept.size()) && entry != t.index && !t.pending && t.kept[static_cast<size_t>(entry)].document == t.kept[static_cast<size_t>(t.index)].document) within = entry - t.index;
+    if (t.index >= 0 && t.index < static_cast<int>(t.kept.size()) && entry != t.index && !t.pending && t.kept[static_cast<size_t>(entry)].document == t.kept[static_cast<size_t>(t.index)].document) {
+      // (Each step is undone, or done again, by whoever made it; steps of one that follow each other are one.)
+      const auto step = [&](uint32_t mover, int by) {
+        if (!steps.empty() && steps.back().first == mover) steps.back().second += by;
+        else steps.emplace_back(mover, by);
+      };
+      for (int i = t.index; i > entry; --i) step(t.kept[static_cast<size_t>(i)].mover, -1);
+      for (int i = t.index + 1; i <= entry; ++i) step(t.kept[static_cast<size_t>(i)].mover, 1);
+    }
   }
-  if (within && now && !now->gone) {
+  if (!steps.empty() && now && !now->gone) {
     net::ipc::Writer out;
-    out.I32(within);
+    out.U32(static_cast<uint32_t>(steps.size()));
+    for (const auto& [mover, by] : steps) {
+      out.U32(mover);
+      out.I32(by);
+    }
     SendTo(*now, wire::ToRenderer::Traverse, out.bytes());
     return;
   }
@@ -2667,8 +2714,9 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const int delta = in.I32();
       const std::string address = in.String(size_t{1} << 21);
       std::string state = in.String(size_t{16} << 20);
+      const uint32_t mover = in.U32();
       if (!in.ok() || what > 2) return false;
-      impl_->services.Post([impl = impl_, host, what, delta, address, state = std::move(state)] { impl->OnSameDocument(host, what, delta, address, state); });
+      impl_->services.Post([impl = impl_, host, what, delta, address, state = std::move(state), mover] { impl->OnSameDocument(host, what, delta, address, state, mover); });
       return true;
     }
     case wire::ToBrowser::HistoryGo: {

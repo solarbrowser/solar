@@ -101,7 +101,7 @@ void Write(Writer& out, const Navigate& n) {
 
 bool Read(Reader& in, Navigate& n) {
   n.id = in.U32();
-  n.kind = in.EnumUpTo(Navigate::Kind::Traversal);
+  n.kind = in.EnumUpTo(Navigate::Kind::Replace);
   n.entry = in.I32();
   n.url = in.String(size_t{1} << 21);
   n.method = in.String(16);

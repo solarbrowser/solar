@@ -927,6 +927,12 @@ void NoteHistoryChanged(dom::Document* document, int what, int delta, const std:
 
 std::string LoadedHistoryState(dom::Document* document) { return g_environment ? g_environment->HistoryState(document) : std::string(); }
 
+void RequestReload(dom::Document* document) {
+  if (!g_environment || !document) return;
+  if (!document->frameElement) g_environment->Reload(document, document->url);
+  else RequestNavigation(document, document->url, true);
+}
+
 void SetFrameEnvironment(FrameEnvironment* environment) {
   g_environment = environment;
   dom::SetDocumentBaseUriProvider(&DocumentBaseUrl);
@@ -1241,6 +1247,18 @@ std::vector<Object*> ChildWindows(dom::Document* document) {
     if (iframe->contentWindow) windows.push_back(iframe->contentWindow);
   }
   return windows;
+}
+
+// (Declared in Frames.h; IframesIn is of this file.)
+dom::Document* MoverIn(dom::Document* document, uint32_t mover, int depth) {
+  if (!document || depth > 8) return nullptr;
+  for (dom::Element* iframe : IframesIn(document)) {
+    dom::Document* inner = iframe->contentDocument;
+    if (!inner || inner->frameElement != iframe) continue;
+    if (inner->historyMover == mover) return inner;
+    if (dom::Document* found = MoverIn(inner, mover, depth + 1)) return found;
+  }
+  return nullptr;
 }
 
 // __solarParent(): the window this one is in, or null.
@@ -1680,5 +1698,7 @@ void RefreshFrameControls(dom::Document* document) {
     RefreshFrameControls(inner);
   }
 }
+
+dom::Document* DocumentOfMover(dom::Document* top, uint32_t mover) { return mover == 0 ? top : MoverIn(top, mover, 0); }
 
 }  // namespace solar::html

@@ -51,7 +51,8 @@ enum class ToRenderer : uint8_t {
   Print = 48,
   // What was done in the picture-in-picture window (String "close", "back", "toggle", "mute", "seek" or "resize", U32 width -- for seek, thousandths of the whole -- U32 height).
   PipEvent = 49,
-  // Back or forward to an entry the document the page has made (I32 delta): its script goes there, nothing is loaded.
+  // Back or forward to an entry the document the page has made (U32 n, then n steps of U32 whose and I32 by how much): the script goes there, nothing is loaded. "Whose" is
+  // 0 for the page's own document, else the number a frame's document was given when it first made an entry (dom::Document::historyMover).
   Traverse = 50,
 };
 enum class ToBrowser : uint8_t {
@@ -99,7 +100,7 @@ enum class ToBrowser : uint8_t {
   // A file the page gives the user (a link with a download attribute): U8 1 for the last piece of it, String name, String piece.
   SaveDownload = 77,
   // The page moved in its history without another document (U8 0 a new entry, 1 the current one changed, 2 it went back or forward; I32 by how much; String the address it is on;
-  // String the entry's state, structured-clone bytes).
+  // String the entry's state, structured-clone bytes; U32 whose document did it, as in ToRenderer::Traverse).
   SameDocument = 78,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
@@ -126,8 +127,8 @@ constexpr size_t kMaxDialogText = size_t{1} << 14;
 // A document to take: the browser is trusted to fetch it, the page is not trusted to say what it is, so the address is checked there.
 struct Navigate {
   uint32_t id = 0;
-  // What the navigation is for the history: a new entry, the page again, or a step to an entry the browser named (GoTo).
-  enum class Kind : uint8_t { New, Reload, Traversal } kind = Kind::New;
+  // What the navigation is for the history: a new entry, the page again, a step to an entry the browser named (GoTo), or another page in the place of the current entry.
+  enum class Kind : uint8_t { New, Reload, Traversal, Replace } kind = Kind::New;
   int32_t entry = -1;
   std::string url;
   std::string method = "GET";  // GET or POST
