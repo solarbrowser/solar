@@ -95,6 +95,8 @@ std::string SerializeTokens(const std::vector<Token>& tokens);
 
 // Removes the whitespace at both ends of a list of component values.
 ComponentValues Trimmed(const ComponentValues& values);
+// The same text as Serialize(Trimmed(values)), without the copy.
+std::string SerializeTrimmed(const ComponentValues& values);
 
 // "serialize a string" / "serialize an identifier" / "serialize a URL", from CSSOM.
 std::string SerializeString(std::string_view text);

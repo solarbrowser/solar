@@ -226,13 +226,13 @@ const std::vector<UserAgentRule>& UserAgentRules() {
     for (const Rule& syntax : ParseStylesheetContents(kUserAgentSheet)) {
       if (syntax.isAtRule) continue;
       UserAgentRule rule;
-      std::optional<SelectorList> selectors = ParseSelectorList(Serialize(Trimmed(syntax.prelude)));
+      std::optional<SelectorList> selectors = ParseSelectorList(SerializeTrimmed(syntax.prelude));
       if (!selectors) continue;
       rule.selectors = std::move(*selectors);
       for (const BlockItem& item : ParseBlockContents(syntax.block)) {
         if (!item.isDeclaration) continue;
         std::vector<Longhand> longhands;
-        if (!ExpandDeclaration(Lower(item.declaration.name), Serialize(Trimmed(item.declaration.value)), longhands)) continue;
+        if (!ExpandDeclaration(Lower(item.declaration.name), SerializeTrimmed(item.declaration.value), longhands)) continue;
         for (Longhand& l : longhands) rule.declarations.push_back({l.name, l.value, item.declaration.important, l.pendingShorthand, l.pendingText});
       }
       list.push_back(std::move(rule));
@@ -3471,7 +3471,7 @@ bool Resolver::SubstituteValues(dom::Element* element, const std::string& pseudo
 std::optional<std::string> Resolver::Substitute(dom::Element* element, const std::string& pseudo, const std::string& text, int depth, std::set<std::string>& stack) {
   ComponentValues out;
   if (!SubstituteValues(element, pseudo, ParseComponentValues(text), out, depth, stack)) return std::nullopt;
-  return Serialize(Trimmed(out));
+  return SerializeTrimmed(out);
 }
 
 // The registration of a custom property in the element's document, remembered until style changes.
@@ -3562,7 +3562,7 @@ std::optional<std::string> Resolver::Custom(dom::Element* element, const std::st
         if (MatchSyntax(registration->matcherSyntax, Trimmed(ParseComponentValues(*text)), match, &context)) result = SerializeValue(match.normalized);
         else inherit = registration->inherits, useInitial = !registration->inherits;  // invalid at computed-value time: as unset
       } else if (text) {
-        result = Serialize(Trimmed(ParseComponentValues(*text)));
+        result = SerializeTrimmed(ParseComponentValues(*text));
       } else if (registration) {
         inherit = registration->inherits;
         useInitial = !registration->inherits;

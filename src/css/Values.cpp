@@ -739,7 +739,7 @@ bool ParseAttrCall(const ComponentValue& v, AttrCall& out) {
     size_t end = n + 1;
     if (t.kind == ComponentValue::Kind::Function && Lower(t.name) == "type") {
       out.type = AttrCall::Type::Syntax;
-      out.syntax = Serialize(Trimmed(t.children));
+      out.syntax = SerializeTrimmed(t.children);
       if (out.syntax.empty()) return false;
     } else if (t.IsIdent()) {
       const std::string word = Lower(t.token.value);

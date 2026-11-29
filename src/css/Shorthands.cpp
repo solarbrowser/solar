@@ -1088,7 +1088,7 @@ std::optional<std::string> SerializeShorthand(const PropertyDefinition& shorthan
     std::vector<std::vector<std::string>> lists(n);
     size_t layers = 1;
     for (size_t i = 0; i < n; ++i) {
-      for (const ComponentValues& part : SplitOnCommas(ParseComponentValues(input.values[i]))) lists[i].push_back(Serialize(Trimmed(part)));
+      for (const ComponentValues& part : SplitOnCommas(ParseComponentValues(input.values[i]))) lists[i].push_back(SerializeTrimmed(part));
       const PropertyDefinition* longhand = FindProperty(shorthand.longhands[i]);
       if (longhand && IsListLonghand(*longhand)) layers = std::max(layers, lists[i].size());
     }

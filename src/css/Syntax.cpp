@@ -650,46 +650,70 @@ bool NeedsComment(const Token& a, const Token& b) {
   return false;
 }
 
-void Flatten(const ComponentValues& values, std::vector<Token>& out) {
-  for (const ComponentValue& value : values) {
-    switch (value.kind) {
-      case ComponentValue::Kind::Token: out.push_back(value.token); break;
-      case ComponentValue::Kind::Function: {
-        Token function;
-        function.type = T::Function;
-        function.value = value.name;
-        out.push_back(function);
-        Flatten(value.children, out);
-        Token close;
-        close.type = T::RightParen;
-        out.push_back(close);
-        break;
-      }
-      case ComponentValue::Kind::Block: {
-        Token open;
-        open.type = value.open;
-        out.push_back(open);
-        Flatten(value.children, out);
-        Token close;
-        close.type = ClosingOf(value.open);
-        out.push_back(close);
-        break;
+// Written from the tree as it is: a list of copies of the tokens was made of it first, to be read once.
+class Writer {
+ public:
+  std::string out;
+
+  void Walk(const ComponentValue* value, const ComponentValue* end) {
+    for (; value != end; ++value) {
+      switch (value->kind) {
+        case ComponentValue::Kind::Token: Put(value->token); break;
+        case ComponentValue::Kind::Function: {
+          Comment(Mark(T::Function));
+          out += SerializeIdentifier(value->name);
+          out += '(';
+          previous_ = &Mark(T::Function);
+          Walk(value->children.data(), value->children.data() + value->children.size());
+          Put(Mark(T::RightParen));
+          break;
+        }
+        case ComponentValue::Kind::Block: {
+          Put(Mark(value->open));
+          Walk(value->children.data(), value->children.data() + value->children.size());
+          Put(Mark(ClosingOf(value->open)));
+          break;
+        }
       }
     }
   }
-}
+
+ private:
+  // A token of a type with nothing else in it, for the brackets and the functions the tree holds no tokens of.
+  static const Token& Mark(T type) {
+    static const std::vector<Token> marks = [] {
+      std::vector<Token> made(static_cast<size_t>(T::EndOfFile) + 1);
+      for (size_t i = 0; i < made.size(); ++i) made[i].type = static_cast<T>(i);
+      return made;
+    }();
+    return marks[static_cast<size_t>(type)];
+  }
+  void Comment(const Token& next) {
+    if (previous_ && NeedsComment(*previous_, next)) out += "/**/";
+  }
+  void Put(const Token& token) {
+    Comment(token);
+    out += SerializeToken(token);
+    previous_ = &token;
+  }
+  const Token* previous_ = nullptr;
+};
 
 }  // namespace
 
 std::string Serialize(const ComponentValues& values) {
-  std::vector<Token> tokens;
-  Flatten(values, tokens);
-  std::string out;
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    if (i > 0 && NeedsComment(tokens[i - 1], tokens[i])) out += "/**/";
-    out += SerializeToken(tokens[i]);
-  }
-  return out;
+  Writer writer;
+  writer.Walk(values.data(), values.data() + values.size());
+  return std::move(writer.out);
+}
+
+std::string SerializeTrimmed(const ComponentValues& values) {
+  size_t begin = 0, end = values.size();
+  while (begin < end && values[begin].IsWhitespace()) ++begin;
+  while (end > begin && values[end - 1].IsWhitespace()) --end;
+  Writer writer;
+  writer.Walk(values.data() + begin, values.data() + end);
+  return std::move(writer.out);
 }
 
 std::string SerializeTokens(const std::vector<Token>& tokens) { return Serialize(ParseComponentValues(tokens)); }

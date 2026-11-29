@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include <algorithm>
 #include "solar/css/Tokenizer.h"
 
 #include <cmath>
@@ -419,6 +420,10 @@ std::vector<Token> Tokenize(std::string_view text) { return Lexer(Preprocess(tex
 
 std::string EscapeIdentifier(std::string_view text) {
   // CSS.escape, from the CSSOM.
+  // (A name of letters, digits, hyphens and underscores that does not begin as a number does is written as it is: nearly every one.)
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  const auto plain = [&](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '-' || c == '_'; };
+  if (!text.empty() && !digit(text[0]) && !(text[0] == '-' && (text.size() == 1 || digit(text[1]))) && std::all_of(text.begin(), text.end(), plain)) return std::string(text);
   std::string out;
   const std::u32string points = Preprocess(text);
   // Preprocess maps NUL, which CSS.escape wants as U+FFFD too.

@@ -108,7 +108,7 @@ const DeclarationEntry* CssDeclarations::Find(const std::string& name) const {
 
 bool ApplyDeclaration(std::vector<DeclarationEntry>& items, const std::string& name, const std::string& text, bool important) {
   if (name.starts_with("--")) {
-    AddOrReplace(items, {name, css::Serialize(Trimmed(ParseComponentValues(text))), important, "", ""});
+    AddOrReplace(items, {name, css::SerializeTrimmed(ParseComponentValues(text)), important, "", ""});
     return true;
   }
   const ComponentValues values = Trimmed(ParseComponentValues(text));
@@ -139,7 +139,7 @@ std::vector<DeclarationEntry> ParseDeclarationList(std::string_view text) {
     std::string name = item.declaration.name;
     if (!NormalizePropertyName(name)) continue;
     if (!name.starts_with("--") && HasBadTokens(item.declaration.value)) continue;
-    const std::string source = name.starts_with("--") ? item.declaration.originalText : css::Serialize(Trimmed(item.declaration.value));
+    const std::string source = name.starts_with("--") ? item.declaration.originalText : css::SerializeTrimmed(item.declaration.value);
     ApplyDeclaration(items, name, source, item.declaration.important);
   }
   return items;
@@ -559,7 +559,7 @@ std::string SerializeContainerGroup(const ComponentValue& v) {
     const std::string name = Lower(v.name);
     std::string inner;
     bool space = false;
-    for (char c : Serialize(Trimmed(v.children))) {
+    for (char c : SerializeTrimmed(v.children)) {
       if (c == ' ' || c == '\n' || c == '\t') {
         space = true;
         continue;
@@ -912,12 +912,12 @@ CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& it
     if (!item.isDeclaration) continue;
     std::string name = item.declaration.name;
     if (declarations->IsDescriptorBlock()) {
-      if (const std::optional<std::string> descriptor = DescriptorName(SetOf(owner), name)) declarations->Apply(*descriptor, css::Serialize(Trimmed(item.declaration.value)), item.declaration.important);
+      if (const std::optional<std::string> descriptor = DescriptorName(SetOf(owner), name)) declarations->Apply(*descriptor, css::SerializeTrimmed(item.declaration.value), item.declaration.important);
       continue;
     }
     if (!NormalizePropertyName(name)) continue;
     if (!name.starts_with("--") && HasBadTokens(item.declaration.value)) continue;
-    const std::string source = name.starts_with("--") ? item.declaration.originalText : Serialize(Trimmed(item.declaration.value));
+    const std::string source = name.starts_with("--") ? item.declaration.originalText : SerializeTrimmed(item.declaration.value);
     if (lazy && !PlainDeclaration(name, source)) {
       // One that is not plain: the ones before it are made, and so is this and the rest.
       lazy = false;
@@ -1111,12 +1111,12 @@ CssRule* BuildImport(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, Css
       }
     }
     if (rest.empty() && v.kind == ComponentValue::Kind::Function && IEquals(v.name, "supports")) {
-      rule->ExtrasMut().supportsText = Serialize(Trimmed(v.children));
+      rule->ExtrasMut().supportsText = SerializeTrimmed(v.children);
       continue;
     }
     rest.push_back(v);
   }
-  rule->media->SetText(Serialize(Trimmed(rest)));
+  rule->media->SetText(SerializeTrimmed(rest));
   (void)sheet;
   return rule;
 }
@@ -1140,7 +1140,7 @@ std::optional<std::string> NormalizeKeyText(const std::string& text) {
 
 CssRule* BuildKeyframe(Context& ctx, const Rule& frame, CssStyleSheet* sheet, CssRule* parent) {
   if (frame.isAtRule || !frame.hasBlock) return nullptr;
-  const std::optional<std::string> key = NormalizeKeyText(Serialize(Trimmed(frame.prelude)));
+  const std::optional<std::string> key = NormalizeKeyText(SerializeTrimmed(frame.prelude));
   if (!key) return nullptr;
   CssRule* keyframe = NewRule(ctx, RuleKind::Keyframe);
   keyframe->ExtrasMut().name = *key;
@@ -1156,7 +1156,7 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
   CssRule* rule = nullptr;
   if (!syntax.isAtRule) {
     // A style rule.
-    const std::string text = Serialize(Trimmed(syntax.prelude));
+    const std::string text = SerializeTrimmed(syntax.prelude);
     const CssRule* nesting = NestingRuleOf(parent);
     const std::shared_ptr<SelectorList> nestingParent = nesting && nesting->kind == RuleKind::Style ? nesting->selectors : nullptr;
     std::optional<SelectorList> selectors = nesting ? ParseNestedSelectorList(text, nestingParent, nesting->kind == RuleKind::Scope) : ParseSelectorListForRule(text);
@@ -1178,14 +1178,14 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
     rule = NewRule(ctx, RuleKind::Media);
     rule->media = NewMediaList(ctx);
     rule->media->ownerRule = rule;
-    rule->media->SetText(Serialize(Trimmed(syntax.prelude)));
+    rule->media->SetText(SerializeTrimmed(syntax.prelude));
     rule->parentRule = parent;
     rule->parentSheet = sheet;
     FillGroup(ctx, rule, syntax, sheet, InNesting(parent) ? 2 : 0);
     return rule;
   } else if (name == "supports") {
     if (!syntax.hasBlock) return nullptr;
-    const std::string condition = Serialize(Trimmed(syntax.prelude));
+    const std::string condition = SerializeTrimmed(syntax.prelude);
     if (condition.empty()) return nullptr;
     rule = NewRule(ctx, RuleKind::Supports);
     rule->ExtrasMut().supportsText = condition;
@@ -1218,7 +1218,7 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
   } else if (name == "page") {
     if (!syntax.hasBlock) return nullptr;
     rule = NewRule(ctx, RuleKind::Page);
-    rule->selectorText = Serialize(Trimmed(syntax.prelude));
+    rule->selectorText = SerializeTrimmed(syntax.prelude);
     rule->style = DeclarationsFrom(ctx, ParseBlockContents(syntax.block), rule);
   } else if (name == "keyframes" || name == "-webkit-keyframes") {
     if (!syntax.hasBlock) return nullptr;
@@ -1344,7 +1344,7 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
     std::string text = "@scope";
     skipSpace();
     if (i < prelude.size() && prelude[i].IsBlock(T::LeftParen)) {
-      std::optional<SelectorList> list = ParseScopeStart(Serialize(Trimmed(prelude[i].children)), nestingParent);
+      std::optional<SelectorList> list = ParseScopeStart(SerializeTrimmed(prelude[i].children), nestingParent);
       if (!list || !ResolveNamespaces(*list, sheet)) return nullptr;
       start = std::make_shared<SelectorList>(std::move(*list));
       text += " (" + SerializeSelectorList(*start) + ")";
@@ -1356,7 +1356,7 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
       ++i;
       skipSpace();
       if (i >= prelude.size() || !prelude[i].IsBlock(T::LeftParen)) return nullptr;
-      std::optional<SelectorList> list = ParseNestedSelectorList(Serialize(Trimmed(prelude[i].children)), nestingParent, true);
+      std::optional<SelectorList> list = ParseNestedSelectorList(SerializeTrimmed(prelude[i].children), nestingParent, true);
       if (!list || ContainsPseudoElement(*list) || !ResolveNamespaces(*list, sheet)) return nullptr;
       end = std::make_shared<SelectorList>(std::move(*list));
       text += " to (" + SerializeSelectorList(*end) + ")";
@@ -1630,7 +1630,7 @@ std::optional<bool> InParens(const ComponentValue& v) {
     if (inner.size() >= 2 && inner[0].IsIdent() && (inner[1].IsToken(T::Colon) || (inner.size() > 2 && inner[1].IsWhitespace() && inner[2].IsToken(T::Colon)))) {
       Declaration declaration;
       if (!ParseDeclaration(Serialize(inner), declaration)) return false;
-      const std::string value = declaration.name.starts_with("--") ? declaration.originalText : Serialize(Trimmed(declaration.value));
+      const std::string value = declaration.name.starts_with("--") ? declaration.originalText : SerializeTrimmed(declaration.value);
       return SupportsDeclaration(declaration.name, value);
     }
     if (std::optional<bool> nested = Condition(inner)) return *nested;
@@ -1638,7 +1638,7 @@ std::optional<bool> InParens(const ComponentValue& v) {
   }
   if (v.kind == ComponentValue::Kind::Function) {
     const std::string name = Lower(v.name);
-    if (name == "selector") return ParseSelectorList(Serialize(Trimmed(v.children))).has_value();
+    if (name == "selector") return ParseSelectorList(SerializeTrimmed(v.children)).has_value();
     return false;  // font-tech(), font-format() and unknown functions
   }
   return std::nullopt;

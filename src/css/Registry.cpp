@@ -116,7 +116,7 @@ std::optional<RegisteredProperty> MakeRegistration(const std::string& name, cons
         error = "SyntaxError";
         return std::nullopt;
       }
-      property.initialValue = Serialize(Trimmed(values));
+      property.initialValue = SerializeTrimmed(values);
     }
     return property;
   }

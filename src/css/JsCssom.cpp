@@ -564,7 +564,7 @@ Value StyleRuleSetSelectorText(Context& ctx, Value t, qe::Args args, Value) {
       break;
     }
   }
-  const std::string selectorSource = Serialize(Trimmed(ParseComponentValues(text)));
+  const std::string selectorSource = SerializeTrimmed(ParseComponentValues(text));
   std::optional<SelectorList> list = nested ? ParseNestedSelectorList(selectorSource, nesting, inScope) : ParseSelectorListForRule(selectorSource);
   if (!list || !ResolveNamespaces(*list, self->parentSheet)) return qe::Undefined();
   // In place: the rules nested in this one hold the very list that & stands for.
@@ -806,7 +806,7 @@ Value ScopePart(Context& ctx, Value t, bool end) {
       afterTo = true;
       continue;
     }
-    if (v.IsBlock(Token::Type::LeftParen) && afterTo == end) return qe::FromWtf8(ctx, Serialize(Trimmed(v.children)));
+    if (v.IsBlock(Token::Type::LeftParen) && afterTo == end) return qe::FromWtf8(ctx, SerializeTrimmed(v.children));
   }
   return qe::Null();
 }
