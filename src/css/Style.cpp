@@ -1160,13 +1160,26 @@ std::vector<CssStyleSheet*> SheetsOfTreeUncached(dom::Node* root, Quanta::Contex
 
 // The style sheets of a tree, kept until something changes: every element asks for them (what is kept is shared, not copied for each).
 std::shared_ptr<const std::vector<CssStyleSheet*>> SheetsOfTreeShared(dom::Node* root, Quanta::Context* ctx = nullptr) {
-  static std::unordered_map<dom::Node*, std::pair<uint64_t, std::shared_ptr<const std::vector<CssStyleSheet*>>>> cache;
-  const uint64_t version = dom::SheetOwnersVersion() * 1000003 + g_styleVersion;  // (the elements that have a sheet, and the rules and the adopted ones: not any change of the tree)
+  struct Kept {
+    uint64_t version = 0, owners = 0, structure = 0;
+    std::shared_ptr<const std::vector<CssStyleSheet*>> sheets;
+  };
+  static std::unordered_map<dom::Node*, Kept> cache;
+  const uint64_t owners = dom::SheetOwnersVersion();
+  const uint64_t version = owners * 1000003 + g_styleVersion;  // (the elements that have a sheet, and the rules and the adopted ones: not any change of the tree)
   auto found = cache.find(root);
-  if (found != cache.end() && found->second.first == version) return found->second.second;
+  if (found != cache.end() && found->second.version == version) return found->second.sheets;
+  // Which elements have a sheet, and in what order, is a matter of the tree and of who has one: rules that came do not change it, and the tree is not walked again for them. (A page
+  // that styles itself in pieces walked its whole document twice for each piece.) The adopted sheets are an array that can be another at any change of the styles.
+  const uint64_t structure = dom::StructureVersion();
+  const bool adopted = root->IsDocument() ? static_cast<dom::Document*>(root)->adoptedStyleSheets != nullptr : root->IsFragment() && static_cast<dom::DocumentFragment*>(root)->adoptedStyleSheets != nullptr;
+  if (!adopted && found != cache.end() && found->second.owners == owners && found->second.structure == structure) {
+    found->second.version = version;
+    return found->second.sheets;
+  }
   auto sheets = std::make_shared<const std::vector<CssStyleSheet*>>(SheetsOfTreeUncached(root, ctx));
   if (cache.size() > 64) cache.clear();
-  cache[root] = {version, sheets};
+  cache[root] = {version, owners, structure, sheets};
   return sheets;
 }
 
@@ -4280,22 +4293,36 @@ bool MentionsAny(const std::vector<CssRule*>& rules, const std::vector<std::stri
 
 // The styles of the elements the keys are for are made again (and kept where the same declarations win); the others are kept as they are.
 void MarkDirtyByKeys(const std::unordered_set<uint64_t>& keys, bool everything) {
-  const auto connected = [](const dom::Element* e) { const dom::Node* top = dom::ShadowIncludingRoot(const_cast<dom::Element*>(e)); return top && top->IsDocument(); };
+  // Whether the element is in a document, with what was found for the nodes above kept: asked of every element there is a style of, each climbed to the top (a sheet added to a page of
+  // twenty thousand elements was a hundred and sixty thousand steps up the tree).
+  struct Seen {
+    const dom::Node* node = nullptr;
+    bool connected = false;
+  };
+  std::vector<Seen> seen(4096);
+  const auto slot = [&](const dom::Node* n) -> Seen& { return seen[(reinterpret_cast<uintptr_t>(n) >> 4) & 4095]; };
+  const auto connected = [&](const dom::Element* e) {
+    const dom::Node* parent = dom::ParentOf(const_cast<dom::Element*>(e));
+    if (parent && slot(parent).node == parent) return slot(parent).connected;
+    const dom::Node* top = dom::ShadowIncludingRoot(const_cast<dom::Element*>(e));
+    const bool answer = top && top->IsDocument();
+    for (const dom::Node* n = parent; n && slot(n).node != n; n = dom::ParentOf(const_cast<dom::Node*>(n))) slot(n) = {n, answer};
+    return answer;
+  };
   const uint64_t rootKey = KeyHash(6, "root", false);
   // (The elements that were freed since the cache was last cleaned are still in it: a style is asked for after they are, and only then are they erased. They are not looked at: the memory is gone.)
   const std::vector<dom::Element*>& deadList = dom::DeadElements();
   const std::unordered_set<dom::Element*> dead(deadList.begin(), deadList.end());
   for (auto& [element, entry] : Cache()) {
     if (!dead.empty() && dead.count(element)) continue;
+    if (entry.dirty) continue;  // (to be made again as it is: a page that puts one sheet after another into itself had every element looked at for each)
     bool touched = everything || !connected(element);
     if (!touched && element == element->nodeDocument->DocumentElement()) touched = keys.count(rootKey) > 0;
     if (!touched) touched = keys.count(KeyHash(3, element->localName, true)) > 0;
     if (!touched) {
-      if (const dom::Attr* id = element->FindAttribute("id")) touched = keys.count(KeyHash(1, id->Value(), false)) > 0;
-    }
-    if (!touched) {
       for (const dom::Attr* attribute : element->AttributesInView()) {
         if (keys.count(KeyHash(5, attribute->localName, true))) { touched = true; break; }
+        if (attribute->localName == "id" && attribute->namespaceUri.empty() && keys.count(KeyHash(1, attribute->Value(), false))) { touched = true; break; }
         if (attribute->localName == "class") {
           const std::string& v = attribute->Value();
           size_t i = 0;
