@@ -8,6 +8,10 @@ It is a tool for priorities and for seeing a change over time, not for exactness
 usage: tools/sitecrawl.py run [--sites FILE] [--out DIR] [--only TEXT] [--limit N] [--jobs N] [--timeout S] [--settle MS] [--solar PATH]
        tools/sitecrawl.py report DIR            the summary again, from what a run wrote
        tools/sitecrawl.py compare OLD_DIR NEW_DIR   what changed between two runs
+       tools/sitecrawl.py perf [--sites FILE] [--out DIR] [--only TEXT] [--limit N] [--jobs N] [--seconds S]
+                                         speed (Linux: perf, systemd-run, chromium): each site is watched for S seconds in Solar and in Chromium; processor time, when each fell quiet,
+                                         memory, and where the page process of Solar spent it. Writes DIR/perf.json and DIR/perf.md (build/crawl/perf-<date>).
+       tools/sitecrawl.py perf-report DIR    the speed summary again
 
 A run writes DIR/results.json, DIR/summary.md, DIR/logs/NAME.log and DIR/shots/NAME.png (build/crawl/<date> if there is no --out).
 """
@@ -15,12 +19,15 @@ import argparse
 import collections
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 
@@ -264,6 +271,250 @@ def command_compare(args):
         print("  new: " + sig)
 
 
+# ---- Speed: where the time goes, and how that compares with Chromium ----
+
+# What the samples of a page's process are counted under, by what the function is of; the first that matches.
+BUCKETS = [
+    ("style", r"solar::css"),
+    ("layout", r"solar::layout"),
+    ("paint", r"solar::paint|solar::gui::(Gpu|List|Frame)|\bSk[A-Z_a-z0-9]*::|\bsk_|skgpu|skvx|portable::|hsw::|skx::|ml3"),
+    ("js gc", r"Quanta::.*(Mark|Collector|Heap|Sweep|scan_range|Visitor|::trace)"),
+    ("js compile", r"Quanta::.*(Lexer|Parser|BytecodeCompiler|collect_)|Quanta::VM::jit::(opt::)?(Emitter|Builder|Compiler|Assembler)"),
+    ("js run", r"Quanta::|\[JIT\]"),
+    ("dom/html/web", r"solar::(dom|html|web|webapi)"),
+    ("network", r"solar::net|SSL_|EVP_|nghttp2|inflate|Brotli|ZSTD_"),
+    ("text", r"hb_|OT::|AAT::|FT_|solar::font|solar::text"),
+    ("memory", r"\bmi_|_mi_|malloc|\bfree\b|memmove|memcpy|memset|operator new|operator delete"),
+    ("clock reads", r"clock_gettime"),
+]
+PERF_LINE = re.compile(r"^\s*[\d.]+%\s+(\d+)\s+(\d+):\S*\s+(\S+)\s+\[[.k]\]\s+(.*)$")
+
+
+def bucket_of(dso, symbol):
+    if "[JIT]" in dso:
+        return "js run"
+    # (The C library's copying and filling routines are not named in its symbols.)
+    if dso.startswith("libc.so") and symbol.startswith("0x"):
+        return "memory"
+    for name, pattern in BUCKETS:
+        if re.search(pattern, symbol):
+            return name
+    return "other"
+
+
+def cgroup_of(pid):
+    try:
+        with open("/proc/%d/cgroup" % pid) as f:
+            return "/sys/fs/cgroup" + f.read().strip().split("::", 1)[1]
+    except (OSError, IndexError):
+        return None
+
+
+def read_number(path, key=None):
+    try:
+        with open(path) as f:
+            for line in f:
+                if key is None:
+                    return int(line)
+                if line.startswith(key + " "):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def observed(command, env, log_path, seconds, unit):
+    """Runs the command in a group of processes of its own for `seconds`, and gives the processor time all of them used, when they fell quiet, and the most memory they held."""
+    wrapped = ["systemd-run", "--user", "--scope", "-q", "--unit=" + unit, "-p", "MemoryMax=4G"] + command
+    samples, peak, group = [], 0, None
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        process = subprocess.Popen(wrapped, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=ROOT, start_new_session=True)
+        started = time.monotonic()
+        while process.poll() is None and time.monotonic() - started < seconds:
+            time.sleep(0.5)
+            if not group or not group.endswith(".scope"):
+                group = cgroup_of(process.pid)
+            if not group or not group.endswith(".scope"):
+                continue
+            used = read_number(group + "/cpu.stat", "usage_usec")
+            if used is not None:
+                samples.append((time.monotonic() - started, used / 1e6))
+            peak = max(peak, read_number(group + "/memory.peak") or 0)
+        # (A program that ends by itself is given a moment past its time; then it is interrupted, so that what records it can finish its file.)
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGINT)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    subprocess.run(["systemctl", "--user", "stop", unit + ".scope"], capture_output=True)
+    samples = [s for s in samples if s[0] <= seconds]
+    if not samples:
+        return {"cpu_s": None, "quiet_s": None, "idle_cores": None, "peak_mb": None}
+    # How busy each half second was, in processors.
+    busy = [(t1, (u1 - u0) / max(t1 - t0, 1e-3)) for (t0, u0), (t1, u1) in zip([(0.0, 0.0)] + samples, samples)]
+    loud = [t for t, cores in busy if cores > 0.25]
+    last = samples[-1][0]
+    tail = [s for s in samples if s[0] >= last - 5]
+    idle = (tail[-1][1] - tail[0][1]) / max(tail[-1][0] - tail[0][0], 1e-3) if len(tail) > 1 else None
+    return {
+        "cpu_s": round(samples[-1][1], 2),
+        "quiet_s": None if loud and loud[-1] > last - 2 else round(loud[-1] if loud else 0.0, 1),  # None: it never fell quiet
+        "idle_cores": round(idle, 2) if idle is not None else None,
+        "peak_mb": round(peak / 1048576) if peak else None,
+    }
+
+
+def solar_run(url, args, out, name, record_perf):
+    state = tempfile.mkdtemp(prefix="solar-perf-")
+    env = dict(os.environ)
+    shot = os.path.join(out, "shots", name + ".bmp")
+    env.update({"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "SOLAR_GUI_CPU": "1", "SOLAR_IDB_DIR": state,
+                "SOLAR_SETTINGS_FILE": os.path.join(out, "settings.conf"),
+                "SOLAR_BROWSER_SCRIPT": "wait:%d;shot:%s;quit" % (args.seconds * 1000, shot)})
+    command = [args.solar, url]
+    if record_perf:
+        command = ["perf", "record", "-e", "cycles:u", "-F", "499", "-m", "16", "-o", os.path.join(out, "perf", name + ".data"), "--"] + command
+    log_path = os.path.join(out, "logs", name + ".solar.log")
+    result = observed(command, env, log_path, args.seconds, "solarperf-%d-%s" % (os.getpid(), hashlib.sha1((name + str(record_perf)).encode()).hexdigest()[:10]))
+    text = open(log_path, encoding="utf-8", errors="replace").read()
+    loaded = [int(m.group(1)) for line in text.splitlines() for m in [LOADED.match(line)] if m]
+    result["loaded_ms"] = loaded[-1] if loaded else None
+    result["blank"] = blank_ratio(shot) if os.path.exists(shot) else None
+    result["status"] = "no picture" if not os.path.exists(shot) else "blank" if (result["blank"] or 0) > 0.985 else "ok"
+    shutil.rmtree(state, ignore_errors=True)
+    return result
+
+
+def chromium_run(url, args, out, name):
+    state = tempfile.mkdtemp(prefix="chromium-perf-")
+    # (The same size, drawing on the processor as Solar does here, and not saying it is a headless one: sites answer that with other pages.)
+    # (Without the session bus: Chromium moves its first process to a group of its own through it, out of the one that is measured.)
+    command = ["env", "DBUS_SESSION_BUS_ADDRESS=disabled:", args.chromium, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir=" + state, "--window-size=1280,800", "--remote-debugging-port=0",
+               "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36", url]
+    result = observed(command, dict(os.environ), os.path.join(out, "logs", name + ".chromium.log"), args.seconds,
+                      "chromeperf-%d-%s" % (os.getpid(), hashlib.sha1(name.encode()).hexdigest()[:10]))
+    shutil.rmtree(state, ignore_errors=True)
+    return result
+
+
+def buckets_of(data_path):
+    """The shares of the page process's samples (the process with the most of them in style, layout and script)."""
+    if not os.path.exists(data_path) or os.path.getsize(data_path) == 0:
+        return None
+    report = subprocess.run(["perf", "report", "-i", data_path, "--stdio", "-n", "--no-children", "--sort", "pid,dso,sym", "--percent-limit", "0.02"],
+                            capture_output=True, text=True, errors="replace").stdout
+    by_process = collections.defaultdict(collections.Counter)
+    for line in report.splitlines():
+        m = PERF_LINE.match(line)
+        if m:
+            by_process[m.group(2)][bucket_of(m.group(3), m.group(4))] += int(m.group(1))
+    if not by_process:
+        return None
+    engine = ("style", "layout", "js run", "js compile", "js gc")
+    page = max(by_process.values(), key=lambda c: sum(c[k] for k in engine))
+    total = sum(page.values())
+    return {name: round(count * 100.0 / total, 1) for name, count in page.most_common()}
+
+
+def perf_one(site, args, out):
+    url, name = site["url"], name_of(site["url"])
+    return {"url": url, "kind": site["kind"], "name": name, "solar": solar_run(url, args, out, name, True), "chromium": chromium_run(url, args, out, name)}
+
+
+def less(value, base):
+    return None if value is None else max(value - base, 0.0)
+
+
+def perf_summary(data, out):
+    results, base = data["results"], data["blank"]
+    rows = []
+    for r in results:
+        s, c = r["solar"], r["chromium"]
+        # (What each takes to be there with an empty page is taken off: it is the cost of the site that is compared. A floor keeps a tiny page from giving a huge ratio.)
+        sc, cc = less(s["cpu_s"], base["solar"]["cpu_s"] or 0), less(c["cpu_s"], base["chromium"]["cpu_s"] or 0)
+        ratio = None if sc is None or cc is None else (sc + 0.3) / (cc + 0.3)
+        rows.append((r, sc, cc, ratio))
+    comparable = [row for row in rows if row[0]["solar"]["status"] == "ok" and row[3] is not None]
+    lines = ["# Speed of %d sites (%d s watched each)\n" % (len(results), data["seconds"])]
+    if comparable:
+        ratios = sorted(row[3] for row in comparable)
+        lines.append("Processor time against Chromium (%d sites that drew a page): median %.1f times, 90th percentile %.1f times.\n" % (len(ratios), ratios[len(ratios) // 2], ratios[int(len(ratios) * 0.9)]))
+    restless = [row for row in comparable if row[0]["solar"]["quiet_s"] is None]
+    lines.append("Never fell quiet: %d in Solar, %d in Chromium.\n" % (len(restless), sum(1 for row in comparable if row[0]["chromium"]["quiet_s"] is None)))
+
+    totals, counted = collections.Counter(), 0
+    for r, sc, cc, ratio in comparable:
+        if r.get("buckets") and sc:
+            counted += 1
+            for name, share in r["buckets"].items():
+                totals[name] += share * sc / 100.0  # (weighted by the processor time of the site)
+    if totals:
+        lines.append("\n## Where the page process's time goes (%d sites, weighted by processor time)\n\n| Part | Share | Seconds |\n|---|---:|---:|" % counted)
+        for name, secs in totals.most_common():
+            lines.append("| %s | %.1f%% | %.0f |" % (name, secs * 100.0 / sum(totals.values()), secs))
+
+    def table(title, chosen):
+        lines.append("\n## %s\n\n| Site | Solar CPU s | Chromium CPU s | Times | Quiet s (Solar / Chromium) | Peak MB (S / C) | Top parts |\n|---|---:|---:|---:|---|---|---|" % title)
+        for r, sc, cc, ratio in chosen:
+            s, c = r["solar"], r["chromium"]
+            parts = ", ".join("%s %d%%" % (k, v) for k, v in list((r.get("buckets") or {}).items())[:3])
+            quiet = lambda v: "never" if v is None else v
+            lines.append("| %s | %s | %s | %s | %s / %s | %s / %s | %s |" % (r["url"], "" if sc is None else "%.1f" % sc, "" if cc is None else "%.1f" % cc,
+                                                                            "" if ratio is None else "%.1f" % ratio, quiet(s["quiet_s"]), quiet(c["quiet_s"]), s["peak_mb"], c["peak_mb"], parts))
+
+    table("Worst against Chromium", sorted(comparable, key=lambda row: -row[3])[:25])
+    table("Most processor time in Solar", sorted(comparable, key=lambda row: -(row[1] or 0))[:20])
+    table("Never quiet in Solar", restless)
+    table("Not compared (Solar drew no page)", [row for row in rows if row[0]["solar"]["status"] != "ok"])
+    text = "\n".join(lines) + "\n"
+    with open(os.path.join(out, "perf.md"), "w", encoding="utf-8") as f:
+        f.write(text)
+    return text
+
+
+def command_perf(args):
+    sites = read_sites(args.sites)
+    if args.only:
+        sites = [s for s in sites if args.only in s["url"] or args.only == s["kind"]]
+    if args.limit:
+        sites = sites[: args.limit]
+    out = args.out or os.path.join(ROOT, "build", "crawl", "perf-" + datetime.datetime.now().strftime("%Y-%m-%d-%H%M"))
+    for part in ("logs", "shots", "perf"):
+        os.makedirs(os.path.join(out, part), exist_ok=True)
+    with open(os.path.join(out, "settings.conf"), "w") as f:
+        f.write("tabs=top\ntheme=light\n")
+    print("%d sites, %d at a time, %s" % (len(sites), args.jobs, out), flush=True)
+    blank = {"solar": solar_run("about:blank", args, out, "blank", False), "chromium": chromium_run("about:blank", args, out, "blank")}
+    print("empty page: solar %s s, chromium %s s" % (blank["solar"]["cpu_s"], blank["chromium"]["cpu_s"]), flush=True)
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [pool.submit(perf_one, s, args, out) for s in sites]
+        for future in concurrent.futures.as_completed(futures):
+            r = future.result()
+            results.append(r)
+            print("%3d/%d %-10s solar %5s s  chromium %5s s  %s" % (len(results), len(sites), r["solar"]["status"], r["solar"]["cpu_s"], r["chromium"]["cpu_s"], r["url"]), flush=True)
+    order = {s["url"]: i for i, s in enumerate(sites)}
+    results.sort(key=lambda r: order[r["url"]])
+    # (Read afterwards: reading a recording takes processor time that the sites still being watched would lose.)
+    print("reading the recordings", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for r, buckets in zip(results, pool.map(lambda r: buckets_of(os.path.join(out, "perf", r["name"] + ".data")), results)):
+            r["buckets"] = buckets
+    data = {"seconds": args.seconds, "blank": blank, "results": results}
+    with open(os.path.join(out, "perf.json"), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    perf_summary(data, out)
+    print("written: %s/perf.md" % out)
+
+
+def command_perf_report(args):
+    print(perf_summary(json.load(open(os.path.join(args.dir, "perf.json"), encoding="utf-8")), args.dir))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -281,8 +532,19 @@ def main():
     compare = sub.add_parser("compare")
     compare.add_argument("old")
     compare.add_argument("new")
+    perf = sub.add_parser("perf")
+    perf.add_argument("--sites", default=os.path.join(ROOT, "tools", "crawl", "sites.txt"))
+    perf.add_argument("--out")
+    perf.add_argument("--only", help="a part of an address, or a kind")
+    perf.add_argument("--limit", type=int)
+    perf.add_argument("--jobs", type=int, default=2)
+    perf.add_argument("--seconds", type=int, default=20, help="how long each site is watched")
+    perf.add_argument("--solar", default=os.path.join(ROOT, "solar"))
+    perf.add_argument("--chromium", default="chromium")
+    perf_report = sub.add_parser("perf-report")
+    perf_report.add_argument("dir")
     args = parser.parse_args()
-    {"run": command_run, "report": command_report, "compare": command_compare}[args.command](args)
+    {"run": command_run, "report": command_report, "compare": command_compare, "perf": command_perf, "perf-report": command_perf_report}[args.command](args)
 
 
 if __name__ == "__main__":
