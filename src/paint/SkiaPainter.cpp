@@ -457,16 +457,21 @@ struct SkiaPainter::Impl {
   // A frame in planes becomes textures whose colors the GPU makes as it draws; without a GPU (or if that fails) it is drawn from B G R A.
   static sk_sp<SkImage> VideoImage(SkCanvas& canvas, const std::shared_ptr<const media::VideoFrame>& frame) {
     const int w = frame->width, h = frame->height;
-    if (frame->format == media::VideoFrame::Format::I420 && canvas.recordingContext() && frame->pixels.size() == media::VideoFrame::Bytes(frame->format, w, h)) {
+    if (frame->format != media::VideoFrame::Format::Bgra && canvas.recordingContext() && frame->pixels.size() == media::VideoFrame::Bytes(frame->format, w, h)) {
       const int cw = (w + 1) / 2, ch = (h + 1) / 2;
       SkYUVColorSpace colors = frame->fullRange ? kJPEG_Full_SkYUVColorSpace : kRec601_Limited_SkYUVColorSpace;
       if (frame->matrix == media::VideoFrame::Matrix::Bt709) colors = frame->fullRange ? kRec709_Full_SkYUVColorSpace : kRec709_Limited_SkYUVColorSpace;
       if (frame->matrix == media::VideoFrame::Matrix::Bt2020) colors = frame->fullRange ? kBT2020_8bit_Full_SkYUVColorSpace : kBT2020_8bit_Limited_SkYUVColorSpace;
-      const SkYUVAInfo info({w, h}, SkYUVAInfo::PlaneConfig::kY_U_V, SkYUVAInfo::Subsampling::k420, colors);
+      const bool nv12 = frame->format == media::VideoFrame::Format::Nv12;
+      const SkYUVAInfo info({w, h}, nv12 ? SkYUVAInfo::PlaneConfig::kY_UV : SkYUVAInfo::PlaneConfig::kY_U_V, SkYUVAInfo::Subsampling::k420, colors);
       const SkImageInfo luma = SkImageInfo::Make(w, h, kGray_8_SkColorType, kOpaque_SkAlphaType), chroma = SkImageInfo::Make(cw, ch, kGray_8_SkColorType, kOpaque_SkAlphaType);
       const uint8_t* y = frame->pixels.data();
       const uint8_t* u = y + static_cast<size_t>(w) * h;
-      const SkPixmap planes[SkYUVAInfo::kMaxPlanes] = {{luma, y, static_cast<size_t>(w)}, {chroma, u, static_cast<size_t>(cw)}, {chroma, u + static_cast<size_t>(cw) * ch, static_cast<size_t>(cw)}, {}};
+      SkPixmap planes[SkYUVAInfo::kMaxPlanes] = {{luma, y, static_cast<size_t>(w)}, {chroma, u, static_cast<size_t>(cw)}, {chroma, u + static_cast<size_t>(cw) * ch, static_cast<size_t>(cw)}, {}};
+      if (nv12) {
+        planes[1] = SkPixmap(SkImageInfo::Make(cw, ch, kR8G8_unorm_SkColorType, kOpaque_SkAlphaType), u, static_cast<size_t>(cw) * 2);
+        planes[2] = SkPixmap();
+      }
       if (sk_sp<SkImage> image = SkImages::TextureFromYUVAPixmaps(canvas.recordingContext(), SkYUVAPixmaps::FromExternalPixmaps(info, planes))) return image;
     }
     const uint8_t* bgra = frame->Bgra();

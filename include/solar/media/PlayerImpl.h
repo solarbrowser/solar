@@ -7,6 +7,7 @@
  */
 
 #include "solar/media/Player.h"
+#include "solar/media/Hardware.h"
 
 #include "FfmpegApi.h"
 #include "MseInternal.h"
@@ -88,6 +89,8 @@ struct Player::Impl {
   AVIOContext* io = nullptr;
   AVCodecContext* vctx = nullptr;
   AVCodecContext* actx = nullptr;
+  // The video's decoder on the card, where there is one: the packets go to it and not to vctx, which is there for when it fails.
+  std::unique_ptr<HardwareDecoder> card;
   int vIndex = -1, aIndex = -1;
   SwsContext* sws = nullptr;
   SwrContext* swr = nullptr;
@@ -268,6 +271,7 @@ struct Player::Impl {
     if (aIndex >= 0 && !openCodec(aIndex, actx)) aIndex = -1;
     if (vIndex < 0 && aIndex < 0) return false;
     if (vIndex >= 0) vTb = fmt->streams[vIndex]->time_base;
+    if (vIndex >= 0) card = MakeHardwareDecoder(*fmt->streams[vIndex]->codecpar, vTb);
     if (aIndex >= 0) aTb = fmt->streams[aIndex]->time_base;
     // (Streams that are not played are not read.)
     for (unsigned i = 0; i < fmt->nb_streams; ++i) {
@@ -355,6 +359,7 @@ struct Player::Impl {
     ioPos = ioPos;  // (the demuxer asks for where it wants to read)
     g_api.av_seek_frame(fmt, -1, static_cast<int64_t>(target * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
     if (vctx) g_api.avcodec_flush_buffers(vctx);
+    if (card) card->Flush();
     if (actx) g_api.avcodec_flush_buffers(actx);
     if (swr) {
       // (the resampler keeps a tail of the sound that was before)
@@ -386,11 +391,12 @@ struct Player::Impl {
                   : frame->colorspace == AVCOL_SPC_UNSPECIFIED && frame->height >= 720 ? VideoFrame::Matrix::Bt709
                                                                                       : VideoFrame::Matrix::Bt601;
     out->fullRange = frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P;
-    if (PlanarFrames() && (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
-      out->format = VideoFrame::Format::I420;
+    const bool nv12 = frame->format == AV_PIX_FMT_NV12;
+    if (PlanarFrames() && (nv12 || frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
+      out->format = nv12 ? VideoFrame::Format::Nv12 : VideoFrame::Format::I420;
       out->pixels.reserve(VideoFrame::Bytes(out->format, frame->width, frame->height));
-      for (int plane = 0; plane < 3; ++plane) {
-        const int w = plane ? (frame->width + 1) / 2 : frame->width, h = plane ? (frame->height + 1) / 2 : frame->height;
+      for (int plane = 0; plane < (nv12 ? 2 : 3); ++plane) {
+        const int w = !plane ? frame->width : nv12 ? (frame->width + 1) / 2 * 2 : (frame->width + 1) / 2, h = plane ? (frame->height + 1) / 2 : frame->height;
         const uint8_t* row = frame->data[plane];
         for (int y = 0; y < h; ++y, row += frame->linesize[plane]) out->pixels.insert(out->pixels.end(), row, row + w);
       }
@@ -568,6 +574,21 @@ struct Player::Impl {
   }
 
   // Frames out of a decoder.
+  // A packet (null: the end) to the video's decoder.
+  void DecodeVideo(const AVPacket* packet) {
+    if (card) {
+      const bool good = card->Decode(packet, [this](AVFrame* frame) {
+        if (!Stopping()) HandleVideo(frame);
+      });
+      if (good) return;
+      // The card gave up: software takes over, from the key picture before where the playing is.
+      card.reset();
+      std::lock_guard lock(m);
+      if (!seekTo) seekTo = SeekRequest{ClockLocked(), true};
+      return;
+    }
+    if (g_api.avcodec_send_packet(vctx, packet) >= 0) Drain(vctx, true);
+  }
   void Drain(AVCodecContext* ctx, bool video) {
     AVFrame* frame = g_api.av_frame_alloc();
     for (;;) {
@@ -622,7 +643,7 @@ struct Player::Impl {
       if (r == AVERROR_EXIT) continue;  // (a seek or a stop wants this thread)
       if (r < 0) {
         if (r == AVERROR_EOF || fmt->pb->eof_reached) {
-          if (vctx) { g_api.avcodec_send_packet(vctx, nullptr); Drain(vctx, true); }
+          if (vctx) DecodeVideo(nullptr);
           if (actx) { g_api.avcodec_send_packet(actx, nullptr); Drain(actx, false); }
           if (seeking.active) FinishSeek();
           std::lock_guard lock(m);
@@ -644,7 +665,7 @@ struct Player::Impl {
         continue;
       }
       if (packet->stream_index == vIndex && vctx) {
-        if (g_api.avcodec_send_packet(vctx, packet) >= 0) Drain(vctx, true);
+        DecodeVideo(packet);
       } else if (packet->stream_index == aIndex && actx) {
         if (g_api.avcodec_send_packet(actx, packet) >= 0) Drain(actx, false);
       }

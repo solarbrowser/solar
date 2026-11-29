@@ -35,6 +35,7 @@ bool Player::Impl::OpenDecoder(int kind, const std::shared_ptr<MseCodec>& codec)
     return false;
   }
   (kind == 0 ? vTb : aTb) = kind == 0 ? codec->vtb : codec->atb;
+  if (kind == 0) card = MakeHardwareDecoder(*parameters, codec->vtb);
   return true;
 }
 
@@ -83,6 +84,7 @@ void Player::Impl::BeginSeekMse(SeekRequest request) {
   seeking.candidate = nullptr;
   videoDoneWaitingAudio = false;
   if (vctx) g_api.avcodec_flush_buffers(vctx);
+  if (card) card->Flush();
   if (actx) g_api.avcodec_flush_buffers(actx);
   if (swr) {
     g_api.swr_free(&swr);
@@ -208,10 +210,7 @@ void Player::Impl::RunMse() {
       const bool noMore = !gapV && !gapA;
       if (mse->ended() && noMore) {
         // The page said the end: what is decoded is played out.
-        if (vctx) {
-          g_api.avcodec_send_packet(vctx, nullptr);
-          Drain(vctx, true);
-        }
+        if (vctx) DecodeVideo(nullptr);
         if (actx) {
           g_api.avcodec_send_packet(actx, nullptr);
           Drain(actx, false);
@@ -251,7 +250,8 @@ void Player::Impl::RunMse() {
       curCodec[kind] = packet.codec;
     }
     AVCodecContext* ctx = kind == 0 ? vctx : actx;
-    if (ctx && g_api.avcodec_send_packet(ctx, packet.packet.get()) >= 0) Drain(ctx, kind == 0);
+    if (ctx && kind == 0) DecodeVideo(packet.packet.get());
+    else if (ctx && g_api.avcodec_send_packet(ctx, packet.packet.get()) >= 0) Drain(ctx, false);
     cursor[kind] = packet.dts;
     Notify();
   }

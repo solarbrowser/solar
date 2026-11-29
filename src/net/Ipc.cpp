@@ -250,12 +250,14 @@ bool Channel::SendRaw(uint8_t type, std::string_view bytes, int fd) {
   if (bytes.size() > kMaxMessage) return false;
   std::lock_guard<std::mutex> lock(sendMutex_);
   if (fd_ < 0) return false;
-  std::string frame;
-  frame.reserve(5 + bytes.size());
   const uint32_t size = static_cast<uint32_t>(bytes.size());
+  std::string frame;
+  // (A large message with no descriptor, a picture of a video, is sent from where it is: a copy of it would be megabytes made and given back for every one.)
+  const bool apart = fd < 0 && bytes.size() > (size_t{64} << 10);
+  frame.reserve(apart ? 5 : 5 + bytes.size());
   for (int i = 0; i < 4; ++i) frame.push_back(static_cast<char>((size >> (8 * i)) & 0xFF));
   frame.push_back(static_cast<char>(type));
-  frame.append(bytes);
+  if (!apart) frame.append(bytes);
   size_t sent = 0;
   while (sent < frame.size()) {
     ssize_t n;
@@ -282,6 +284,14 @@ bool Channel::SendRaw(uint8_t type, std::string_view bytes, int fd) {
       return false;
     }
     sent += static_cast<size_t>(n);
+  }
+  for (size_t at = 0; apart && at < bytes.size();) {
+    const ssize_t n = ::send(fd_, bytes.data() + at, bytes.size() - at, MSG_NOSIGNAL);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    at += static_cast<size_t>(n);
   }
   return true;
 }

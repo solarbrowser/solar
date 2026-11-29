@@ -28,6 +28,7 @@ enum class FromGpu : uint8_t { Drawn = 32, Failed = 33 };
 enum class Control : uint8_t {
   NewClient = 1,    // a page's connection (sent with its descriptor; the bytes are the page's token)
   NewGlClient = 4,  // a page's connection for WebGL (sent with its descriptor, and the same token: what is of the page is found by it)
+  NewVideoClient = 5,  // a page's connection for decoding video on the card (sent with its descriptor)
   Ready = 2,      // (from the GPU) it can draw: the name of the GPU
   Unavailable = 3,  // (from the GPU) it cannot: why
 };

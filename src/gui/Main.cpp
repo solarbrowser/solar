@@ -77,6 +77,7 @@
 #include "solar/gui/RemoteStorage.h"
 #include "solar/gui/GpuProcess.h"
 #include "solar/gui/RemoteGl.h"
+#include "solar/gui/VideoDecode.h"
 #include "solar/paint/GlRuntime.h"
 #include "solar/gui/Services.h"
 #include "solar/gui/Chrome.h"
@@ -1368,12 +1369,14 @@ solar::gui::SandboxPolicy RendererPolicy(const std::string& given) {
 
 // The renderer as a process of its own: the program started again with its two connections (the window's and the network's) as descriptors 3 and 4, and nothing else of the browser's
 // (every other descriptor is closed for it). It ends when the browser does.
-pid_t SpawnRenderer(int windowFd, int networkFd, int gpuFd, int glFd, const std::string& url) {
+pid_t SpawnRenderer(int windowFd, int networkFd, int gpuFd, int glFd, int videoFd, const std::string& url) {
   const std::string selfPath = solar::gui::ExecutablePath();
   if (selfPath.empty()) return -1;
   const char* self = selfPath.c_str();
   // (The descriptors are moved out of the way of 3 and 4 first, so that putting them there does not close one of them.)
   const int high1 = ::fcntl(windowFd, F_DUPFD_CLOEXEC, 10), high2 = ::fcntl(networkFd, F_DUPFD_CLOEXEC, 10), high3 = gpuFd >= 0 ? ::fcntl(gpuFd, F_DUPFD_CLOEXEC, 10) : -1, high4 = glFd >= 0 ? ::fcntl(glFd, F_DUPFD_CLOEXEC, 10) : -1;
+  // (Only with the one before it: what is below the highest descriptor kept is kept, so none may be left to be something of the browser's.)
+  const int high5 = videoFd >= 0 && high4 >= 0 ? ::fcntl(videoFd, F_DUPFD_CLOEXEC, 10) : -1;
   if (high1 < 0 || high2 < 0) return -1;
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -1381,17 +1384,19 @@ pid_t SpawnRenderer(int windowFd, int networkFd, int gpuFd, int glFd, const std:
   posix_spawn_file_actions_adddup2(&actions, high2, 4);
   if (high3 >= 0) posix_spawn_file_actions_adddup2(&actions, high3, 5);
   if (high4 >= 0) posix_spawn_file_actions_adddup2(&actions, high4, 6);
+  if (high5 >= 0) posix_spawn_file_actions_adddup2(&actions, high5, 7);
   std::vector<std::string> words = {"solar", "--renderer", url};
   std::vector<char*> arguments;
   for (std::string& word : words) arguments.push_back(word.data());
   arguments.push_back(nullptr);
   pid_t child = -1;
-  const int status = solar::gui::SpawnKeepingOnly(&child, self, &actions, high4 >= 0 ? 7 : high3 >= 0 ? 6 : 5, arguments.data());
+  const int status = solar::gui::SpawnKeepingOnly(&child, self, &actions, high5 >= 0 ? 8 : high4 >= 0 ? 7 : high3 >= 0 ? 6 : 5, arguments.data());
   posix_spawn_file_actions_destroy(&actions);
   ::close(high1);
   ::close(high2);
   if (high3 >= 0) ::close(high3);
   if (high4 >= 0) ::close(high4);
+  if (high5 >= 0) ::close(high5);
   return status == 0 ? child : -1;
 }
 
@@ -1449,6 +1454,9 @@ int main(int argc, char** argv) {
     const int glFd = ::fcntl(6, F_GETFD) >= 0 ? 6 : -1;
     // (WebGL is run by the GPU's process where there is one: this process has no GPU.)
     if (glFd >= 0) solar::paint::gl::SetBackend(solar::gui::MakeRemoteGlBackend(glFd).release());
+    // (So is the decoding of video; SOLAR_VIDEO_DECODE=software keeps it here.)
+    const char* decode = std::getenv("SOLAR_VIDEO_DECODE");
+    if (gpuFd >= 0 && ::fcntl(7, F_GETFD) >= 0 && !(decode && std::strcmp(decode, "software") == 0)) solar::media::SetHardwareDecoderFactory(solar::gui::MakeRemoteVideoDecoderFactory(7));
     return RendererMain(3, 4, argc > 2 ? 2 : 1, pageArguments, true, gpuFd);
   }
   if (argc >= 2 && std::strcmp(argv[1], "--gpu") == 0) return solar::gui::GpuMain(3);
@@ -1485,13 +1493,14 @@ int main(int argc, char** argv) {
   }
   solar::gui::Launcher launcher;
   launcher.start = [&](int windowFd, int networkFd, const std::string& url) -> long {
-    int glFd = -1;
-    const int gpuFd = gpuHost ? gpuHost->NewClient(&glFd) : -1;
-    const pid_t child = SpawnRenderer(windowFd, networkFd, gpuFd, glFd, url);
+    int glFd = -1, videoFd = -1;
+    const int gpuFd = gpuHost ? gpuHost->NewClient(&glFd, &videoFd) : -1;
+    const pid_t child = SpawnRenderer(windowFd, networkFd, gpuFd, glFd, videoFd, url);
     ::close(windowFd);
     ::close(networkFd);
     if (gpuFd >= 0) ::close(gpuFd);
     if (glFd >= 0) ::close(glFd);
+    if (videoFd >= 0) ::close(videoFd);
     return child;
   };
   launcher.finish = [](long child) -> int {

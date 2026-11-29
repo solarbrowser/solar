@@ -25,8 +25,8 @@ class GpuHost {
   GpuHost& operator=(const GpuHost&) = delete;
 
   // A new page's connection: the page's end of it (the other is the GPU's), or -1.
-  // `glFd`, if given, is the page's connection for WebGL (-1 where there is none).
-  int NewClient(int* glFd = nullptr);
+  // `glFd`, if given, is the page's connection for WebGL (-1 where there is none), `videoFd` likewise the one for decoding video.
+  int NewClient(int* glFd = nullptr, int* videoFd = nullptr);
   // The name of the GPU.
   const std::string& renderer() const;
 

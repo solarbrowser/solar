@@ -18,7 +18,7 @@ std::unique_ptr<GpuHost> GpuHost::Start(std::string* why) {
 }
 GpuHost::GpuHost() {}
 GpuHost::~GpuHost() {}
-int GpuHost::NewClient(int*) { return -1; }
+int GpuHost::NewClient(int*, int*) { return -1; }
 const std::string& GpuHost::renderer() const {
   static const std::string none;
   return none;
@@ -54,6 +54,7 @@ const std::string& GpuHost::renderer() const {
 #include "solar/gui/GlWire.h"
 #include "solar/gui/GpuWire.h"
 #include "solar/gui/Sandbox.h"
+#include "solar/gui/VideoDecode.h"
 #include "solar/net/Ipc.h"
 #include "solar/paint/GlRuntime.h"
 #include "solar/paint/ListCodec.h"
@@ -432,6 +433,9 @@ SandboxPolicy GpuPolicy() {
   }
   // (The system calls a driver makes besides the page's: asking who the process is, its scheduling priorities, a link and a directory for its caches.)
   for (int number : {SYS_getresuid, SYS_getresgid, SYS_sched_get_priority_max, SYS_sched_get_priority_min, SYS_symlink, SYS_chmod}) policy.extraSystemCalls.push_back(number);
+  // (What the driver's video decoder asks besides: its threads' priorities and scheduling, where its memory is to come from, and a unix socket of its own that it names (an abstract
+  // one, which is of the process's own network namespace: nothing outside finds it).)
+  for (int number : {SYS_setpriority, SYS_sched_getparam, SYS_sched_getscheduler, SYS_get_mempolicy, SYS_bind, SYS_listen, SYS_getpriority}) policy.extraSystemCalls.push_back(number);
   policy.anyIoctl = true;
   policy.unixSockets = true;
   // (The NVIDIA driver runs this when its device links are not as it likes; as shut in as the process is, it can do nothing the process cannot.)
@@ -515,6 +519,8 @@ int GpuMain(int controlFd) {
       clients.emplace_back([&raster, fd, pageToken, &fonts] { Serve(*raster, fd, pageToken, fonts); });
     } else if (static_cast<gpu::Control>(type) == gpu::Control::NewGlClient && fd >= 0) {
       clients.emplace_back([fd, pageToken] { ServeGl(fd, pageToken); });
+    } else if (static_cast<gpu::Control>(type) == gpu::Control::NewVideoClient && fd >= 0) {
+      clients.emplace_back([fd] { ServeVideo(fd); });
     } else if (fd >= 0) {
       ::close(fd);
     }
@@ -603,7 +609,7 @@ std::unique_ptr<GpuHost> GpuHost::Start(std::string* why) {
   return host;
 }
 
-int GpuHost::NewClient(int* glFd) {
+int GpuHost::NewClient(int* glFd, int* videoFd) {
   std::lock_guard<std::mutex> lock(impl_->clientMutex);
   // (What names a page to the GPU's process: not to be guessed by another.)
   static std::random_device device;
@@ -617,6 +623,15 @@ int GpuHost::NewClient(int* glFd) {
       if (impl_->control->SendRaw(static_cast<uint8_t>(gpu::Control::NewGlClient), tokenBytes.bytes(), gl.first)) *glFd = gl.second;
       else ::close(gl.second);
       ::close(gl.first);
+    }
+  }
+  if (videoFd) {
+    *videoFd = -1;
+    const auto video = net::ipc::Channel::MakePair();
+    if (video.first >= 0) {
+      if (impl_->control->SendRaw(static_cast<uint8_t>(gpu::Control::NewVideoClient), tokenBytes.bytes(), video.first)) *videoFd = video.second;
+      else ::close(video.second);
+      ::close(video.first);
     }
   }
   const auto pair = net::ipc::Channel::MakePair();

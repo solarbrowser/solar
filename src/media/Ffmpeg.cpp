@@ -5,6 +5,7 @@
  */
 
 #include "solar/media/FfmpegApi.h"
+#include "solar/media/Hardware.h"
 #include "solar/media/Player.h"
 
 #include <atomic>
@@ -95,6 +96,19 @@ namespace {
 std::atomic<bool> g_planarFrames{false};
 }  // namespace
 
+namespace {
+HardwareDecoderFactory& CardFactory() {
+  static HardwareDecoderFactory factory;
+  return factory;
+}
+}  // namespace
+
+void SetHardwareDecoderFactory(HardwareDecoderFactory factory) { CardFactory() = std::move(factory); }
+std::unique_ptr<HardwareDecoder> MakeHardwareDecoder(const AVCodecParameters& parameters, AVRational timeBase) {
+  // (The card's pictures are for a drawer that has the card: without one, converting them would cost what they saved.)
+  return CardFactory() && PlanarFrames() ? CardFactory()(parameters, timeBase) : nullptr;
+}
+
 void SetPlanarFrames(bool planar) { g_planarFrames = planar; }
 bool PlanarFrames() { return g_planarFrames; }
 
@@ -108,13 +122,14 @@ const uint8_t* VideoFrame::Bgra() const {
   if (format == Format::Bgra) return pixels.data();
   std::call_once(convert_, [this] {
     if (!LoadFfmpeg()) return;
-    SwsContext* sws = g_api.sws_getCachedContext(nullptr, width, height, AV_PIX_FMT_YUV420P, width, height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    SwsContext* sws = g_api.sws_getCachedContext(nullptr, width, height, format == Format::Nv12 ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P, width, height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!sws) return;
     SetSourceColors(sws, matrix, fullRange);
+    const bool nv12 = format == Format::Nv12;
     const int half = (width + 1) / 2;
     const uint8_t* u = pixels.data() + static_cast<size_t>(width) * height;
-    const uint8_t* from[4] = {pixels.data(), u, u + static_cast<size_t>(half) * ((height + 1) / 2), nullptr};
-    const int fromStride[4] = {width, half, half, 0};
+    const uint8_t* from[4] = {pixels.data(), u, nv12 ? nullptr : u + static_cast<size_t>(half) * ((height + 1) / 2), nullptr};
+    const int fromStride[4] = {width, nv12 ? half * 2 : half, nv12 ? 0 : half, 0};
     converted_.resize(Bytes(Format::Bgra, width, height));
     uint8_t* to[4] = {converted_.data(), nullptr, nullptr, nullptr};
     const int toStride[4] = {width * 4, 0, 0, 0};

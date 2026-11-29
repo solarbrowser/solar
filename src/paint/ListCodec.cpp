@@ -97,6 +97,14 @@ class Reader {
     pos_ += size;
     return out;
   }
+  // The same, left where it is (good for as long as what is read).
+  std::string_view View(size_t limit = size_t{1} << 28) {
+    const uint32_t size = U32();
+    if (!ok_ || size > Left() || size > limit) { ok_ = false; return {}; }
+    const std::string_view out = std::string_view(bytes_).substr(pos_, size);
+    pos_ += size;
+    return out;
+  }
   // A count of things that each take at least `each` bytes: one that could not be there is not one.
   uint32_t Count(size_t each) {
     const uint32_t n = U32();
@@ -504,8 +512,8 @@ std::vector<EncodedMessage> ListEncoder::Dynamic() {
           (!video.sentAny || frame->serial != video.sentSerial)) {
         Writer w;
         w.U64(video.id);
-        const bool planar = frame->format == media::VideoFrame::Format::I420;
-        w.U8(planar ? 2 : 0);
+        const bool planar = frame->format != media::VideoFrame::Format::Bgra;
+        w.U8(!planar ? 0 : frame->format == media::VideoFrame::Format::I420 ? 2 : 3);
         w.U32(static_cast<uint32_t>(frame->width)); w.U32(static_cast<uint32_t>(frame->height));
         w.U64(frame->serial);
         if (planar) {
@@ -627,12 +635,13 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
       const uint8_t kind = r.U8();
       const uint32_t width = r.U32(), height = r.U32();
       const uint64_t serial = r.U64();
-      // (Kind 0: a video's frame in B G R A; 1: a canvas; 2: a video's frame in planes, which says how its colors are made.)
-      const uint8_t matrix = kind == 2 ? r.U8() : 0;
-      const bool fullRange = kind == 2 && r.Bool();
-      std::string pixels = r.String(size_t{256} << 20);
-      const media::VideoFrame::Format format = kind == 2 ? media::VideoFrame::Format::I420 : media::VideoFrame::Format::Bgra;
-      if (!r.ok() || id == 0 || kind > 2 || matrix > static_cast<uint8_t>(media::VideoFrame::Matrix::Bt2020) || width == 0 || height == 0 || width > kMostPixels || height > kMostPixels ||
+      // (Kind 0: a video's frame in B G R A; 1: a canvas; 2 and 3: a video's frame in planes (I420, NV12), which says how its colors are made.)
+      const bool planar = kind == 2 || kind == 3;
+      const uint8_t matrix = planar ? r.U8() : 0;
+      const bool fullRange = planar && r.Bool();
+      const std::string_view pixels = r.View(size_t{256} << 20);
+      const media::VideoFrame::Format format = kind == 2 ? media::VideoFrame::Format::I420 : kind == 3 ? media::VideoFrame::Format::Nv12 : media::VideoFrame::Format::Bgra;
+      if (!r.ok() || id == 0 || kind > 3 || matrix > static_cast<uint8_t>(media::VideoFrame::Matrix::Bt2020) || width == 0 || height == 0 || width > kMostPixels || height > kMostPixels ||
           pixels.size() != media::VideoFrame::Bytes(format, static_cast<int>(width), static_cast<int>(height))) return false;
       if (kind != 1) {
         auto frame = std::make_shared<media::VideoFrame>();

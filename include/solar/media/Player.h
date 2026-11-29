@@ -91,8 +91,9 @@ class ByteStream {
 
 // One picture of a video, opaque. Bgra: B, G, R, A in a byte each (the byte order of the platform's N32 on little-endian machines). I420: the picture as most decoders give it,
 // a plane of Y and then one of U and one of V at half the size each way (rounded up), for a drawer that has the GPU to make the colors.
+// Nv12: as a card's decoder gives it, the same with U and V in one plane, by turns.
 struct VideoFrame {
-  enum class Format : uint8_t { Bgra, I420 };
+  enum class Format : uint8_t { Bgra, I420, Nv12 };
   enum class Matrix : uint8_t { Bt601, Bt709, Bt2020 };
   int width = 0, height = 0;  // in pixels
   Format format = Format::Bgra;

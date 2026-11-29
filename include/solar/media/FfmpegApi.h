@@ -43,6 +43,8 @@ namespace solar::media {
   X(avutil, av_malloc) X(avutil, av_freep) X(avutil, av_frame_alloc) X(avutil, av_frame_free) X(avutil, av_frame_unref)  \
   X(avutil, av_frame_clone) X(avutil, av_channel_layout_default) X(avutil, av_channel_layout_copy)                        \
   X(avutil, av_channel_layout_uninit)                                                                                      \
+  X(avcodec, avcodec_find_decoder_by_name) X(avutil, av_hwdevice_ctx_create) X(avutil, av_hwframe_transfer_data)          \
+  X(avutil, av_buffer_ref) X(avutil, av_buffer_unref)                                                                      \
   X(swscale, sws_getCachedContext) X(swscale, sws_scale) X(swscale, sws_freeContext)                                      \
   X(swscale, sws_getCoefficients) X(swscale, sws_setColorspaceDetails)                                                     \
   X(swresample, swr_alloc_set_opts2) X(swresample, swr_init) X(swresample, swr_free) X(swresample, swr_convert)           \
