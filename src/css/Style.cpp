@@ -1485,8 +1485,17 @@ std::unordered_map<dom::Element*, StyleEntry>& Cache() {
   return cache;
 }
 
+// The element's entry, made when there is none. (Entries leave the table only when it is emptied, which makes a new generation, and when their element is gone.)
+StyleEntry& EntryOf(dom::Element* element) {
+  if (element->styleEntry && element->styleEntryGeneration == g_cacheGeneration) return *static_cast<StyleEntry*>(element->styleEntry);
+  StyleEntry& entry = Cache()[element];
+  element->styleEntry = &entry;
+  element->styleEntryGeneration = g_cacheGeneration;
+  return entry;
+}
+
 void NoteUsesContainer(const dom::Element* element, bool evaluated) {
-  StyleEntry& entry = Cache()[const_cast<dom::Element*>(element)];
+  StyleEntry& entry = EntryOf(const_cast<dom::Element*>(element));
   entry.usesContainer = true;
   entry.containerEpoch = evaluated ? g_containerEpoch : 0;  // (not evaluated at all: stale at once)
 }
@@ -2027,7 +2036,7 @@ void Validate(dom::Element* element, StyleEntry& entry, uint64_t treeVersion) {
   dom::Element* parent = parentNode && parentNode->IsElement() ? const_cast<dom::Element*>(static_cast<const dom::Element*>(parentNode)) : nullptr;
   uint64_t parentEpoch = 0, parentCascade = 0, parentCustom = 0, parentStruct = 0;
   if (parent) {
-    StyleEntry& up = Cache()[parent];
+    StyleEntry& up = EntryOf(parent);
     Validate(parent, up, treeVersion);
     parentEpoch = up.inheritEpoch;
     parentCascade = up.cascadeEpoch;
@@ -2131,8 +2140,9 @@ void Validate(dom::Element* element, StyleEntry& entry, uint64_t treeVersion) {
     static std::map<std::pair<const Memo*, const Memo*>, Remade> remade;
     if (sharedFor != treeVersion || remade.size() > 100000) { remade.clear(); sharedFor = treeVersion; }
     std::shared_ptr<Memo> fresh;
-    if (parent && entry.plain.memo && entry.plain.memo.use_count() > 1 && !std::getenv("SOLAR_NO_REMADE_SHARING")) {
-      const auto key = std::make_pair(static_cast<const Memo*>(entry.plain.memo.get()), static_cast<const Memo*>(Cache()[parent].plain.memo.get()));
+    static const bool noRemadeSharing = std::getenv("SOLAR_NO_REMADE_SHARING") != nullptr;
+    if (parent && entry.plain.memo && entry.plain.memo.use_count() > 1 && !noRemadeSharing) {
+      const auto key = std::make_pair(static_cast<const Memo*>(entry.plain.memo.get()), static_cast<const Memo*>(EntryOf(parent).plain.memo.get()));
       const auto found = remade.find(key);
       if (found != remade.end()) fresh = found->second.fresh;
       else {
@@ -2330,6 +2340,8 @@ ElementStyle& StyleOf(dom::Element* element, const std::string& pseudo = "") {
     // (What was kept for elements that are gone: the entry of one is not small (the cascade, the memo), and it would stay until the cache is emptied, at sixty thousand of them.)
     std::vector<dom::Element*>& dead = dom::DeadElements();
     for (dom::Element* gone : dead) Cache().erase(gone);
+    // (An element made where a gone one was may already hold on to the entry under its address: see EntryOf.)
+    if (!dead.empty()) ++g_cacheGeneration;
     dead.clear();
   }
   if ((cachedStyleVersion != g_cacheVersion || Cache().size() > 60000 || g_clearDeferred) && g_styleHolds == 0) {
@@ -2393,7 +2405,7 @@ ElementStyle& StyleOf(dom::Element* element, const std::string& pseudo = "") {
       for (size_t i = 0; i < sheetsNow.size(); ++i) state.disabled[i] = sheetsNow[i]->disabled ? 1 : 0;
     }
   }
-  StyleEntry& entry = Cache()[element];
+  StyleEntry& entry = EntryOf(element);
   Validate(element, entry, treeVersion);
   const bool suppressed = AnimatedValuesSuppressed(), starting = StartingStyleFor(element, pseudo);
   ElementStyle& style = pseudo.empty() && !suppressed && !starting ? entry.plain : entry.others[(suppressed ? pseudo + "\x03" : pseudo) + (starting ? "\x04" : "")];
@@ -4891,12 +4903,12 @@ uint64_t StyleCacheVersion() { return g_cacheVersion; }
 
 uint64_t StyleEpochOf(dom::Element* element) {
   StyleOf(element);
-  return Cache()[element].epoch;
+  return EntryOf(element).epoch;
 }
 
 uint64_t StructEpochOf(dom::Element* element) {
   StyleOf(element);
-  return Cache()[element].structEpoch;
+  return EntryOf(element).structEpoch;
 }
 
 std::shared_ptr<void> SharedStyleToken(Quanta::Context&, dom::Element* element, const std::string& pseudo) {

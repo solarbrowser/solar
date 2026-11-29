@@ -442,6 +442,9 @@ struct Element : Node {
   }
   // Layout's style of the element (a BoxStyle) and what it was made from.
   std::shared_ptr<const void> layoutStyle;
+  // The element's entry in the table of styles (Style.cpp), and the generation of the table it is of: a style is asked for property by property, and each time was a look into the table.
+  void* styleEntry = nullptr;
+  uint64_t styleEntryGeneration = 0;
   // What the style it is made from was (the token of the styles that share what was worked out, and the language): a style made from the same is the same one, not another that is equal.
   std::shared_ptr<void> layoutToken;
   Name layoutLang;
