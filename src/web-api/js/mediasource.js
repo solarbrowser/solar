@@ -30,6 +30,8 @@
     const [mime, ...rest] = String(type).split(";");
     let codecs = "";
     for (const part of rest) { const m = /^\s*codecs\s*=\s*"?([^"]*)"?\s*$/i.exec(part); if (m) codecs = m[1]; }
+    // AV1 is decoded on the processor here, so a site that has other formats to send is told it is not played. A plain file in AV1 still plays (canPlayType).
+    if (/(^|,)\s*av01/i.test(codecs)) return false;
     return canPlayN(mime.trim().toLowerCase(), codecs) > 0;
   };
 
