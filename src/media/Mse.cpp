@@ -98,6 +98,10 @@ struct MseBuffer::Impl {
   std::string mime;
   mutable std::mutex m;
   std::map<int64_t, MsePacket> store[2];
+  // The stretches of time each store covers, kept as packets come: a player asks for what is buffered all the time, and finding it by going over every packet there is was a fifth of
+  // the time of a playing video, more the longer it had played. After a removal they are found from the packets again.
+  std::vector<TimeRange> ranges[2];
+  bool rangesStale[2] = {false, false};
   size_t totalBytes = 0;
   double offset = 0;
   bool updating = false, failed = false;
@@ -281,21 +285,39 @@ struct MseBuffer::Impl {
       if (existing != map.end()) {
         totalBytes -= existing->second.bytes;
         map.erase(existing);
+        rangesStale[kind] = true;  // (the new one may cover less)
       }
       totalBytes += kept.bytes;
+      if (!rangesStale[kind]) Cover(ranges[kind], kept.dts, kept.dts + std::max(kept.duration, 0.0));
       map.emplace(key, std::move(kept));
     }
     source->Changed();
   }
 
-  static std::vector<TimeRange> RangesOf(const std::map<int64_t, MsePacket>& map) {
-    std::vector<TimeRange> ranges;
-    for (const auto& [key, packet] : map) {
-      const double start = packet.dts, end = packet.dts + std::max(packet.duration, 0.0);
-      if (!ranges.empty() && start <= ranges.back().end + 0.1) ranges.back().end = std::max(ranges.back().end, end);
-      else ranges.push_back({start, end});
+  // [start, end] added to the stretches, which are in order and apart by more than a tenth of a second.
+  static void Cover(std::vector<TimeRange>& ranges, double start, double end) {
+    auto first = std::lower_bound(ranges.begin(), ranges.end(), start, [](const TimeRange& r, double at) { return r.end + 0.1 < at; });
+    if (first == ranges.end() || end + 0.1 < first->start) {
+      ranges.insert(first, {start, end});
+      return;
     }
-    return ranges;
+    first->start = std::min(first->start, start);
+    first->end = std::max(first->end, end);
+    auto next = first + 1;
+    while (next != ranges.end() && next->start <= first->end + 0.1) {
+      first->end = std::max(first->end, next->end);
+      ++next;
+    }
+    ranges.erase(first + 1, next);
+  }
+
+  const std::vector<TimeRange>& Ranges(int kind) {
+    if (rangesStale[kind]) {
+      rangesStale[kind] = false;
+      ranges[kind].clear();
+      for (const auto& [key, packet] : store[kind]) Cover(ranges[kind], packet.dts, packet.dts + std::max(packet.duration, 0.0));
+    }
+    return ranges[kind];
   }
 };
 
@@ -370,6 +392,7 @@ void MseBuffer::Remove(double start, double end) {
     std::lock_guard lock(impl_->m);
     for (int kind = 0; kind < 2; ++kind) {
       auto& map = impl_->store[kind];
+      impl_->rangesStale[kind] = true;
       auto it = map.lower_bound(Micro(start));
       const auto last = map.lower_bound(Micro(end));
       while (it != last) {
@@ -395,13 +418,14 @@ void MseBuffer::SetTimestampOffset(double seconds) {
 
 std::vector<TimeRange> MseBuffer::Buffered(int kind) {
   std::lock_guard lock(impl_->m);
-  if (kind >= 0) return Impl::RangesOf(impl_->store[kind]);
+  if (kind >= 0) return impl_->Ranges(kind);
   const bool v = !impl_->store[0].empty(), a = !impl_->store[1].empty();
-  if (v && !a) return Impl::RangesOf(impl_->store[0]);
-  if (a && !v) return Impl::RangesOf(impl_->store[1]);
+  if (v && !a) return impl_->Ranges(0);
+  if (a && !v) return impl_->Ranges(1);
   if (!v && !a) return {};
   // (Where both have something.)
-  const auto vr = Impl::RangesOf(impl_->store[0]), ar = Impl::RangesOf(impl_->store[1]);
+  const std::vector<TimeRange>& vr = impl_->Ranges(0);
+  const std::vector<TimeRange>& ar = impl_->Ranges(1);
   std::vector<TimeRange> out;
   for (const TimeRange& x : vr) {
     for (const TimeRange& y : ar) {
