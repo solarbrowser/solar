@@ -677,8 +677,10 @@ void SetNestingParent(SelectorList& list, const std::shared_ptr<SelectorList>& p
 }
 }  // namespace
 
-std::optional<SelectorList> ParseNestedSelectorList(std::string_view text, const std::shared_ptr<SelectorList>& parent, bool hideNesting) {
-  Parser parser(Tokenize(text), true);
+std::optional<SelectorList> ParseNestedSelectorList(std::string_view text, const std::shared_ptr<SelectorList>& parent, bool hideNesting) { return ParseNestedSelectorList(Tokenize(text), parent, hideNesting); }
+
+std::optional<SelectorList> ParseNestedSelectorList(std::vector<Token> tokens, const std::shared_ptr<SelectorList>& parent, bool hideNesting) {
+  Parser parser(std::move(tokens), true);
   std::optional<SelectorList> list = parser.ParseTopRelative();
   if (!list || list->empty()) return std::nullopt;
   g_scopeCounts = hideNesting;
@@ -732,8 +734,10 @@ std::optional<SelectorList> ParseScopeStart(std::string_view text, const std::sh
   return list;
 }
 
-std::optional<SelectorList> ParseSelectorListForRule(std::string_view text) {
-  Parser parser(Tokenize(text), true);
+std::optional<SelectorList> ParseSelectorListForRule(std::string_view text) { return ParseSelectorListForRule(Tokenize(text)); }
+
+std::optional<SelectorList> ParseSelectorListForRule(std::vector<Token> tokens) {
+  Parser parser(std::move(tokens), true);
   std::optional<SelectorList> list = parser.ParseTop();
   if (list && list->empty()) return std::nullopt;
   return list;

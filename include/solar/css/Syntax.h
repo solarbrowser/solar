@@ -97,6 +97,8 @@ std::string SerializeTokens(const std::vector<Token>& tokens);
 ComponentValues Trimmed(const ComponentValues& values);
 // The same text as Serialize(Trimmed(values)), without the copy.
 std::string SerializeTrimmed(const ComponentValues& values);
+// The tokens of the values without the white space at the ends: what Tokenize(SerializeTrimmed(values)) gives, without writing and reading them again.
+std::vector<Token> TrimmedTokens(const ComponentValues& values);
 
 // "serialize a string" / "serialize an identifier" / "serialize a URL", from CSSOM.
 std::string SerializeString(std::string_view text);

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "solar/css/RareString.h"
+#include "solar/css/Tokenizer.h"
 #include "solar/dom/Node.h"
 
 // Selectors (https://drafts.csswg.org/selectors-4/): parsing a selector, matching an element against it, and
@@ -105,9 +106,11 @@ extern bool g_firstLetterSeen, g_firstLineSeen;
 std::optional<SelectorList> ParseSelectorList(std::string_view text);
 // The same for the selector of a style rule, which may use the prefixes of @namespace rules (checked by the sheet).
 std::optional<SelectorList> ParseSelectorListForRule(std::string_view text);
+std::optional<SelectorList> ParseSelectorListForRule(std::vector<Token> tokens);
 // The selector of a style rule nested in another: relative selectors are allowed, and a selector without & is taken to have
 // one in front of it. `parent` is what & stands for (the parent rule's list).
 std::optional<SelectorList> ParseNestedSelectorList(std::string_view text, const std::shared_ptr<SelectorList>& parent, bool hideNesting = false);
+std::optional<SelectorList> ParseNestedSelectorList(std::vector<Token> tokens, const std::shared_ptr<SelectorList>& parent, bool hideNesting = false);
 bool ContainsPseudoElement(const SelectorList& list);
 // The <scope-start> of an @scope rule: a selector list in which & is the parent rule's selector (or the outer scope's root).
 // Pseudo-elements are not allowed in it.

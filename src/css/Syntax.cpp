@@ -716,6 +716,44 @@ std::string SerializeTrimmed(const ComponentValues& values) {
   return std::move(writer.out);
 }
 
+namespace {
+void AddTokens(const ComponentValue* value, const ComponentValue* end, std::vector<Token>& out) {
+  for (; value != end; ++value) {
+    if (value->kind == ComponentValue::Kind::Token) {
+      // (Two runs of white space that a comment was between are one, as they are when written and read again.)
+      if (value->token.type == T::Whitespace && !out.empty() && out.back().type == T::Whitespace) continue;
+      out.push_back(value->token);
+      continue;
+    }
+    Token mark;
+    if (value->kind == ComponentValue::Kind::Function) {
+      mark.type = T::Function;
+      mark.value = value->name;
+    } else {
+      mark.type = value->open;
+    }
+    out.push_back(std::move(mark));
+    AddTokens(value->children.data(), value->children.data() + value->children.size(), out);
+    Token close;
+    close.type = value->kind == ComponentValue::Kind::Function ? T::RightParen : ClosingOf(value->open);
+    out.push_back(std::move(close));
+  }
+}
+}  // namespace
+
+std::vector<Token> TrimmedTokens(const ComponentValues& values) {
+  size_t begin = 0, end = values.size();
+  while (begin < end && values[begin].IsWhitespace()) ++begin;
+  while (end > begin && values[end - 1].IsWhitespace()) --end;
+  std::vector<Token> out;
+  out.reserve(end - begin + 1);
+  AddTokens(values.data() + begin, values.data() + end, out);
+  Token eof;
+  eof.type = T::EndOfFile;
+  out.push_back(std::move(eof));  // (what a parser sees past the end is the last token there is)
+  return out;
+}
+
 std::string SerializeTokens(const std::vector<Token>& tokens) { return Serialize(ParseComponentValues(tokens)); }
 
 std::string Serialize(const ComponentValue& value) { return Serialize(ComponentValues{value}); }

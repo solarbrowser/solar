@@ -1156,10 +1156,10 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
   CssRule* rule = nullptr;
   if (!syntax.isAtRule) {
     // A style rule.
-    const std::string text = SerializeTrimmed(syntax.prelude);
+    std::vector<Token> prelude = TrimmedTokens(syntax.prelude);
     const CssRule* nesting = NestingRuleOf(parent);
     const std::shared_ptr<SelectorList> nestingParent = nesting && nesting->kind == RuleKind::Style ? nesting->selectors : nullptr;
-    std::optional<SelectorList> selectors = nesting ? ParseNestedSelectorList(text, nestingParent, nesting->kind == RuleKind::Scope) : ParseSelectorListForRule(text);
+    std::optional<SelectorList> selectors = nesting ? ParseNestedSelectorList(std::move(prelude), nestingParent, nesting->kind == RuleKind::Scope) : ParseSelectorListForRule(std::move(prelude));
     if (!selectors || !ResolveNamespaces(*selectors, sheet)) return nullptr;
     rule = NewRule(ctx, RuleKind::Style);
     rule->selectors = std::make_shared<SelectorList>(std::move(*selectors));
