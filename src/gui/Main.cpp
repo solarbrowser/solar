@@ -259,6 +259,12 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     }
   }
 
+  // The realm of the page at the top (CreateRealm makes frames' too).
+  void SetPageRealm(qe::Realm* realm) {
+    pageRealm_ = realm;
+    swControlled_ = false;
+  }
+
   // A frame's realm asks the network as the frame's own document does (its address is its origin, the one CORS compares): not as the page it is in. (A frame with no address of its own, about:blank, is the page's.)
   void SetRealmUrl(qe::Realm* realm, const std::string& address) override {
     if (address.rfind("http://", 0) != 0 && address.rfind("https://", 0) != 0) return;
@@ -315,8 +321,9 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
         if (pointerLock_ && !args.empty()) pointerLock_(args[0].to_boolean());
         return qe::Undefined();
       }));
-      qe::Set(pctx, global, "__solarSwControlled", qe::NewFunction(pctx, "__solarSwControlled", 1, [this](Quanta::Context&, Quanta::Value, qe::Args args, Quanta::Value) {
-        swControlled_ = !args.empty() && args[0].to_boolean();
+      qe::Set(pctx, global, "__solarSwControlled", qe::NewFunction(pctx, "__solarSwControlled", 1, [this, own = &realm](Quanta::Context&, Quanta::Value, qe::Args args, Quanta::Value) {
+        // (Resources are asked of the worker through the page at the top: whether a frame has a worker is not whether the page has.)
+        if (own == pageRealm_) swControlled_ = !args.empty() && args[0].to_boolean();
         return qe::Undefined();
       }));
       qe::Set(pctx, global, "__solarSwResourceDone", qe::NewFunction(pctx, "__solarSwResourceDone", 5, [this](Quanta::Context& c, Quanta::Value, qe::Args args, Quanta::Value) {
@@ -327,8 +334,6 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
         return qe::Undefined();
       }));
     });
-    pageRealm_ = &realm;
-    swControlled_ = false;
     bundles_.push_back(std::move(bundle));
     return &realm;
   }
@@ -1853,6 +1858,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
       isolate->CollectGarbage();
     }
     realm = browser.CreateRealm();
+    browser.SetPageRealm(realm);
     solar::html::RunInRealm(*realm, [&] {
       document = solar::dom::NewDocument(realm->GetContext(), true);
       document->url = address;
