@@ -259,10 +259,14 @@ struct CssRuleList : Quanta::DOMObject {
 // document.styleSheets: the sheets of the document's style and link elements, in tree order, as they are now.
 struct StyleSheetList : Quanta::DOMObject {
   dom::Node* document = nullptr;  // the document, or the shadow root, whose style and link elements these are the sheets of
-  std::vector<CssStyleSheet*> Sheets() const;
+  const std::vector<CssStyleSheet*>& Sheets() const;
   static bool IndexedGetter(Quanta::Context& ctx, StyleSheetList& self, uint32_t index, Quanta::Value& out);
   static uint32_t IndexedLength(Quanta::Context&, StyleSheetList& self) { return static_cast<uint32_t>(self.Sheets().size()); }
   void Visit(Quanta::Visitor& visitor) { visitor.Mark(document); }
+  // What Sheets() found, good while no element gets or loses a sheet and the tree is what it was (a loop over document.styleSheets walked the whole document at each step).
+  // Not traced: a sheet is kept by its element, and one that goes changes the first number.
+  mutable std::vector<CssStyleSheet*> kept;
+  mutable uint64_t keptOwners = 0, keptStructure = 0;
 };
 
 struct CssStyleSheet : Quanta::DOMObject {

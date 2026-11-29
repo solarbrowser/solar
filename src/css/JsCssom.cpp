@@ -415,18 +415,22 @@ StyleSheetList* NewStyleSheetList(Context& ctx, dom::Node* document) {
   return list;
 }
 
-std::vector<CssStyleSheet*> StyleSheetList::Sheets() const {
-  std::vector<CssStyleSheet*> sheets;
-  if (!document) return sheets;
+const std::vector<CssStyleSheet*>& StyleSheetList::Sheets() const {
+  const uint64_t owners = dom::SheetOwnersVersion(), structure = dom::StructureVersion();
+  if (owners == keptOwners && structure == keptStructure) return kept;
+  keptOwners = owners;
+  keptStructure = structure;
+  kept.clear();
+  if (!document) return kept;
   for (dom::Node* node = document; node; node = node->NextInTree(document)) {
     dom::Element* element = dom::AsElement(node);
-    if (element && element->styleSheet) sheets.push_back(static_cast<CssStyleSheet*>(element->styleSheet));
+    if (element && element->styleSheet) kept.push_back(static_cast<CssStyleSheet*>(element->styleSheet));
   }
-  return sheets;
+  return kept;
 }
 
 bool StyleSheetList::IndexedGetter(Context&, StyleSheetList& self, uint32_t index, Value& out) {
-  const std::vector<CssStyleSheet*> sheets = self.Sheets();
+  const std::vector<CssStyleSheet*>& sheets = self.Sheets();
   if (index >= sheets.size()) return false;
   out = qe::FromObject(sheets[index]);
   return true;
@@ -437,7 +441,7 @@ namespace {
 Value ListItem(Context& ctx, Value t, qe::Args args, Value) {
   StyleSheetList* self = This<StyleSheetList>(ctx, t);
   if (!self || !NeedArgs(ctx, args, 1, "item")) return qe::Undefined();
-  const std::vector<CssStyleSheet*> sheets = self->Sheets();
+  const std::vector<CssStyleSheet*>& sheets = self->Sheets();
   const uint32_t index = qe::ToUint32(ctx, args[0]);
   return index < sheets.size() ? qe::FromObject(sheets[index]) : qe::Null();
 }
