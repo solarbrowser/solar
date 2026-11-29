@@ -159,7 +159,7 @@
     }
     return fallback();
   };
-  const SUPPORTED_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/svg+xml", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/apng", "image/pjpeg"]);
+  const SUPPORTED_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/apng", "image/pjpeg"]);
   const pick = (candidates, sizes, el) => {
     if (candidates.length === 0) return null;
     const size = sourceSize(sizes, el);

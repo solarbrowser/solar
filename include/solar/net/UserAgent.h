@@ -17,7 +17,8 @@ std::string DefaultUserAgent();
 // The same for a request to (or a page of) `host`: a few sites refuse a Chrome that says any other name after it, and are told the Chrome part only.
 std::string UserAgentFor(const std::string& host);
 // What a browser takes for a document.
-inline constexpr const char* kDocumentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8";
+// (No image/avif here, nor where pictures are asked for or chosen: Skia as it is built decodes none, and a server that is told it may sends it.)
+inline constexpr const char* kDocumentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8";
 // What `navigator.languages` says, as Accept-Language.
 inline constexpr const char* kAcceptLanguage = "en-US,en;q=0.9";
 // What `navigator.platform` says: Win32, MacIntel or Linux x86_64.

@@ -134,7 +134,7 @@ Value Fetch(Context& ctx, Value, qe::Args args, Value) {
   request.sendsReferrer = true;
   request.pageUrl = state->host->config().pageUrl;
   request.tls = state->host->config().tls;
-  request.headers.emplace_back("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8");
+  request.headers.emplace_back("Accept", "image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8");
   Transfer* transfer = item.transfer.get();
   state->items[id] = std::move(item);
   state->items[id].handle = state->host->config().client->StartFetch(std::move(request), *transfer);

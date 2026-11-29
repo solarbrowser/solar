@@ -285,7 +285,7 @@ std::pair<std::string, double> ChooseImageSource(const dom::Element* element) {
         size_t f = 0;
         while (f < lowered.size() && IsHtmlSpace(lowered[f])) ++f;
         lowered = lowered.substr(f);
-        if (!lowered.empty() && lowered != "image/png" && lowered != "image/jpeg" && lowered != "image/gif" && lowered != "image/webp" && lowered != "image/avif" && lowered != "image/svg+xml" && lowered != "image/bmp" && lowered != "image/x-icon" && lowered != "image/apng") continue;
+        if (!lowered.empty() && lowered != "image/png" && lowered != "image/jpeg" && lowered != "image/gif" && lowered != "image/webp" && lowered != "image/svg+xml" && lowered != "image/bmp" && lowered != "image/x-icon" && lowered != "image/apng") continue;
       }
       if (attr(source, "media", media) && !media.empty() && !css::MediaQueryMatches(media, environment)) continue;
       const bool hasSizes = attr(source, "sizes", sizes);
