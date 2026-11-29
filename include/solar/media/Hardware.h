@@ -9,21 +9,22 @@
 #include <functional>
 #include <memory>
 
+#include "solar/media/Player.h"
+
 struct AVCodecParameters;
-struct AVFrame;
 struct AVPacket;
 struct AVRational;
 
 namespace solar::media {
 
-// A video decoder on the graphics card, wherever that is reached from (the page's process has none: it is the GPU's process's). It takes the packets a software decoder would take and
-// gives its pictures back as ordinary frames, so that what the player does with them is the same.
+// A video decoder on the graphics card, wherever that is reached from (the page's process has none: it is the GPU's process's). It takes the packets a software decoder would take; its
+// pictures stay where they are decoded (VideoFrame::held) and the player orders and times them as it does any.
 class HardwareDecoder {
  public:
   virtual ~HardwareDecoder() = default;
-  // `packet` null: the end, what is held is given out. `picture` is called for each picture that came, in order (the frame is the caller's for the call only). False where the card
-  // cannot go on: the player goes on in software.
-  virtual bool Decode(const AVPacket* packet, const std::function<void(AVFrame*)>& picture) = 0;
+  // `packet` null: the end, what is held is given out. `picture` is called for each picture that came, in order, with its time in the stream's units. False where the card cannot go
+  // on: the player goes on in software.
+  virtual bool Decode(const AVPacket* packet, const std::function<void(std::shared_ptr<VideoFrame>, int64_t)>& picture) = 0;
   virtual void Flush() = 0;
 };
 

@@ -508,19 +508,23 @@ std::vector<EncodedMessage> ListEncoder::Dynamic() {
   std::vector<EncodedMessage> messages;
   for (Video& video : videos_) {
     if (std::shared_ptr<const media::VideoFrame> frame = video.source->Frame()) {
-      if (frame->width > 0 && frame->height > 0 && frame->width <= kMostPixels && frame->height <= kMostPixels && frame->pixels.size() == media::VideoFrame::Bytes(frame->format, frame->width, frame->height) &&
+      if (frame->width > 0 && frame->height > 0 && frame->width <= kMostPixels && frame->height <= kMostPixels && (frame->held || frame->pixels.size() == media::VideoFrame::Bytes(frame->format, frame->width, frame->height)) &&
           (!video.sentAny || frame->serial != video.sentSerial)) {
         Writer w;
         w.U64(video.id);
         const bool planar = frame->format != media::VideoFrame::Format::Bgra;
-        w.U8(!planar ? 0 : frame->format == media::VideoFrame::Format::I420 ? 2 : 3);
+        w.U8(frame->held ? 4 : !planar ? 0 : frame->format == media::VideoFrame::Format::I420 ? 2 : 3);
         w.U32(static_cast<uint32_t>(frame->width)); w.U32(static_cast<uint32_t>(frame->height));
         w.U64(frame->serial);
+        if (frame->held) {
+          w.U64(frame->held->id);
+        } else {
         if (planar) {
           w.U8(static_cast<uint8_t>(frame->matrix));
           w.Bool(frame->fullRange);
         }
         w.Bytes(frame->pixels.data(), frame->pixels.size());
+        }
         messages.push_back({ListMessage::DefineBitmap, w.Take()});
         video.sentSerial = frame->serial;
         video.sentAny = true;
@@ -554,6 +558,7 @@ std::vector<EncodedMessage> ListEncoder::Dynamic() {
 // ---- Decoder ----
 
 struct ListDecoder::Impl {
+  std::function<std::shared_ptr<const media::VideoFrame>(uint64_t)> frames;
   std::map<uint64_t, std::shared_ptr<font::Face>> faces;
   std::map<uint64_t, ImageRef> images;
   std::map<uint64_t, std::shared_ptr<RemoteVideo>> videos;
@@ -584,6 +589,7 @@ ListDecoder::~ListDecoder() = default;
 
 std::shared_ptr<const DisplayList> ListDecoder::list() const { return impl_->current; }
 
+void ListDecoder::SetFrameResolver(std::function<std::shared_ptr<const media::VideoFrame>(uint64_t)> resolver) { impl_->frames = std::move(resolver); }
 void ListDecoder::SetGlResolver(std::function<sk_sp<SkImage>(uint32_t)> resolver) { *impl_->resolver = std::move(resolver); }
 
 void ListDecoder::AllowFontDirectories(std::vector<std::string> directories) { impl_->fontDirectories = std::move(directories); }
@@ -636,6 +642,16 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
       const uint32_t width = r.U32(), height = r.U32();
       const uint64_t serial = r.U64();
       // (Kind 0: a video's frame in B G R A; 1: a canvas; 2 and 3: a video's frame in planes (I420, NV12), which says how its colors are made.)
+      // (4: a video's frame the card's decoder has here, by its number.)
+      if (kind == 4) {
+        const uint64_t held = r.U64();
+        if (!r.ok() || id == 0) return false;
+        auto& video = s.videos[id];
+        if (!video) video = std::make_shared<RemoteVideo>();
+        // (One that was let go of before this was read leaves the picture that is shown.)
+        if (auto frame = s.frames ? s.frames(held) : nullptr) video->frame = std::move(frame);
+        return true;
+      }
       const bool planar = kind == 2 || kind == 3;
       const uint8_t matrix = planar ? r.U8() : 0;
       const bool fullRange = planar && r.Bool();

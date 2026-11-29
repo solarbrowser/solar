@@ -326,6 +326,7 @@ struct Player::Impl {
     double target = 0;
     bool silent = false;
     AVFrame* candidate = nullptr;  // the last picture at or before the target
+    std::shared_ptr<VideoFrame> heldCandidate;  // the same where the card keeps the pictures
     double candidatePts = 0;
     bool audioDone = false;
   } seeking;
@@ -351,6 +352,7 @@ struct Player::Impl {
       if (audio) audio->Clear();
     }
     if (seeking.candidate) g_api.av_frame_free(&seeking.candidate);
+    seeking.heldCandidate.reset();
     seeking.active = true;
     seeking.target = target;
     seeking.silent = request.silent;
@@ -372,6 +374,7 @@ struct Player::Impl {
     if (!seeking.active) return;
     seeking.active = false;
     if (seeking.candidate) g_api.av_frame_free(&seeking.candidate);
+    seeking.heldCandidate.reset();
     std::lock_guard lock(m);
     st.seeking = false;
     if (!seeking.silent) Event("seeked");
@@ -385,12 +388,7 @@ struct Player::Impl {
     out->width = frame->width;
     out->height = frame->height;
     out->pts = pts;
-    // (What does not say is taken as high definition is made, or as standard definition was.)
-    out->matrix = frame->colorspace == AVCOL_SPC_BT709 ? VideoFrame::Matrix::Bt709
-                  : frame->colorspace == AVCOL_SPC_BT2020_NCL || frame->colorspace == AVCOL_SPC_BT2020_CL ? VideoFrame::Matrix::Bt2020
-                  : frame->colorspace == AVCOL_SPC_UNSPECIFIED && frame->height >= 720 ? VideoFrame::Matrix::Bt709
-                                                                                      : VideoFrame::Matrix::Bt601;
-    out->fullRange = frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P;
+    DescribeColors(*frame, *out);
     const bool nv12 = frame->format == AV_PIX_FMT_NV12;
     if (PlanarFrames() && (nv12 || frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
       out->format = nv12 ? VideoFrame::Format::Nv12 : VideoFrame::Format::I420;
@@ -457,27 +455,38 @@ struct Player::Impl {
 
   void HandleVideo(AVFrame* frame) {
     double pts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? SecondsOf(frame->best_effort_timestamp, vTb) : (frame->pts != AV_NOPTS_VALUE ? SecondsOf(frame->pts, vTb) : decodedEnd);
+    HandlePicture(pts, frame, nullptr);
+  }
+  // A picture of the video: a decoded frame to be made one of (`frame`), or one the card keeps (`held`).
+  void HandlePicture(double pts, AVFrame* frame, std::shared_ptr<VideoFrame> held) {
+    const auto made = [&]() -> std::shared_ptr<VideoFrame> {
+      if (frame) return Convert(frame, pts);
+      held->pts = pts;
+      return std::move(held);
+    };
     if (seeking.active) {
       if (pts < seeking.target - 0.0005) {
         if (seeking.candidate) g_api.av_frame_free(&seeking.candidate);
-        seeking.candidate = g_api.av_frame_clone(frame);
+        if (frame) seeking.candidate = g_api.av_frame_clone(frame);
+        seeking.heldCandidate = std::move(held);
         seeking.candidatePts = pts;
         return;
       }
+      std::shared_ptr<VideoFrame> before = std::move(seeking.heldCandidate);
       if (seeking.candidate) {
-        auto picture = Convert(seeking.candidate, seeking.candidatePts);
+        before = Convert(seeking.candidate, seeking.candidatePts);
         g_api.av_frame_free(&seeking.candidate);
-        if (picture) {
-          picture->pts = seeking.target;
-          PushVideo(std::move(picture));
-        }
       }
-      if (auto picture = Convert(frame, pts)) PushVideo(std::move(picture));
+      if (before) {
+        before->pts = seeking.target;
+        PushVideo(std::move(before));
+      }
+      if (auto picture = made()) PushVideo(std::move(picture));
       if (seeking.audioDone || aIndex < 0) FinishSeek();
       else videoDoneWaitingAudio = true;
       return;
     }
-    if (auto picture = Convert(frame, pts)) PushVideo(std::move(picture));
+    if (auto picture = made()) PushVideo(std::move(picture));
   }
   bool videoDoneWaitingAudio = false;
 
@@ -577,8 +586,8 @@ struct Player::Impl {
   // A packet (null: the end) to the video's decoder.
   void DecodeVideo(const AVPacket* packet) {
     if (card) {
-      const bool good = card->Decode(packet, [this](AVFrame* frame) {
-        if (!Stopping()) HandleVideo(frame);
+      const bool good = card->Decode(packet, [this](std::shared_ptr<VideoFrame> picture, int64_t at) {
+        if (!Stopping()) HandlePicture(at != AV_NOPTS_VALUE ? SecondsOf(at, vTb) : decodedEnd, nullptr, std::move(picture));
       });
       if (good) return;
       // The card gave up: software takes over, from the key picture before where the playing is.

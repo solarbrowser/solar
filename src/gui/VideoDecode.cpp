@@ -31,13 +31,15 @@ namespace {
 
 using media::g_api;
 
-enum class ToDecoder : uint8_t { Open = 1, Packet, Drain, Flush, Close };
+// Release has no answer: it is sent ahead of the next request, with the numbers of the pictures the page let go of.
+enum class ToDecoder : uint8_t { Open = 1, Packet, Drain, Flush, Close, Release, Read };
 enum class FromDecoder : uint8_t { Picture = 32, Done, Failed };
 
 constexpr int kMostSide = 8192;
 constexpr size_t kMostExtradata = size_t{1} << 20;
 constexpr size_t kMostPacket = size_t{32} << 20;
 constexpr size_t kMostDecoders = 4;  // (each holds surfaces of the card's memory; a page with more plays the others in software)
+constexpr size_t kMostHeld = 96;      // pictures kept for a page (what its players queue is less)
 
 bool Debug() {
   static const bool on = std::getenv("SOLAR_VIDEO_DEBUG") != nullptr;
@@ -84,15 +86,60 @@ AVPixelFormat OnTheCard(AVCodecContext*, const AVPixelFormat* offered) {
 
 struct CardDecoder {
   AVCodecContext* context = nullptr;
-  // Where each picture is brought back to, and the message it is sent in: kept from one to the next. They are megabytes, and this process gives back at once what it frees, so
-  // making them anew for every picture faulted in their pages every time.
+  // Where a picture is brought back from the card to (kept from one to the next).
   AVFrame* frame = nullptr;
   AVFrame* copy = nullptr;
-  std::string message;
   ~CardDecoder() {
     if (context) g_api.avcodec_free_context(&context);
     if (frame) g_api.av_frame_free(&frame);
     if (copy) g_api.av_frame_free(&copy);
+  }
+};
+
+// The pictures kept for the pages, by the page's token and the picture's number: the page's drawing finds them here.
+struct Kept {
+  std::mutex mutex;
+  std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<const media::VideoFrame>> frames;
+};
+Kept& TheKept() {
+  static Kept kept;
+  return kept;
+}
+
+// The memory of pictures that were let go of, for the next ones: they are megabytes, and this process gives back at once what it frees, so making them anew faulted in their pages
+// every time.
+struct Spare {
+  std::mutex mutex;
+  std::vector<std::vector<uint8_t>> buffers;
+};
+
+std::shared_ptr<media::VideoFrame> NewPicture(const std::shared_ptr<Spare>& spare) {
+  std::shared_ptr<media::VideoFrame> picture(new media::VideoFrame, [spare](media::VideoFrame* done) {
+    {
+      std::lock_guard lock(spare->mutex);
+      if (spare->buffers.size() < 8) spare->buffers.push_back(std::move(done->pixels));
+    }
+    delete done;
+  });
+  std::lock_guard lock(spare->mutex);
+  if (!spare->buffers.empty()) {
+    picture->pixels = std::move(spare->buffers.back());
+    spare->buffers.pop_back();
+  }
+  return picture;
+}
+
+// What one page's connection has.
+struct Client {
+  uint64_t token = 0;
+  std::map<uint32_t, std::unique_ptr<CardDecoder>> decoders;
+  std::shared_ptr<Spare> spare = std::make_shared<Spare>();
+  uint64_t next = 1;
+  size_t held = 0;
+  ~Client() {
+    Kept& kept = TheKept();
+    std::lock_guard lock(kept.mutex);
+    for (auto it = kept.frames.lower_bound({token, 0}); it != kept.frames.end() && it->first.first == token;) it = kept.frames.erase(it);
   }
 };
 
@@ -130,16 +177,16 @@ std::unique_ptr<CardDecoder> OpenOnCard(net::ipc::Reader& in) {
   return decoder;
 }
 
-// The pictures the decoder has, each brought back from the card and sent. False where one could not be.
-bool SendPictures(net::ipc::Channel& channel, CardDecoder& decoder) {
+// The pictures the decoder has, each brought from the card, kept, and told to the page by its number. False where one could not be.
+bool KeepPictures(net::ipc::Channel& channel, Client& client, CardDecoder& decoder) {
   AVFrame* frame = decoder.frame;
   AVFrame* copy = decoder.copy;
   bool good = true;
   while (good && g_api.avcodec_receive_frame(decoder.context, frame) >= 0) {
     const int width = frame->width, height = frame->height;
-    // (Eight bits only: the card also decodes ten and twelve, whose planes are of two bytes each and are not what is sent here.)
+    // (Eight bits only: the card also decodes ten and twelve, whose planes are of two bytes each and are not what is kept here.)
     good = frame->format == TheDevice().format && frame->hw_frames_ctx && reinterpret_cast<const AVHWFramesContext*>(frame->hw_frames_ctx->data)->sw_format == AV_PIX_FMT_NV12 && width > 0 && height > 0 &&
-           width <= kMostSide && height <= kMostSide;
+           width <= kMostSide && height <= kMostSide && client.held < kMostHeld;
     if (good && (!copy->buf[0] || copy->width != width || copy->height != height)) {
       g_api.av_frame_unref(copy);
       copy->format = AV_PIX_FMT_NV12;
@@ -149,20 +196,31 @@ bool SendPictures(net::ipc::Channel& channel, CardDecoder& decoder) {
     }
     good = good && g_api.av_hwframe_transfer_data(copy, frame, 0) >= 0;
     if (good) {
+      const std::shared_ptr<media::VideoFrame> picture = NewPicture(client.spare);
+      picture->width = width;
+      picture->height = height;
+      picture->format = media::VideoFrame::Format::Nv12;
+      media::DescribeColors(*frame, *picture);
       const int chroma = (width + 1) / 2 * 2;
-      const size_t size = static_cast<size_t>(width) * height + static_cast<size_t>(chroma) * ((height + 1) / 2);
+      picture->pixels.resize(media::VideoFrame::Bytes(picture->format, width, height));
+      uint8_t* to = picture->pixels.data();
+      for (int y = 0; y < height; ++y, to += width) std::memcpy(to, copy->data[0] + static_cast<ptrdiff_t>(y) * copy->linesize[0], width);
+      for (int y = 0; y < (height + 1) / 2; ++y, to += chroma) std::memcpy(to, copy->data[1] + static_cast<ptrdiff_t>(y) * copy->linesize[1], chroma);
+      const uint64_t id = client.next++;
+      {
+        Kept& kept = TheKept();
+        std::lock_guard lock(kept.mutex);
+        kept.frames[{client.token, id}] = picture;
+      }
+      ++client.held;
       net::ipc::Writer out;
+      out.U64(id);
       out.I32(width);
       out.I32(height);
       out.U64(static_cast<uint64_t>(frame->best_effort_timestamp));
-      out.U32(static_cast<uint32_t>(frame->colorspace));
-      out.U32(static_cast<uint32_t>(frame->color_range));
-      out.U32(static_cast<uint32_t>(size));  // (as String() has it, with the bytes after: they are put straight into the message)
-      decoder.message.assign(out.bytes());
-      decoder.message.reserve(out.bytes().size() + size);
-      for (int y = 0; y < height; ++y) decoder.message.append(reinterpret_cast<const char*>(copy->data[0] + static_cast<ptrdiff_t>(y) * copy->linesize[0]), width);
-      for (int y = 0; y < (height + 1) / 2; ++y) decoder.message.append(reinterpret_cast<const char*>(copy->data[1] + static_cast<ptrdiff_t>(y) * copy->linesize[1]), chroma);
-      good = channel.SendRaw(static_cast<uint8_t>(FromDecoder::Picture), decoder.message);
+      out.U8(static_cast<uint8_t>(picture->matrix));
+      out.Bool(picture->fullRange);
+      good = channel.SendRaw(static_cast<uint8_t>(FromDecoder::Picture), out.bytes());
     }
     g_api.av_frame_unref(frame);
   }
@@ -182,10 +240,22 @@ class Connection {
   }
 
   // Sends the request and takes what comes until it is done. A connection that went wrong once is not used again (what comes later would be taken for the answer to something else).
-  bool Ask(ToDecoder type, const std::string& bytes, const std::function<void(std::string&)>& picture = {}) {
+  bool Ask(ToDecoder type, const std::string& bytes, const std::function<void(std::string&)>& came = {}) {
     std::lock_guard lock(mutex_);
     if (broken_) return false;
-    if (!channel_.SendRaw(static_cast<uint8_t>(type), bytes)) {
+    std::vector<uint64_t> gone;
+    {
+      std::lock_guard releasing(releaseMutex_);
+      gone.swap(released_);
+    }
+    if (!gone.empty()) {
+      net::ipc::Writer out;
+      out.U32(0);
+      out.U32(static_cast<uint32_t>(gone.size()));
+      for (uint64_t id : gone) out.U64(id);
+      broken_ = !channel_.SendRaw(static_cast<uint8_t>(ToDecoder::Release), out.bytes());
+    }
+    if (broken_ || !channel_.SendRaw(static_cast<uint8_t>(type), bytes)) {
       broken_ = true;
       return false;
     }
@@ -193,29 +263,48 @@ class Connection {
     std::string body;
     while (channel_.ReceiveRaw(answer, body)) {
       if (static_cast<FromDecoder>(answer) != FromDecoder::Picture) return static_cast<FromDecoder>(answer) == FromDecoder::Done;
-      if (picture) picture(body);
+      if (came) came(body);
     }
     broken_ = true;
     return false;
+  }
+  // (From wherever the last holder of a picture lets go of it, which may be under a player's lock: nothing is sent here.)
+  void Release(uint64_t id) {
+    std::lock_guard lock(releaseMutex_);
+    released_.push_back(id);
   }
   uint32_t NewId() { return next_++; }
 
  private:
   net::ipc::Channel channel_;
   std::mutex mutex_;
+  std::mutex releaseMutex_;
+  std::vector<uint64_t> released_;
   bool broken_ = false;
   std::atomic<uint32_t> next_{1};
 };
 
-class RemoteDecoder final : public media::HardwareDecoder {
+class RemotePicture final : public media::HeldPicture {
  public:
-  RemoteDecoder(std::shared_ptr<Connection> connection, uint32_t id) : connection_(std::move(connection)), id_(id), frame_(g_api.av_frame_alloc()) {}
-  ~RemoteDecoder() override {
-    connection_->Ask(ToDecoder::Close, Id());
-    g_api.av_frame_free(&frame_);
+  RemotePicture(std::shared_ptr<Connection> connection, uint64_t id) : HeldPicture(id), connection_(std::move(connection)) {}
+  ~RemotePicture() override { connection_->Release(id); }
+  bool Read(std::vector<uint8_t>& pixels) const override {
+    net::ipc::Writer out;
+    out.U32(0);
+    out.U64(id);
+    return connection_->Ask(ToDecoder::Read, out.bytes(), [&](std::string& body) { pixels.assign(body.begin(), body.end()); }) && !pixels.empty();
   }
 
-  bool Decode(const AVPacket* packet, const std::function<void(AVFrame*)>& picture) override {
+ private:
+  std::shared_ptr<Connection> connection_;
+};
+
+class RemoteDecoder final : public media::HardwareDecoder {
+ public:
+  RemoteDecoder(std::shared_ptr<Connection> connection, uint32_t id) : connection_(std::move(connection)), id_(id) {}
+  ~RemoteDecoder() override { connection_->Ask(ToDecoder::Close, Id()); }
+
+  bool Decode(const AVPacket* packet, const std::function<void(std::shared_ptr<media::VideoFrame>, int64_t)>& picture) override {
     // (The pictures are given out after the answer is in: what the player does with one may wait, and the connection is every player's.)
     std::vector<std::string> pictures;
     const auto keep = [&](std::string& body) { pictures.push_back(std::move(body)); };
@@ -232,10 +321,22 @@ class RemoteDecoder final : public media::HardwareDecoder {
       out.String(std::string_view(reinterpret_cast<const char*>(packet->data), static_cast<size_t>(packet->size)));
       good = connection_->Ask(ToDecoder::Packet, out.bytes(), keep);
     }
-    for (std::string& body : pictures) {
-      if (!Give(body, picture)) return false;
-      body.clear();
-      body.shrink_to_fit();
+    for (const std::string& body : pictures) {
+      net::ipc::Reader in(body);
+      const uint64_t id = in.U64();
+      const int width = in.I32(), height = in.I32();
+      const int64_t at = static_cast<int64_t>(in.U64());
+      const uint8_t matrix = in.U8();
+      const bool fullRange = in.Bool();
+      if (!in.ok() || width <= 0 || height <= 0 || width > kMostSide || height > kMostSide || matrix > static_cast<uint8_t>(media::VideoFrame::Matrix::Bt2020)) return false;
+      auto frame = std::make_shared<media::VideoFrame>();
+      frame->width = width;
+      frame->height = height;
+      frame->format = media::VideoFrame::Format::Nv12;
+      frame->matrix = static_cast<media::VideoFrame::Matrix>(matrix);
+      frame->fullRange = fullRange;
+      frame->held = std::make_shared<RemotePicture>(connection_, id);
+      picture(std::move(frame), at);
     }
     return good;
   }
@@ -249,46 +350,40 @@ class RemoteDecoder final : public media::HardwareDecoder {
     return out.Take();
   }
 
-  bool Give(const std::string& body, const std::function<void(AVFrame*)>& picture) {
-    net::ipc::Reader in(body);
-    const int width = in.I32(), height = in.I32();
-    const int64_t at = static_cast<int64_t>(in.U64());
-    const uint32_t space = in.U32(), range = in.U32();
-    const std::string pixels = in.String(size_t{128} << 20);
-    if (!frame_ || !in.ok() || width <= 0 || height <= 0 || width > kMostSide || height > kMostSide) return false;
-    const int chroma = (width + 1) / 2 * 2;
-    if (pixels.size() != static_cast<size_t>(width) * height + static_cast<size_t>(chroma) * ((height + 1) / 2)) return false;
-    frame_->format = AV_PIX_FMT_NV12;
-    frame_->width = width;
-    frame_->height = height;
-    if (g_api.av_frame_get_buffer(frame_, 0) < 0) return false;
-    const char* from = pixels.data();
-    for (int y = 0; y < height; ++y, from += width) std::memcpy(frame_->data[0] + static_cast<ptrdiff_t>(y) * frame_->linesize[0], from, width);
-    for (int y = 0; y < (height + 1) / 2; ++y, from += chroma) std::memcpy(frame_->data[1] + static_cast<ptrdiff_t>(y) * frame_->linesize[1], from, chroma);
-    frame_->pts = frame_->best_effort_timestamp = at;
-    frame_->colorspace = static_cast<AVColorSpace>(space);
-    frame_->color_range = static_cast<AVColorRange>(range);
-    picture(frame_);
-    g_api.av_frame_unref(frame_);
-    return true;
-  }
-
   std::shared_ptr<Connection> connection_;
   uint32_t id_;
-  AVFrame* frame_;
 };
 
 }  // namespace
 
-void ServeVideo(int fd) {
+std::shared_ptr<const media::VideoFrame> HeldFrame(uint64_t token, uint64_t id) {
+  Kept& kept = TheKept();
+  std::lock_guard lock(kept.mutex);
+  const auto found = kept.frames.find({token, id});
+  return found == kept.frames.end() ? nullptr : found->second;
+}
+
+void ServeVideo(int fd, uint64_t token) {
   net::ipc::Channel channel(fd);
-  std::map<uint32_t, std::unique_ptr<CardDecoder>> decoders;
+  Client client;
+  client.token = token;
+  auto& decoders = client.decoders;
   uint8_t type = 0;
   std::string bytes;
   while (channel.ReceiveRaw(type, bytes)) {
     net::ipc::Reader in(bytes);
     const uint32_t id = in.U32();
     if (!in.ok()) break;
+    if (static_cast<ToDecoder>(type) == ToDecoder::Release) {
+      const uint32_t count = in.U32();
+      Kept& kept = TheKept();
+      std::lock_guard lock(kept.mutex);
+      for (uint32_t i = 0; i < count && in.ok(); ++i) {
+        const uint64_t gone = in.U64();
+        if (in.ok() && kept.frames.erase({token, gone})) --client.held;
+      }
+      continue;
+    }
     bool good = false;
     const auto found = decoders.find(id);
     switch (static_cast<ToDecoder>(type)) {
@@ -318,13 +413,13 @@ void ServeVideo(int fd) {
         packet->data = nullptr;
         packet->size = 0;
         g_api.av_packet_free(&packet);
-        good = good && SendPictures(channel, *found->second);
+        good = good && KeepPictures(channel, client, *found->second);
         break;
       }
       case ToDecoder::Drain:
         if (found != decoders.end()) {
           g_api.avcodec_send_packet(found->second->context, nullptr);
-          good = SendPictures(channel, *found->second);
+          good = KeepPictures(channel, client, *found->second);
         }
         break;
       case ToDecoder::Flush:
@@ -336,6 +431,12 @@ void ServeVideo(int fd) {
       case ToDecoder::Close:
         good = decoders.erase(id) > 0;
         break;
+      case ToDecoder::Read: {
+        const uint64_t wanted = in.U64();
+        const std::shared_ptr<const media::VideoFrame> picture = in.ok() ? HeldFrame(token, wanted) : nullptr;
+        good = picture && channel.SendRaw(static_cast<uint8_t>(FromDecoder::Picture), std::string_view(reinterpret_cast<const char*>(picture->pixels.data()), picture->pixels.size()));
+        break;
+      }
       default: break;
     }
     if (!good && Debug()) std::fprintf(stderr, "video: request %d of decoder %u was not done\n", type, id);

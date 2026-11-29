@@ -109,6 +109,7 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
     if (!image && std::getenv("SOLAR_GL_DEBUG")) std::fprintf(stderr, "gpu: Skia cannot draw from texture %u (%dx%d)\n", snapshot.texture, snapshot.width, snapshot.height);
     return image;
   });
+  decoder.SetFrameResolver([token](uint64_t id) { return HeldFrame(token, id); });
   decoder.AllowFontDirectories(fontDirectories);
   auto painter = std::make_unique<paint::SkiaPainter>();
   struct Slot {
@@ -520,7 +521,7 @@ int GpuMain(int controlFd) {
     } else if (static_cast<gpu::Control>(type) == gpu::Control::NewGlClient && fd >= 0) {
       clients.emplace_back([fd, pageToken] { ServeGl(fd, pageToken); });
     } else if (static_cast<gpu::Control>(type) == gpu::Control::NewVideoClient && fd >= 0) {
-      clients.emplace_back([fd] { ServeVideo(fd); });
+      clients.emplace_back([fd, pageToken] { ServeVideo(fd, pageToken); });
     } else if (fd >= 0) {
       ::close(fd);
     }

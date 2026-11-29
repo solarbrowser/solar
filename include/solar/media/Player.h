@@ -89,6 +89,16 @@ class ByteStream {
   uint64_t ahead_ = uint64_t{16} << 20;
 };
 
+// A picture that is kept where it was decoded (the GPU's process, by the card's decoder) and is here a number it is known by; letting go of this lets go of it there.
+class HeldPicture {
+ public:
+  explicit HeldPicture(uint64_t id) : id(id) {}
+  virtual ~HeldPicture() = default;
+  // Brings its pixels here (Nv12), for what is done with them in this process: a canvas, a recording, drawing without a GPU. False where they are not to be had any more.
+  virtual bool Read(std::vector<uint8_t>& pixels) const = 0;
+  const uint64_t id;
+};
+
 // One picture of a video, opaque. Bgra: B, G, R, A in a byte each (the byte order of the platform's N32 on little-endian machines). I420: the picture as most decoders give it,
 // a plane of Y and then one of U and one of V at half the size each way (rounded up), for a drawer that has the GPU to make the colors.
 // Nv12: as a card's decoder gives it, the same with U and V in one plane, by turns.
@@ -99,7 +109,8 @@ struct VideoFrame {
   Format format = Format::Bgra;
   Matrix matrix = Matrix::Bt601;
   bool fullRange = false;
-  std::vector<uint8_t> pixels;
+  std::vector<uint8_t> pixels;  // (empty where the picture is held elsewhere)
+  std::shared_ptr<const HeldPicture> held;
   double pts = 0;
   uint64_t serial = 0;  // which picture this is (it changes with each)
 

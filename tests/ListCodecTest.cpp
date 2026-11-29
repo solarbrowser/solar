@@ -205,6 +205,29 @@ int main() {
     }
     Check("a frame in planes arrives with its planes and its colors", there && there->format == frame->format && there->matrix == frame->matrix && !there->fullRange && there->width == 7 && there->height == 5 && there->pixels == frame->pixels);
   }
+  // A frame that is kept where it was decoded is told by its number, and found by it.
+  {
+    struct Held : solar::media::HeldPicture {
+      using HeldPicture::HeldPicture;
+      bool Read(std::vector<uint8_t>&) const override { return false; }
+    };
+    auto frame = std::make_shared<solar::media::VideoFrame>();
+    frame->width = 8; frame->height = 4; frame->serial = 6;
+    frame->format = solar::media::VideoFrame::Format::Nv12;
+    frame->held = std::make_shared<Held>(41);
+    video->frame = frame;
+    auto kept = std::make_shared<solar::media::VideoFrame>();
+    kept->width = 8; kept->height = 4;
+    decoder.SetFrameResolver([&](uint64_t id) { return id == 41 ? kept : nullptr; });
+    for (const EncodedMessage& m : encoder.Dynamic()) decoder.Apply(m.type, m.bytes);
+    std::shared_ptr<const solar::media::VideoFrame> there;
+    if (const auto list = decoder.list()) {
+      for (const auto& item : list->items) {
+        if (const auto* v = std::get_if<DrawVideo>(&item)) there = v->player->Frame();
+      }
+    }
+    Check("a frame kept elsewhere is found by its number", there == kept);
+  }
   // What nothing has any more is let go of.
   {
     ListEncoder fresh;

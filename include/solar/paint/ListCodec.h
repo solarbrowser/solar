@@ -82,6 +82,8 @@ class ListDecoder {
   std::shared_ptr<const DisplayList> list() const;
   // How a canvas that is a WebGL context's is drawn: the picture of the texture the context last published (null where there is none). Set by whoever has the contexts.
   void SetGlResolver(std::function<sk_sp<SkImage>(uint32_t glContext)> resolver);
+  // How a video's frame that is kept where it was decoded is had by its number (null where there is none). Set by whoever keeps them.
+  void SetFrameResolver(std::function<std::shared_ptr<const media::VideoFrame>(uint64_t id)> resolver);
   // The fonts may be opened from files in these directories only (a path the sender gives that is not in one is not opened).
   void AllowFontDirectories(std::vector<std::string> directories);
 

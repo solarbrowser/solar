@@ -112,23 +112,35 @@ std::unique_ptr<HardwareDecoder> MakeHardwareDecoder(const AVCodecParameters& pa
 void SetPlanarFrames(bool planar) { g_planarFrames = planar; }
 bool PlanarFrames() { return g_planarFrames; }
 
+void DescribeColors(const AVFrame& from, VideoFrame& to) {
+  // (What does not say is taken as high definition is made, or as standard definition was.)
+  to.matrix = from.colorspace == AVCOL_SPC_BT709 ? VideoFrame::Matrix::Bt709
+              : from.colorspace == AVCOL_SPC_BT2020_NCL || from.colorspace == AVCOL_SPC_BT2020_CL ? VideoFrame::Matrix::Bt2020
+              : from.colorspace == AVCOL_SPC_UNSPECIFIED && from.height >= 720 ? VideoFrame::Matrix::Bt709
+                                                                               : VideoFrame::Matrix::Bt601;
+  to.fullRange = from.color_range == AVCOL_RANGE_JPEG || from.format == AV_PIX_FMT_YUVJ420P;
+}
+
 void SetSourceColors(SwsContext* sws, VideoFrame::Matrix matrix, bool fullRange) {
   const int space = matrix == VideoFrame::Matrix::Bt709 ? SWS_CS_ITU709 : matrix == VideoFrame::Matrix::Bt2020 ? SWS_CS_BT2020 : SWS_CS_ITU601;
   g_api.sws_setColorspaceDetails(sws, g_api.sws_getCoefficients(space), fullRange ? 1 : 0, g_api.sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
 }
 
 const uint8_t* VideoFrame::Bgra() const {
-  if (width <= 0 || height <= 0 || pixels.size() != Bytes(format, width, height)) return nullptr;
+  if (width <= 0 || height <= 0 || (!held && pixels.size() != Bytes(format, width, height))) return nullptr;
   if (format == Format::Bgra) return pixels.data();
   std::call_once(convert_, [this] {
     if (!LoadFfmpeg()) return;
+    std::vector<uint8_t> brought;
+    if (held && (!held->Read(brought) || brought.size() != Bytes(format, width, height))) return;
+    const std::vector<uint8_t>& planes = held ? brought : pixels;
     SwsContext* sws = g_api.sws_getCachedContext(nullptr, width, height, format == Format::Nv12 ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P, width, height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!sws) return;
     SetSourceColors(sws, matrix, fullRange);
     const bool nv12 = format == Format::Nv12;
     const int half = (width + 1) / 2;
-    const uint8_t* u = pixels.data() + static_cast<size_t>(width) * height;
-    const uint8_t* from[4] = {pixels.data(), u, nv12 ? nullptr : u + static_cast<size_t>(half) * ((height + 1) / 2), nullptr};
+    const uint8_t* u = planes.data() + static_cast<size_t>(width) * height;
+    const uint8_t* from[4] = {planes.data(), u, nv12 ? nullptr : u + static_cast<size_t>(half) * ((height + 1) / 2), nullptr};
     const int fromStride[4] = {width, nv12 ? half * 2 : half, nv12 ? 0 : half, 0};
     converted_.resize(Bytes(Format::Bgra, width, height));
     uint8_t* to[4] = {converted_.data(), nullptr, nullptr, nullptr};

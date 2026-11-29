@@ -59,6 +59,8 @@ struct FfmpegApi {
 extern FfmpegApi g_api;
 // True once the libraries are loaded (they are loaded on the first call, and the answer is kept).
 bool LoadFfmpeg();
+// Which colors the planes of a decoded frame are to be read as.
+void DescribeColors(const AVFrame& from, VideoFrame& to);
 // How a converter from YUV is to read the colors of what it is given.
 void SetSourceColors(SwsContext* sws, VideoFrame::Matrix matrix, bool fullRange);
 

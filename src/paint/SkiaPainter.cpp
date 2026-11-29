@@ -449,7 +449,8 @@ struct SkiaPainter::Impl {
 
   // The current picture of a video, as an image (made again only when the player has moved on).
   struct VideoPicture {
-    uint64_t serial = 0;
+    // The frame the image was made of: held, so that its pixels are there until the GPU has taken them, and so that another is never at its address.
+    std::shared_ptr<const media::VideoFrame> frame;
     sk_sp<SkImage> image;
   };
   std::unordered_map<const media::VideoSource*, VideoPicture> videoPictures;
@@ -727,9 +728,9 @@ struct SkiaPainter::Impl {
       return;
     }
     VideoPicture& picture = videoPictures[item.player.get()];
-    if (!picture.image || picture.serial != frame->serial) {
+    if (!picture.image || picture.frame != frame) {
       picture.image = VideoImage(canvas, frame);
-      picture.serial = frame->serial;
+      picture.frame = frame;
     }
     if (!picture.image) return;
     const float iw = static_cast<float>(frame->width), ih = static_cast<float>(frame->height);

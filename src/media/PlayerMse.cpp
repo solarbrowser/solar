@@ -82,6 +82,7 @@ void Player::Impl::BeginSeekMse(SeekRequest request) {
   seeking.silent = request.silent;
   seeking.audioDone = aIndex < 0;
   seeking.candidate = nullptr;
+  seeking.heldCandidate.reset();
   videoDoneWaitingAudio = false;
   if (vctx) g_api.avcodec_flush_buffers(vctx);
   if (card) card->Flush();
