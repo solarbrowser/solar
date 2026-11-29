@@ -513,7 +513,9 @@ namespace {
 
 // The transforms of a box and the boxes around it, as one matrix in document coordinates; false if none of them is transformed.
 bool CumulativeTransform(const Box& box, Matrix& out, const Box* stop = nullptr) {
-  std::vector<const Box*> chain;
+  // (Asked of every box by the scrollable overflow: the room for the chain is kept, and where a box is — a walk up of its own — is looked for only for one that is transformed.)
+  static thread_local std::vector<const Box*> chain;
+  chain.clear();
   for (const Box* b = &box; b && b != stop; b = CoordinateParent(*b)) chain.push_back(b);
   std::reverse(chain.begin(), chain.end());
   Matrix total;
@@ -522,7 +524,6 @@ bool CumulativeTransform(const Box& box, Matrix& out, const Box* stop = nullptr)
     const Box& b = *chain[i];
     if (b.kind != Box::Kind::Block || !b.style) continue;
     const Box* parent = i > 0 ? chain[i - 1] : nullptr;
-    const Rect abs = AbsoluteBorderBox(b);
     Matrix own;
     const bool transformed = TransformOf(b, own);
     // The parent's perspective acts on this box.
@@ -561,6 +562,7 @@ bool CumulativeTransform(const Box& box, Matrix& out, const Box* stop = nullptr)
     }
     if (hasPerspective) total = total * perspective;
     if (transformed) {
+      const Rect abs = AbsoluteBorderBox(b);
       Matrix to, back;
       to.m[12] = abs.x; to.m[13] = abs.y;
       back.m[12] = -abs.x; back.m[13] = -abs.y;
