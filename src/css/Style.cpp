@@ -5488,6 +5488,25 @@ struct AskedStats {
 AskedStats g_asked;
 }  // namespace
 
+namespace {
+// Whether the element or one above it is a container of a size. Looked at from the top down and left at the first one: the style of nothing under a container is made here, as that
+// would be made before layout has its size, and kept as it was made.
+bool UnderSizeContainer(dom::Element* element) {
+  std::vector<dom::Element*> path;
+  for (dom::Element* e = element; e; e = FlatParent(e)) path.push_back(e);
+  for (size_t i = path.size(); i-- > 0;) {
+    ElementStyle& style = StyleOf(path[i]);
+    if (!style.built) {  // (which rules are the element's is found when a value of it is first asked for)
+      Build(path[i], style, "");
+      if (!style.cascade.empty()) Share(path[i], style, "");
+    }
+    const auto at = style.cascade.find("container-type");
+    if (at != style.cascade.end() && at->second.entry && at->second.entry->value.find("normal") == std::string::npos && at->second.entry->value != "none") return true;
+  }
+  return false;
+}
+}  // namespace
+
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo) {
   static const bool debug = std::getenv("SOLAR_TASK_DEBUG") != nullptr;
   const auto askedAt = debug ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
@@ -5553,6 +5572,10 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
     const Made now{dom::DocumentVersion(), g_styleVersion, g_cacheVersion, dom::StateVersion(), g_sizingAnimation, media.width, media.height};
     const auto at = brought.find(document);
     if (at != brought.end() && at->second == now && document->layoutTree) return;
+    // A query is of the containers above an element (a pseudo-element's, of its element too): the style of one under none, which never asked of one, is made of no size that layout
+    // finds, and layout is not made for it. (A video page asked for the display of its root element and the place of a button after every change.) Not the first time: what the containers
+    // are is not known yet, and making styles before layout has looked is not the same as making them in it.
+    if (element && document->layoutTree && at != brought.end() && !StyleFlushSuppressed() && !EntryOf(element).usesContainer && !UnderSizeContainer(pseudo.empty() ? FlatParent(element) : element)) return;
     // A page that is still loading and takes long to lay out (a layout at every step, for the sizes of containers, would be most of the time it takes to load) has its layout
     // brought up to date not more often than four times the time it took lets be: what is asked of its styles meanwhile is made from the sizes of the last layout.
     static std::chrono::steady_clock::time_point lastEnd;
