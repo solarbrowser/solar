@@ -280,9 +280,11 @@ void NoteSizingVerdict(bool containersChanged) {
 
 void SetAnimatedValues(dom::Element* element, const std::string& pseudo, AnimatedValues values) {
   if (!element) return;
+  AnimatedValues was;  // what the element was given until now
   {
     const auto& held = element->RareOrEmpty().animatedValues;
     const auto before = held.find(pseudo);
+    if (before != held.end()) was = before->second;
     const bool wasAlone = before == held.end() || OnlyItself(before->second);
     if (!wasAlone || !OnlyItself(values)) ++element->animInheritVersion;
     dom::MarkPending(element, dom::kPendingVersions | dom::kPendingAnimated);
@@ -355,11 +357,21 @@ void SetAnimatedValues(dom::Element* element, const std::string& pseudo, Animate
                                                   "outline-color", "background-position", "mask-position", "-webkit-transform", "-webkit-filter", "-webkit-backdrop-filter", "-webkit-box-shadow"};
   static const bool noFast = std::getenv("SOLAR_NO_DRAW_FAST") != nullptr;
   // (The pseudo-elements that have boxes of their own and are made of the element's style alone: a mark that pulses before a link is not a layout of the page at each frame.)
-  bool drawFast = !noFast && (pseudo.empty() || pseudo == "before" || pseudo == "after") && !sizing && itself && now != heldNow.end() && element->nodeDocument && !sizingElements.count(element);
+  // What was given before counts as much as what is given now: it is what goes. When it ends altogether, the boxes are given back what they draw with, which is done for what
+  // RefreshDrawn reads anew; the rest is a layout. (A fade that ended was a layout of the page, though none of its frames had been one.)
+  static const std::set<std::string> refreshed = {"opacity", "transform", "translate", "rotate", "scale", "filter", "background-color", "-webkit-transform", "-webkit-filter"};
+  const bool ended = now == heldNow.end();
+  const auto drawnOnTheBox = [&](const std::string& name) {
+    if (ended) return refreshed.count(name) != 0;
+    return boxDrawn.count(name) || (inheritedPaint.count(name) && (leaf || notInherited.count(name))) ||
+           (DrawOnlyColor(name) && name != "color" && name != "caret-color" && name != "accent-color");
+  };
+  bool drawFast = !noFast && (pseudo.empty() || pseudo == "before" || pseudo == "after") && !sizing && element->nodeDocument && !sizingElements.count(element) && !(ended && was.empty());
+  if (drawFast && !ended) {
+    for (const auto& entry : now->second) drawFast = drawFast && drawnOnTheBox(entry.first);
+  }
   if (drawFast) {
-    for (const auto& entry : now->second) {
-      if (!boxDrawn.count(entry.first) && !inheritedPaint.count(entry.first) && !(DrawOnlyColor(entry.first) && entry.first != "color" && entry.first != "caret-color" && entry.first != "accent-color")) { drawFast = false; break; }
-    }
+    for (const auto& entry : was) drawFast = drawFast && drawnOnTheBox(entry.first);
   }
   if (drawFast) {
     auto& pending = element->nodeDocument->drawAnimated;
