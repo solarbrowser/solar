@@ -38,6 +38,7 @@ namespace solar::gui {
 namespace {
 
 constexpr size_t kMostNavigations = 64;
+constexpr size_t kMostEntries = 200;  // of a tab's history: a page can make them without end
 constexpr size_t kLargestFile = size_t{256} << 20;
 
 // A window's size, as the page is told it for a zoom: the page is laid out for a window `zoom` times smaller and drawn `zoom` times larger.
@@ -241,6 +242,9 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
     uint32_t id = 0;
     uint32_t current = 0, pending = 0;  // renderers
     std::vector<std::string> entries;
+    // Which document each entry is of (one number for those a document made without loading another): going between entries of the one that is shown loads nothing.
+    std::vector<uint64_t> documents;
+    uint64_t lastDocument = 0;
     int index = -1;
     std::string title;      // what the page is called
     bool pinned = false;    // kept at the start of the tabs, small
@@ -413,6 +417,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   void OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate request);
   void AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab);
   void OnCommitted(const std::shared_ptr<Host>& host, const std::string& address, uint32_t id);
+  void OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address);
   void OnHistoryGo(const std::shared_ptr<Host>& host, int delta);
   void GoToEntry(uint32_t tab, int entry);
   void GoNew(uint32_t tab, const std::string& address);
@@ -1301,7 +1306,9 @@ void Session::Impl::OnCommitted(const std::shared_ptr<Host>& host, const std::st
       case wire::Navigate::Kind::New:
         if (t.index < 0 || t.entries[static_cast<size_t>(t.index)] != text) {
           t.entries.resize(static_cast<size_t>(t.index + 1));
+          t.documents.resize(static_cast<size_t>(t.index + 1));
           t.entries.push_back(text);
+          t.documents.push_back(0);
           t.index = static_cast<int>(t.entries.size()) - 1;
         }
         break;
@@ -1315,10 +1322,51 @@ void Session::Impl::OnCommitted(const std::shared_ptr<Host>& host, const std::st
         }
         break;
     }
+    t.documents.resize(t.entries.size());
+    if (t.index >= 0) t.documents[static_cast<size_t>(t.index)] = ++t.lastDocument;
   }
   if (!host->current) Swap(host);
   ApplySiteZoom(host);
   SetLoading(host->tab, false);
+}
+
+// The page moved in its history without another document.
+void Session::Impl::OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address) {
+  if (host->gone || host->chrome) return;
+  const std::optional<url::Url> parsed = url::Parse(address);
+  if (!parsed || SiteFor(*parsed) != host->site) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = tabs.find(host->tab);
+    if (found == tabs.end() || found->second.current != host->id) return;
+    TabState& t = found->second;
+    if (t.index < 0 || t.index >= static_cast<int>(t.entries.size())) return;
+    // (A document gives itself addresses of its own origin only: the browser does not take a page's word for another.)
+    const std::optional<url::Url> here = url::Parse(t.entries[static_cast<size_t>(t.index)]);
+    if (!here || url::SerializeOrigin(*here) != url::SerializeOrigin(*parsed)) return;
+    const std::string text = url::Serialize(*parsed);
+    const uint64_t document = t.documents[static_cast<size_t>(t.index)];
+    if (what == 0) {
+      t.entries.resize(static_cast<size_t>(t.index + 1));
+      t.documents.resize(static_cast<size_t>(t.index + 1));
+      t.entries.push_back(text);
+      t.documents.push_back(document);
+      if (t.entries.size() > kMostEntries) {
+        t.entries.erase(t.entries.begin());
+        t.documents.erase(t.documents.begin());
+      }
+      t.index = static_cast<int>(t.entries.size()) - 1;
+    } else if (what == 1) {
+      if (t.entries[static_cast<size_t>(t.index)] == text) return;
+      t.entries[static_cast<size_t>(t.index)] = text;
+    } else {
+      const int to = t.index + delta;
+      if (to < 0 || to >= static_cast<int>(t.entries.size()) || t.documents[static_cast<size_t>(to)] != document) return;
+      t.index = to;
+      t.entries[static_cast<size_t>(to)] = text;
+    }
+  }
+  PushState();
 }
 
 // The tab has the zoom that was chosen for the site it is on (100% where none was), and its page is told when that is not what it was.
@@ -1377,13 +1425,22 @@ void Session::Impl::ChangeZoom(int step) {
 void Session::Impl::GoToEntry(uint32_t tab, int entry) {
   std::string address;
   std::shared_ptr<Host> now;
+  int within = 0;  // how far the entry is from the current one, where both are of the document that is shown
   {
     std::lock_guard<std::mutex> lock(mutex);
     const auto found = tabs.find(tab);
     if (found == tabs.end() || entry < 0 || entry >= static_cast<int>(found->second.entries.size())) return;
-    address = found->second.entries[static_cast<size_t>(entry)];
-    const auto host = hosts.find(found->second.current);
+    const TabState& t = found->second;
+    address = t.entries[static_cast<size_t>(entry)];
+    const auto host = hosts.find(t.current);
     if (host != hosts.end()) now = host->second;
+    if (t.index >= 0 && t.index < static_cast<int>(t.documents.size()) && entry != t.index && !t.pending && t.documents[static_cast<size_t>(entry)] == t.documents[static_cast<size_t>(t.index)]) within = entry - t.index;
+  }
+  if (within && now && !now->gone) {
+    net::ipc::Writer out;
+    out.I32(within);
+    SendTo(*now, wire::ToRenderer::Traverse, out.bytes());
+    return;
   }
   std::optional<url::Url> parsed = url::Parse(address);
   if (!parsed) return;
@@ -2566,6 +2623,7 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
         return true;
       }
       case wire::ToBrowser::NavCommitted:
+      case wire::ToBrowser::SameDocument:
       case wire::ToBrowser::HistoryGo:
       case wire::ToBrowser::Storage: return true;
       default: return false;
@@ -2581,6 +2639,14 @@ bool Session::Handle(uint32_t hostId, uint8_t type, const std::string& bytes) {
       const std::string address = in.String(size_t{1} << 21);
       const uint32_t id = in.U32();
       if (in.ok()) impl_->services.Post([impl = impl_, host, address, id] { impl->OnCommitted(host, address, id); });
+      return true;
+    }
+    case wire::ToBrowser::SameDocument: {
+      const uint8_t what = in.U8();
+      const int delta = in.I32();
+      const std::string address = in.String(size_t{1} << 21);
+      if (!in.ok() || what > 2) return false;
+      impl_->services.Post([impl = impl_, host, what, delta, address] { impl->OnSameDocument(host, what, delta, address); });
       return true;
     }
     case wire::ToBrowser::HistoryGo: {

@@ -25,6 +25,9 @@ namespace solar::html {
 class FrameEnvironment {
  public:
   virtual ~FrameEnvironment() = default;
+  // A document's history moved without another document: pushState, replaceState, a fragment (what: 0 a new entry, 1 the current one changed), back or forward among its own
+  // entries (2, by `delta`), or script asked to go beyond them (3, by `delta`).
+  virtual void HistoryChanged(dom::Document* /*document*/, int /*what*/, int /*delta*/, const std::string& /*url*/) {}
 
   // A realm that has every API a window has, but is not yet one: the Frame sets it up. The environment owns it, and
   // keeps it for as long as the page that made it.
@@ -150,6 +153,8 @@ std::optional<std::string> DispatchClipboard(dom::Document* document, dom::Eleme
 // A turn of the wheel over `target`; false if a script cancelled it.
 bool DispatchWheel(dom::Document* document, dom::Element* target, double x, double y, double dx, double dy);
 void FireChange(dom::Document* document, dom::Element* target);
+// Tells the environment (FrameEnvironment::HistoryChanged).
+void NoteHistoryChanged(dom::Document* document, int what, int delta, const std::string& url);
 // An element's scroll position moved (by the user or by script): its scroll event is fired at the next frame of its document.
 void NoteElementScrolled(dom::Element* element);
 // The caret (or the selection, when the two differ) of a text control, in UTF-16 units of its value.

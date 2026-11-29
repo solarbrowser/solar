@@ -985,6 +985,12 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   void Navigate(solar::dom::Document*, const std::string& url, bool replace, const std::string& method, const std::string& body, const std::string& type) override {
     requested_ = Requested{url, method, body, type, replace};
   }
+  void HistoryChanged(solar::dom::Document* document, int what, int delta, const std::string& url) override {
+    // (The window's history is of the page at the top; a frame's moves are its own.)
+    if (!navigator_ || !document || document->frameElement || document->realm != pageRealm_) return;
+    if (what == 3) navigator_->HistoryGo(delta);
+    else navigator_->SameDocument(static_cast<uint8_t>(what), delta, url);
+  }
 };
 
 // Whether a link (or what has no target of its own but the document's base) opens in a new window.
@@ -1596,6 +1602,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
   // (The browser asks this page to go to an address: it is done from the page's own loop, where the navigations are.)
   std::optional<std::pair<std::string, int>> goToRequest;
   navigator.SetGoTo([&goToRequest](std::string address, int entry) { goToRequest = std::make_pair(std::move(address), entry); });
+  std::optional<int> traverseRequest;
+  navigator.SetTraverse([&traverseRequest](int delta) { traverseRequest = delta; });
   shared.SetNavigationSink([&navigator](solar::gui::wire::ToRenderer type, std::string bytes) { navigator.Deliver(type, std::move(bytes)); });
   if (const int told = shared.blocking.load(); told >= 0) navigator.Deliver(solar::gui::wire::ToRenderer::Blocking, std::string(1, static_cast<char>(told)));
   // The sink names the navigator and, through it, the loop, which are this thread's: when the page ends they are destroyed, and the thread of the window's messages must not be
@@ -2148,13 +2156,32 @@ int PageMain(Shared& shared, int argc, char** argv) {
       solar::dom::Element* element = static_cast<solar::dom::Element*>(n);
       if (!element->IsHtml("a") && !element->IsHtml("area")) continue;
       if (const solar::dom::Attr* href = element->FindAttribute("", "href")) {
-        std::optional<solar::url::Url> base = solar::url::Parse(address);
+        std::optional<solar::url::Url> base = solar::url::Parse(solar::html::DocumentBaseUrl(document));
         std::optional<solar::url::Url> target = base ? solar::url::Parse(href->value, &*base) : solar::url::Parse(href->value);
         if (target && (target->scheme == "http" || target->scheme == "https" || target->scheme == "file")) {
           // A link of target=_blank (its own, or the document's base's) goes to a new tab; with Ctrl held, or the middle button, to one that stays behind.
           const bool behind = middle || (shared.mods.load() & SDL_KMOD_CTRL) != 0;
-          if ((behind || TargetsBlank(element)) && shared.browserLink) solar::gui::OpenWindow(*shared.browserLink, solar::url::Serialize(*target), !behind);
-          else navigate(solar::url::Serialize(*target));
+          std::optional<solar::url::Url> here = solar::url::Parse(document->url);
+          bool onlyFragment = false;
+          if (here && target->fragment) {
+            solar::url::Url a = *here, b = *target;
+            a.fragment.reset();
+            b.fragment.reset();
+            onlyFragment = solar::url::Serialize(a) == solar::url::Serialize(b);
+          }
+          if ((behind || TargetsBlank(element)) && shared.browserLink) {
+            solar::gui::OpenWindow(*shared.browserLink, solar::url::Serialize(*target), !behind);
+          } else if (onlyFragment) {
+            std::string quoted = "location.assign('";
+            for (const char c : solar::url::Serialize(*target)) {
+              if (c == '\\' || c == '\'') quoted += '\\';
+              quoted += c;
+            }
+            solar::html::RunInRealm(*realm, [&] { realm->Evaluate(quoted + "')", "link"); });
+            dirty = true;
+          } else {
+            navigate(solar::url::Serialize(*target));
+          }
         }
       }
       break;
@@ -3765,6 +3792,12 @@ int PageMain(Shared& shared, int argc, char** argv) {
     events.Step(std::chrono::milliseconds(4));
     stepMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
     if (timing && solar::dom::DocumentVersion() != beforeStep) std::fprintf(stderr, "step changed the document by %llu\n", (unsigned long long)(solar::dom::DocumentVersion() - beforeStep));
+    if (traverseRequest) {
+      const int delta = *traverseRequest;
+      traverseRequest.reset();
+      if (realm) solar::html::RunInRealm(*realm, [&] { solar::html::HistoryStep(document, delta); });
+      dirty = true;
+    }
     if (goToRequest) {
       const auto request = std::move(*goToRequest);
       goToRequest.reset();

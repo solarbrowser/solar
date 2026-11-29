@@ -549,6 +549,13 @@ Value SubmitPost(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// __solarHistoryChanged(what, delta, url): see FrameEnvironment::HistoryChanged.
+Value HistoryChanged(Context& ctx, Value, qe::Args args, Value) {
+  dom::Document* document = dom::AssociatedDocument(ctx);
+  if (document && args.size() >= 3) NoteHistoryChanged(document, static_cast<int>(qe::ToNumber(ctx, args[0])), static_cast<int>(qe::ToNumber(ctx, args[1])), qe::ToWtf8(ctx, args[2]));
+  return qe::Undefined();
+}
+
 // __solarSetDocumentUrl(url): where a fragment navigation moves the page's address.
 Value SetDocumentUrl(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
@@ -609,6 +616,7 @@ void Install(Host& host) {
   qe::DefineGlobalFunction(ctx, "__solarDelayLoad", [](Context& c, Value, qe::Args, Value) { return qe::FromBool(DelayDocumentLoad(dom::AssociatedDocument(c))); }, 0);
   qe::DefineGlobalFunction(ctx, "__solarResumeLoad", [](Context& c, Value, qe::Args, Value) { ResumeDocumentLoad(dom::AssociatedDocument(c)); return qe::Undefined(); }, 0);
   qe::DefineGlobalFunction(ctx, "__solarSetDocumentUrl", SetDocumentUrl, 1);
+  qe::DefineGlobalFunction(ctx, "__solarHistoryChanged", HistoryChanged, 3);
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);
   qe::DefineGlobalFunction(ctx, "__solarFormChanged", FormChanged, 1);
   qe::DefineGlobalFunction(ctx, "__solarNavigate", NavigateTo, 2);
@@ -644,6 +652,10 @@ const char* const kPlatformScript = R"JS(
   const define = (target, name, value) => Object.defineProperty(target, name, { value, writable: true, enumerable: false, configurable: true });
   const moveUrl = globalThis.__solarMoveUrl;
   delete globalThis.__solarMoveUrl;
+  // The program is told of every move (the window's address and its back and forward are the browser's).
+  const tellMove = globalThis.__solarHistoryChanged;
+  delete globalThis.__solarHistoryChanged;
+  const note = (what, delta, url) => { if (typeof tellMove === "function") tellMove(what, delta, url); };
 
   // ---- History ----
   class History {
@@ -676,19 +688,61 @@ const char* const kPlatformScript = R"JS(
     if (target.origin !== hereOrigin && !(hereProtocol === "file:" && target.protocol === "file:")) throw securityError("A history state object with URL '" + target.href + "' cannot be created in a document with origin '" + hereOrigin + "'.");
     return target.href;
   };
+  // Where the page is scrolled to is kept with the entry that is left, to be put back on the way back to it.
+  const keepPlace = () => { entries[index].place = [globalThis.scrollX, globalThis.scrollY]; };
+  const withoutHash = (url) => { const at = url.indexOf("#"); return at < 0 ? url : url.slice(0, at); };
+  // The element a fragment names is scrolled to (https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment-identifier).
+  const scrollToFragment = (url) => {
+    const at = url.indexOf("#");
+    if (at < 0) return false;
+    const raw = url.slice(at + 1);
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch (e) {}
+    const named = (name) => (name ? document.getElementById(name) || document.querySelector("a[name=" + JSON.stringify(name) + "]") : null);
+    const element = named(raw) || named(decoded);
+    if (element) { element.scrollIntoView(); return true; }
+    if (raw === "" || decoded.toLowerCase() === "top") { globalThis.scrollTo(globalThis.scrollX, 0); return true; }
+    return false;
+  };
+  // A navigation that only changes the fragment: an entry of this document, and no load.
+  const fragmentNavigate = (href, replace) => {
+    const from = document.URL;
+    keepPlace();
+    if (replace || href === from) entries[index] = { state: null, url: href };
+    else { entries.length = index + 1; entries.push({ state: null, url: href }); index = entries.length - 1; }
+    moveUrl(href);
+    note(replace || href === from ? 1 : 0, 0, href);
+    scrollToFragment(href);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+    if (href !== from) setTimeout(() => window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: from, newURL: href })), 0);
+  };
+  if (typeof globalThis.__solarRegisterFragment === "function") globalThis.__solarRegisterFragment(fragmentNavigate);
+  delete globalThis.__solarRegisterFragment;
+  // A page that is come to with a fragment is scrolled to it once it has loaded, unless it has been scrolled meanwhile.
+  if (document.URL.includes("#")) addEventListener("load", () => { if (globalThis.scrollY === 0) scrollToFragment(document.URL); }, { once: true });
   const history = Object.create(History.prototype);
   Object.defineProperties(History.prototype, {
     length: { get() { return entries.length; }, enumerable: true, configurable: true },
     state: { get() { return entries[index].state; }, enumerable: true, configurable: true },
     scrollRestoration: { get() { return scrollRestoration; }, set(value) { if (value === "auto" || value === "manual") scrollRestoration = value; }, enumerable: true, configurable: true },
-    pushState: { value(state, title, url) { const href = url === undefined ? entries[index].url : urlFor(url); entries.length = index + 1; entries.push({ state: state === undefined ? null : state, url: href }); index = entries.length - 1; moveUrl(href); }, writable: true, enumerable: true, configurable: true },
-    replaceState: { value(state, title, url) { const href = url === undefined ? entries[index].url : urlFor(url); entries[index] = { state: state === undefined ? null : state, url: href }; moveUrl(href); }, writable: true, enumerable: true, configurable: true },
+    pushState: { value(state, title, url) { const href = url === undefined ? entries[index].url : urlFor(url); keepPlace(); entries.length = index + 1; entries.push({ state: state === undefined ? null : state, url: href }); index = entries.length - 1; moveUrl(href); note(0, 0, href); }, writable: true, enumerable: true, configurable: true },
+    replaceState: { value(state, title, url) { const href = url === undefined ? entries[index].url : urlFor(url); entries[index] = { state: state === undefined ? null : state, url: href }; moveUrl(href); note(1, 0, href); }, writable: true, enumerable: true, configurable: true },
     go: { value(delta = 0) {
-      const next = index + Math.trunc(Number(delta) || 0);
-      if (delta === 0 || next < 0 || next >= entries.length) return;
+      const by = Math.trunc(Number(delta) || 0), next = index + by;
+      if (by === 0) return;
+      // (Beyond what this document made is the window's to go to.)
+      if (next < 0 || next >= entries.length) { note(3, by, document.URL); return; }
+      keepPlace();
+      const from = entries[index].url;
       index = next;
       const entry = entries[index];
-      setTimeout(() => { moveUrl(entry.url); window.dispatchEvent(new PopStateEvent("popstate", { state: entry.state })); }, 0);
+      note(2, by, entry.url);
+      setTimeout(() => {
+        moveUrl(entry.url);
+        window.dispatchEvent(new PopStateEvent("popstate", { state: entry.state }));
+        if (scrollRestoration === "auto" && entry.place) globalThis.scrollTo(entry.place[0], entry.place[1]);
+        if (from !== entry.url && withoutHash(from) === withoutHash(entry.url)) window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: from, newURL: entry.url }));
+      }, 0);
     }, writable: true, enumerable: true, configurable: true },
     back: { value() { this.go(-1); }, writable: true, enumerable: true, configurable: true },
     forward: { value() { this.go(1); }, writable: true, enumerable: true, configurable: true },
@@ -817,6 +871,9 @@ const char* const kWindowScript = R"JS(
   const setDocumentUrl = __solarSetDocumentUrl;
   const navigateTo = __solarNavigate;
   Object.defineProperty(globalThis, "__solarMoveUrl", { value: setDocumentUrl, configurable: true });
+  // (The history script, which keeps the entries, gives back what a navigation to a fragment does.)
+  let fragmentNavigate = (href) => setDocumentUrl(href);
+  Object.defineProperty(globalThis, "__solarRegisterFragment", { value: (navigate) => { fragmentNavigate = navigate; }, configurable: true });
   const setHelper = __solarSetHelper;
   const parentWindow = __solarParent;
   const frameElement = __solarFrameElement;
@@ -934,7 +991,7 @@ const char* const kWindowScript = R"JS(
     let target;
     try { target = new URL(next, current); } catch (e) { throw new DOMException("Failed to parse the URL '" + next + "'", "SyntaxError"); }
     const withoutHash = (u) => { const copy = new URL(u.href); copy.hash = ""; return copy.href; };
-    if (withoutHash(current) === withoutHash(target) && target.hash !== "") setDocumentUrl(target.href);
+    if (withoutHash(current) === withoutHash(target) && target.href.includes("#")) fragmentNavigate(target.href, !!replace);
     else if (/^(https?|file):$/.test(target.protocol)) navigateTo(target.href, !!replace);
   };
   const location = {};
@@ -942,7 +999,7 @@ const char* const kWindowScript = R"JS(
     Object.defineProperty(location, name, { get() { return url()[name]; }, set(value) {}, enumerable: true, configurable: false });
   }
   Object.defineProperty(location, "href", { get() { return url().href; }, set(value) { fragmentOnly(String(value)); }, enumerable: true, configurable: false });
-  Object.defineProperty(location, "hash", { get() { return url().hash; }, set(value) { const next = url(); next.hash = value; setDocumentUrl(next.href); }, enumerable: true, configurable: false });
+  Object.defineProperty(location, "hash", { get() { return url().hash; }, set(value) { const next = url(); next.hash = value; if (next.href !== url().href) fragmentNavigate(next.href); }, enumerable: true, configurable: false });
   for (const name of ["assign", "replace"]) {
     Object.defineProperty(location, name, { value: function (next) { fragmentOnly(String(next), name === "replace"); }, writable: false, enumerable: true, configurable: false });
   }

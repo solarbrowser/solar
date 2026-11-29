@@ -51,6 +51,8 @@ enum class ToRenderer : uint8_t {
   Print = 48,
   // What was done in the picture-in-picture window (String "close", "back", "toggle", "mute", "seek" or "resize", U32 width -- for seek, thousandths of the whole -- U32 height).
   PipEvent = 49,
+  // Back or forward to an entry the document the page has made (I32 delta): its script goes there, nothing is loaded.
+  Traverse = 50,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,
@@ -96,6 +98,8 @@ enum class ToBrowser : uint8_t {
   Drm = 76,
   // A file the page gives the user (a link with a download attribute): U8 1 for the last piece of it, String name, String piece.
   SaveDownload = 77,
+  // The page moved in its history without another document (U8 0 a new entry, 1 the current one changed, 2 it went back or forward; I32 by how much; String the address it is on).
+  SameDocument = 78,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
 // What the browser tells a page about the other window (U8 0 a message, 1 closed; U32 tab; String the sender's origin; String the data; String the origin it is for).

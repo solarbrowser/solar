@@ -89,6 +89,14 @@ void RemoteNavigation::HistoryGo(int delta) {
   link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::HistoryGo), out.bytes());
 }
 
+void RemoteNavigation::SameDocument(uint8_t what, int delta, const std::string& address) {
+  net::ipc::Writer out;
+  out.U8(what);
+  out.I32(delta);
+  out.String(address);
+  link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::SameDocument), out.bytes());
+}
+
 void RemoteNavigation::Committed(const std::string& address, uint32_t navigation) {
   net::ipc::Writer out;
   out.String(address);
@@ -186,6 +194,11 @@ void RemoteNavigation::Handle(wire::ToRenderer type, const std::string& bytes) {
       const std::string address = in.String(size_t{1} << 21);
       const int entry = in.I32();
       if (in.ok() && goTo_) goTo_(address, entry);
+      return;
+    }
+    case wire::ToRenderer::Traverse: {
+      const int delta = in.I32();
+      if (in.ok() && traverse_) traverse_(delta);
       return;
     }
     case wire::ToRenderer::NavRestart: {

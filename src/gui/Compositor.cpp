@@ -533,6 +533,7 @@ std::thread StartWindowLink(Shared& shared, net::ipc::Channel& link) {
         case wire::ToRenderer::PipEvent:
         case wire::ToRenderer::UiState:
         case wire::ToRenderer::Find:
+        case wire::ToRenderer::Traverse:
         case wire::ToRenderer::GoTo: shared.DeliverNavigation(static_cast<wire::ToRenderer>(type), bytes); break;
         case wire::ToRenderer::Blocking:
           if (!bytes.empty()) shared.blocking = bytes[0] == 1 ? 1 : 0;
