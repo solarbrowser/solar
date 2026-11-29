@@ -152,6 +152,7 @@ bool SameBoxes(const Box& a, const Box& b, std::string& where) {
   if (!close(a.scrollableOverflow.width, b.scrollableOverflow.width) || !close(a.scrollableOverflow.height, b.scrollableOverflow.height) || !close(a.baseline, b.baseline)) return differ("overflow/baseline");
   if (!close(a.firstBaseline, b.firstBaseline) || !close(a.staticX, b.staticX) || !close(a.staticY, b.staticY) || !close(a.scrollbar.top, b.scrollbar.top) || !close(a.scrollbar.left, b.scrollbar.left) || !close(a.scrollbar.right, b.scrollbar.right) || !close(a.scrollbar.bottom, b.scrollbar.bottom)) return differ("baseline/static/scrollbar");
   if (a.style != b.style && (a.style->display != b.style->display)) return differ("display");
+  if (a.style && b.style && a.style != b.style && (a.style->color != b.style->color || a.style->backgroundColor != b.style->backgroundColor)) return differ("color");
   if (!close(a.stickyX, b.stickyX) || !close(a.stickyY, b.stickyY) || !close(a.shiftX, b.shiftX) || !close(a.shiftY, b.shiftY)) return differ("shift");
   if (a.children.size() != b.children.size()) return differ("children");
   for (size_t i = 0; i < a.children.size(); ++i) {
@@ -166,12 +167,10 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document);
 
 namespace {
 
-void VerifyAgainstFresh(Quanta::Context& ctx, dom::Document* document, const css::MediaEnvironment& environment, Tree& tree) {
+void VerifyAgainstFresh(Quanta::Context& ctx, dom::Document* document, Tree& tree) {
   Tree fresh;
-  double barWidth = 0, barHeight = 0;
-  css::ViewportScrollbars(ctx, document, barWidth, barHeight);
-  fresh.viewportWidth = environment.width - barWidth;
-  fresh.viewportHeight = environment.height - barHeight;
+  fresh.viewportWidth = tree.viewportWidth;  // (with the room the scrollbars took of the tree that is looked at)
+  fresh.viewportHeight = tree.viewportHeight;
   LayoutContext lc{ctx, fresh, fresh.viewportWidth, fresh.viewportHeight};
   BuildTree(lc, document, nullptr);
   LayoutRoot(lc);
@@ -468,7 +467,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
   document->layoutTree = tree;
   g_layoutCause = "?";
   ++g_totals.calls;
-  if (getenv("SOLAR_VERIFY") && previous && (previous->damaged || getenv("SOLAR_NOREUSE"))) VerifyAgainstFresh(ctx, document, environment, *tree);
+  if (getenv("SOLAR_VERIFY") && previous && (previous->damaged || getenv("SOLAR_NOREUSE"))) VerifyAgainstFresh(ctx, document, *tree);
   return tree.get();
 }
 

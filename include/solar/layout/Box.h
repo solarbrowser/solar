@@ -190,6 +190,7 @@ struct Box {
   // Kept from the tree before when nothing in it changed (see Builder): a box whose subtree depends on more than the document's nodes is volatile.
   bool volatileSubtree = false;
   uint64_t reusedIn = 0;  // the build that took it over from the tree before
+  bool sameDom = false;   // an element's box: nothing of the element or under it (nodes, attributes) is another than when the box before it was made (see Graft)
   // The last two ways it was laid out, and which of them the boxes under it are as laid out in now (a box that is asked in two ways in turn by its parent, a flex item that is
   // stretched after it was measured, has both): see LayoutBlockLevel.
   static constexpr int kMemoSlots = 2;
@@ -261,6 +262,7 @@ struct Tree {
   double extraWidth = 0, extraHeight = 0;  // the room the scrollbars of the viewport took of this layout (what the contents that overflow asked for)
   Overflow viewportOverflowX = Overflow::Auto, viewportOverflowY = Overflow::Auto;  // the overflow of the viewport, the root element's or the body's
   bool damaged = false;  // boxes were taken out of it for the tree that replaces it
+  uint64_t styleVersion = 0;  // of the styles when it was built (see Graft)
   uint64_t builtFor = 0;  // the versions of the tree and of style it was made from
   // What the painter worked out of the boxes (how they look beyond what the layout has), kept for as long as the tree is what it was: the
   // list of what is painted is made again as the page is scrolled, from the same boxes. It is the painter's: it is of its own type.

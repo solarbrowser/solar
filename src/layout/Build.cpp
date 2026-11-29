@@ -1002,14 +1002,17 @@ class Builder {
       dom::Element* element;
       Box** box;
       uint64_t before, listBefore;
+      bool sameDom;
       ~Seal() {
         if (!*box) return;
+        (*box)->sameDom = sameDom;
         (*box)->volatileSubtree = b->volatileEvents_ != before || b->listEvents_ != listBefore;
         element->subtreeBuilt = element->VersionsInView().subtree;
       }
     };
     Box* sealed = nullptr;
-    Seal seal{this, element, &sealed, volatileBefore, listEvents_};
+    const bool sameDom = canReuse_ && !flat && element->subtreeBuilt == element->VersionsInView().subtree;
+    Seal seal{this, element, &sealed, volatileBefore, listEvents_, sameDom};
     // A list numbers its own items (it resets the counter): what is numbered inside it is no reason for what is around it to be made again.
     struct ListScope {
       Builder* b;
@@ -1666,11 +1669,106 @@ void Forget(Tree& tree, const Box& box) {
   }
 }
 
+// ---- Keeping the boxes of what only looks different ----
+
+// A style made again (a theme, a variable of the root, a class far above) made the box of every element again and laid every one of them out, also where only the colors are others. A
+// box that was made anew and is, in everything layout is made from, the one there was is given back for the one there was, with what layout made of it, and the new styles.
+class Grafting {
+ public:
+  explicit Grafting(uint64_t serial) : serial_(serial) {}
+
+  void Walk(Box& fresh, Box& old) {
+    size_t from = 0;
+    for (std::unique_ptr<Box>& slot : fresh.children) {
+      Box& made = *slot;
+      if (made.reusedIn == serial_) continue;
+      size_t at = from;
+      while (at < old.children.size() && !(old.children[at] && Counterparts(made, *old.children[at]))) ++at;
+      if (at == old.children.size()) continue;
+      from = at + 1;
+      Box& before = *old.children[at];
+      if (MayStandAlone(fresh, made, before) && Same(made, before)) {
+        Dress(before, made);
+        before.parent = &fresh;
+        before.reusedIn = serial_;
+        slot = std::move(old.children[at]);
+        ++kept;
+      } else if (made.style && before.style && SameStyle(*made.style, *before.style)) {
+        // (Only under boxes that layout makes the same of: what a box is given by the ones above it is more than its sizes — a percentage of the height of an item that is stretched.)
+        Walk(made, before);
+      }
+    }
+  }
+
+  size_t kept = 0;
+
+ private:
+  static bool Counterparts(const Box& a, const Box& b) { return a.node == b.node && a.kind == b.kind && a.anonymous == b.anonymous && a.pseudo == b.pseudo; }
+
+  // What TakeOld asks of a box that is taken over on its own.
+  static bool MayStandAlone(const Box& parent, const Box& made, const Box& before) {
+    const dom::Element* element = made.element();
+    if (!element || element->IsHtml("html") || element->IsHtml("body")) return false;
+    if (made.IsOutOfFlow() || before.IsOutOfFlow()) return false;
+    switch (parent.style->display) {
+      case Display::Ruby: case Display::RubyBase: case Display::RubyText: case Display::RubyBaseContainer: case Display::RubyTextContainer: return false;
+      default: return true;
+    }
+  }
+
+  bool Same(const Box& made, const Box& before) {
+    if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == serial_) return false;
+    // (A box that depends on more than its nodes — a counter, what a replaced element holds — is compared like any other: the one that was made anew was made with those there are now.)
+    if (made.firstLineStyle || before.firstLineStyle || !before.firstLineEdits.empty() || before.anchoredStyle) return false;
+    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.listValue != before.listValue || made.rubyRole != before.rubyRole ||
+        made.outsideMarker != before.outsideMarker || made.defaultSize != before.defaultSize || made.formControl != before.formControl) return false;
+    if (made.naturalWidth != before.naturalWidth || made.naturalHeight != before.naturalHeight || made.naturalRatio != before.naturalRatio || made.emptyWidth != before.emptyWidth ||
+        made.emptyHeight != before.emptyHeight || made.controlAscent != before.controlAscent || made.attrWidth != before.attrWidth || made.attrHeight != before.attrHeight) return false;
+    if (made.text != before.text || made.imageUrl != before.imageUrl || made.children.size() != before.children.size()) return false;
+    if (!made.style || !before.style || !SameStyle(*made.style, *before.style)) return false;
+    for (size_t i = 0; i < made.children.size(); ++i) {
+      if (!before.children[i] || !Same(*made.children[i], *before.children[i])) return false;
+    }
+    return true;
+  }
+
+  // Whether layout comes to the same from both: only the colors, which are looked at as the box is drawn, may differ (what else is drawn is read from the style then).
+  bool SameStyle(const BoxStyle& a, const BoxStyle& b) {
+    if (&a == &b) return true;
+    const auto key = std::make_pair(&a, &b);
+    const auto found = styles_.find(key);
+    if (found != styles_.end()) return found->second;
+    BoxStyle other = b;
+    other.color = a.color;
+    other.backgroundColor = a.backgroundColor;
+    bool same = !FirstDifference(a, other) && !a.physicalStyle == !b.physicalStyle;
+    if (same && a.physicalStyle) same = SameStyle(*a.physicalStyle, *b.physicalStyle);
+    styles_[key] = same;
+    return same;
+  }
+
+  static void Dress(Box& box, const Box& made) {
+    box.style = made.style;
+    for (size_t i = 0; i < box.children.size(); ++i) Dress(*box.children[i], *made.children[i]);
+  }
+
+  const uint64_t serial_;
+  std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> styles_;
+};
+
 }  // namespace
 
 bool BuildTree(LayoutContext& lc, dom::Document* document, Tree* previous) {
   Builder builder(lc, previous);
   builder.Build(document);
+  lc.tree.styleVersion = css::StyleVersion();
+  // (Not when the styles as a whole are others — a font that came, a sheet: what layout is made from is then more than what the boxes hold.)
+  static const bool noGraft = std::getenv("SOLAR_NO_GRAFT") != nullptr;
+  if (!noGraft && builder.Reusing() && previous->styleVersion == lc.tree.styleVersion && lc.tree.root && previous->root) {
+    Grafting grafting(builder.Serial());
+    grafting.Walk(*lc.tree.root, *previous->root);
+    if (std::getenv("SOLAR_LAYOUT_DEBUG")) std::fprintf(stderr, "  grafted %zu\n", grafting.kept);
+  }
   // (The registry is made from the final tree: boxes were moved and cloned while it was normalized.)
   if (builder.Reusing()) {
     Forget(lc.tree, *previous->root);
