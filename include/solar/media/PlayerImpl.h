@@ -339,11 +339,12 @@ struct Player::Impl {
       queue.clear();
       current.reset();
       eof = false;
+      if (st.readyState > kHaveMetadata) st.readyState = kHaveMetadata;
+      UpdateClockLocked();
+      // Only once the clock has stopped: stopping it writes down where it was.
       pausedTime = target;
       audioEnd = target;
       if (audio) audio->Clear();
-      if (st.readyState > kHaveMetadata) st.readyState = kHaveMetadata;
-      UpdateClockLocked();
     }
     if (seeking.candidate) g_api.av_frame_free(&seeking.candidate);
     seeking.active = true;
