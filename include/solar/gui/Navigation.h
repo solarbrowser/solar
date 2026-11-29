@@ -32,7 +32,15 @@ class RemoteNavigation {
   // A step back or forward along the history of the window, which the browser keeps.
   void HistoryGo(int delta);
   // The page moved in its history without another document (see wire::ToBrowser::SameDocument).
-  void SameDocument(uint8_t what, int delta, const std::string& address);
+  void SameDocument(uint8_t what, int delta, const std::string& address, const std::string& state);
+  // The history.state that came with the head of that navigation, taken once.
+  std::string TakeState(uint32_t navigation) {
+    const auto found = states_.find(navigation);
+    if (found == states_.end()) return std::string();
+    std::string state = std::move(found->second);
+    states_.erase(found);
+    return state;
+  }
   // The browser asks the page to go by `delta` to an entry its document made.
   void SetTraverse(std::function<void(int)> traverse) { traverse_ = std::move(traverse); }
   // The browser asks the page to go to an address (as a step along the history for an entry, or as a new navigation for -1), on the page's thread.
@@ -67,6 +75,7 @@ class RemoteNavigation {
   net::ipc::Channel& link_;
   std::function<void(std::string, int)> goTo_;
   std::function<void(int)> traverse_;
+  std::map<uint32_t, std::string> states_;
   std::function<void(std::string)> ui_;
   std::function<void(std::string)> find_;
   std::function<void(std::string)> permission_;

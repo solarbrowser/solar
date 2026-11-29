@@ -89,11 +89,12 @@ void RemoteNavigation::HistoryGo(int delta) {
   link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::HistoryGo), out.bytes());
 }
 
-void RemoteNavigation::SameDocument(uint8_t what, int delta, const std::string& address) {
+void RemoteNavigation::SameDocument(uint8_t what, int delta, const std::string& address, const std::string& state) {
   net::ipc::Writer out;
   out.U8(what);
   out.I32(delta);
   out.String(address);
+  out.String(state);
   link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::SameDocument), out.bytes());
 }
 
@@ -148,6 +149,7 @@ void RemoteNavigation::Handle(wire::ToRenderer type, const std::string& bytes) {
       const auto found = pending_.find(head.id);
       std::optional<url::Url> where = url::Parse(head.finalUrl);
       if (found == pending_.end() || !where) return;
+      if (!head.state.empty()) states_[head.id] = std::move(head.state);
       net::HttpResponseHead response;
       response.status = head.status;
       if (!head.contentType.empty()) response.headers.emplace_back("content-type", head.contentType);

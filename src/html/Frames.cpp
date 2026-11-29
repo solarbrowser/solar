@@ -921,9 +921,11 @@ void RequestNavigation(dom::Document* document, const std::string& url, bool rep
   StartLoad(iframe);
 }
 
-void NoteHistoryChanged(dom::Document* document, int what, int delta, const std::string& url) {
-  if (g_environment) g_environment->HistoryChanged(document, what, delta, url);
+void NoteHistoryChanged(dom::Document* document, int what, int delta, const std::string& url, const std::string& state) {
+  if (g_environment) g_environment->HistoryChanged(document, what, delta, url, state);
 }
+
+std::string LoadedHistoryState(dom::Document* document) { return g_environment ? g_environment->HistoryState(document) : std::string(); }
 
 void SetFrameEnvironment(FrameEnvironment* environment) {
   g_environment = environment;

@@ -98,7 +98,8 @@ enum class ToBrowser : uint8_t {
   Drm = 76,
   // A file the page gives the user (a link with a download attribute): U8 1 for the last piece of it, String name, String piece.
   SaveDownload = 77,
-  // The page moved in its history without another document (U8 0 a new entry, 1 the current one changed, 2 it went back or forward; I32 by how much; String the address it is on).
+  // The page moved in its history without another document (U8 0 a new entry, 1 the current one changed, 2 it went back or forward; I32 by how much; String the address it is on;
+  // String the entry's state, structured-clone bytes).
   SameDocument = 78,
 };
 enum class WindowOp : uint8_t { Message = 0, Close = 1, Navigate = 2 };
@@ -140,6 +141,8 @@ struct NavHead {
   uint32_t id = 0;
   int32_t status = 0;
   std::string contentType, finalUrl;
+  // history.state of the entry that is gone to or loaded again (structured-clone bytes; empty where it has none).
+  std::string state;
 };
 void Write(net::ipc::Writer& out, const NavHead& head);
 bool Read(net::ipc::Reader& in, NavHead& head);

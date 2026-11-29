@@ -985,11 +985,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   void Navigate(solar::dom::Document*, const std::string& url, bool replace, const std::string& method, const std::string& body, const std::string& type) override {
     requested_ = Requested{url, method, body, type, replace};
   }
-  void HistoryChanged(solar::dom::Document* document, int what, int delta, const std::string& url) override {
+  // The history.state of the entry the document being made is of.
+  std::string historyState_;
+  std::string HistoryState(solar::dom::Document* document) override { return document && !document->frameElement ? historyState_ : std::string(); }
+  void HistoryChanged(solar::dom::Document* document, int what, int delta, const std::string& url, const std::string& state) override {
     // (The window's history is of the page at the top; a frame's moves are its own.)
     if (!navigator_ || !document || document->frameElement || document->realm != pageRealm_) return;
     if (what == 3) navigator_->HistoryGo(delta);
-    else navigator_->SameDocument(static_cast<uint8_t>(what), delta, url);
+    else navigator_->SameDocument(static_cast<uint8_t>(what), delta, url, state);
   }
 };
 
@@ -1787,6 +1790,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     solar::paint::SetPopup(solar::paint::Popup{});
     solar::paint::SetPipToggle(0, 0, 0, false);
     browser.SetPageUrl(address);
+    browser.historyState_ = navigator.TakeState(committingNavigation);
     navigator.Committed(address, committingNavigation);
     browser.SetContentType(address, type);
     {

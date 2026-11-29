@@ -549,11 +549,47 @@ Value SubmitPost(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
-// __solarHistoryChanged(what, delta, url): see FrameEnvironment::HistoryChanged.
+// __solarHistoryChanged(what, delta, url, state bytes): see FrameEnvironment::HistoryChanged.
 Value HistoryChanged(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
-  if (document && args.size() >= 3) NoteHistoryChanged(document, static_cast<int>(qe::ToNumber(ctx, args[0])), static_cast<int>(qe::ToNumber(ctx, args[1])), qe::ToWtf8(ctx, args[2]));
+  if (!document || args.size() < 3) return qe::Undefined();
+  std::string state;
+  if (args.size() > 3) {
+    if (const auto bytes = qe::BytesOf(args[3])) state.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+  }
+  NoteHistoryChanged(document, static_cast<int>(qe::ToNumber(ctx, args[0])), static_cast<int>(qe::ToNumber(ctx, args[1])), qe::ToWtf8(ctx, args[2]), state);
   return qe::Undefined();
+}
+
+// __solarStateBytes(value): the value serialized for storage (https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeforstorage); a DataCloneError where it cannot be.
+Value StateBytes(Context& ctx, Value, qe::Args args, Value) {
+  qe::SerializeOptions options;
+  options.for_storage = true;
+  qe::SerializedData data;
+  if (!qe::Serialize(ctx, args.empty() ? qe::Undefined() : args[0], options, data)) return qe::Undefined();
+  return qe::NewUint8Array(ctx, std::span<const uint8_t>(data.bytes.data(), data.bytes.size()));
+}
+
+// __solarStateValue(bytes): the value those bytes are of; null where they are none.
+Value StateValue(Context& ctx, Value, qe::Args args, Value) {
+  const auto bytes = args.empty() ? std::nullopt : qe::BytesOf(args[0]);
+  if (!bytes || bytes->empty()) return qe::Null();
+  qe::SerializedData data;
+  data.for_storage = true;
+  data.bytes.assign(bytes->begin(), bytes->end());
+  const Value value = qe::Deserialize(ctx, data);
+  if (qe::HasException(ctx)) {
+    ctx.clear_exception();
+    return qe::Null();
+  }
+  return value;
+}
+
+// __solarLoadedState(): the bytes of the state of the entry this document was loaded for, if it has one.
+Value LoadedState(Context& ctx, Value, qe::Args, Value) {
+  const std::string state = LoadedHistoryState(dom::AssociatedDocument(ctx));
+  if (state.empty()) return qe::Undefined();
+  return qe::NewUint8Array(ctx, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(state.data()), state.size()));
 }
 
 // __solarSetDocumentUrl(url): where a fragment navigation moves the page's address.
@@ -616,7 +652,10 @@ void Install(Host& host) {
   qe::DefineGlobalFunction(ctx, "__solarDelayLoad", [](Context& c, Value, qe::Args, Value) { return qe::FromBool(DelayDocumentLoad(dom::AssociatedDocument(c))); }, 0);
   qe::DefineGlobalFunction(ctx, "__solarResumeLoad", [](Context& c, Value, qe::Args, Value) { ResumeDocumentLoad(dom::AssociatedDocument(c)); return qe::Undefined(); }, 0);
   qe::DefineGlobalFunction(ctx, "__solarSetDocumentUrl", SetDocumentUrl, 1);
-  qe::DefineGlobalFunction(ctx, "__solarHistoryChanged", HistoryChanged, 3);
+  qe::DefineGlobalFunction(ctx, "__solarHistoryChanged", HistoryChanged, 4);
+  qe::DefineGlobalFunction(ctx, "__solarStateBytes", StateBytes, 1);
+  qe::DefineGlobalFunction(ctx, "__solarStateValue", StateValue, 1);
+  qe::DefineGlobalFunction(ctx, "__solarLoadedState", LoadedState, 0);
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);
   qe::DefineGlobalFunction(ctx, "__solarFormChanged", FormChanged, 1);
   qe::DefineGlobalFunction(ctx, "__solarNavigate", NavigateTo, 2);
@@ -655,13 +694,26 @@ const char* const kPlatformScript = R"JS(
   // The program is told of every move (the window's address and its back and forward are the browser's).
   const tellMove = globalThis.__solarHistoryChanged;
   delete globalThis.__solarHistoryChanged;
-  const note = (what, delta, url) => { if (typeof tellMove === "function") tellMove(what, delta, url); };
+  const note = (what, delta, url, bytes) => { if (typeof tellMove === "function") tellMove(what, delta, url, bytes); };
+  // A state is kept as a copy of what was given (and the program keeps it with the window's entry, for a document that is loaded for the entry again).
+  const toBytes = globalThis.__solarStateBytes, fromBytes = globalThis.__solarStateValue, loadedState = globalThis.__solarLoadedState;
+  delete globalThis.__solarStateBytes;
+  delete globalThis.__solarStateValue;
+  delete globalThis.__solarLoadedState;
+  const stored = (state) => {
+    const bytes = toBytes(state === undefined ? null : state);
+    return { bytes, state: fromBytes(bytes) };
+  };
 
   // ---- History ----
   class History {
     constructor(access) { access.history = this; }
   }
   const entries = [{ state: null, url: document.URL }];
+  {
+    const bytes = typeof loadedState === "function" ? loadedState() : undefined;
+    if (bytes) { entries[0].state = fromBytes(bytes); entries[0].bytes = bytes; }
+  }
   let index = 0;
   let scrollRestoration = "auto";
   // The address a state is given, as the History API reads it: against the API base URL (an about:blank document has its creator's, which document.baseURI says, and not its own),
@@ -725,8 +777,8 @@ const char* const kPlatformScript = R"JS(
     length: { get() { return entries.length; }, enumerable: true, configurable: true },
     state: { get() { return entries[index].state; }, enumerable: true, configurable: true },
     scrollRestoration: { get() { return scrollRestoration; }, set(value) { if (value === "auto" || value === "manual") scrollRestoration = value; }, enumerable: true, configurable: true },
-    pushState: { value(state, title, url) { const href = url === undefined ? entries[index].url : urlFor(url); keepPlace(); entries.length = index + 1; entries.push({ state: state === undefined ? null : state, url: href }); index = entries.length - 1; moveUrl(href); note(0, 0, href); }, writable: true, enumerable: true, configurable: true },
-    replaceState: { value(state, title, url) { const href = url === undefined ? entries[index].url : urlFor(url); entries[index] = { state: state === undefined ? null : state, url: href }; moveUrl(href); note(1, 0, href); }, writable: true, enumerable: true, configurable: true },
+    pushState: { value(state, title, url) { const kept = stored(state), href = url === undefined || url === null ? entries[index].url : urlFor(url); keepPlace(); entries.length = index + 1; entries.push({ ...kept, url: href }); index = entries.length - 1; moveUrl(href); note(0, 0, href, kept.bytes); }, writable: true, enumerable: true, configurable: true },
+    replaceState: { value(state, title, url) { const kept = stored(state), href = url === undefined || url === null ? entries[index].url : urlFor(url); entries[index] = { ...kept, url: href }; moveUrl(href); note(1, 0, href, kept.bytes); }, writable: true, enumerable: true, configurable: true },
     go: { value(delta = 0) {
       const by = Math.trunc(Number(delta) || 0), next = index + by;
       if (by === 0) return;
@@ -736,7 +788,7 @@ const char* const kPlatformScript = R"JS(
       const from = entries[index].url;
       index = next;
       const entry = entries[index];
-      note(2, by, entry.url);
+      note(2, by, entry.url, entry.bytes);
       setTimeout(() => {
         moveUrl(entry.url);
         window.dispatchEvent(new PopStateEvent("popstate", { state: entry.state }));

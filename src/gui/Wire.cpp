@@ -115,6 +115,7 @@ void Write(Writer& out, const NavHead& h) {
   out.I32(h.status);
   out.String(h.contentType);
   out.String(h.finalUrl);
+  out.String(h.state);
 }
 
 bool Read(Reader& in, NavHead& h) {
@@ -122,6 +123,7 @@ bool Read(Reader& in, NavHead& h) {
   h.status = in.I32();
   h.contentType = in.String(1 << 16);
   h.finalUrl = in.String(size_t{1} << 21);
+  h.state = in.String(size_t{16} << 20);
   return in.ok();
 }
 
