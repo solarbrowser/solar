@@ -248,6 +248,7 @@ struct DocumentEntry {
   std::string url;
   std::unique_ptr<font::Database> database;
   size_t ruleCount = 0;
+  uint64_t serial = 0;  // which making of the database this is
   std::vector<std::unique_ptr<font::Database>> retired;  // the ones before, kept while one of them is being asked (a font that is fetched lets script run)
 };
 
@@ -273,6 +274,8 @@ font::Database& DocumentFonts(dom::Document* document) {
   entry.url = document->url;
   if (entry.database) entry.retired.push_back(std::move(entry.database));
   entry.database = std::make_unique<font::Database>();
+  static uint64_t made = 0;
+  entry.serial = ++made;
   std::vector<FaceRule> rules;
   for (const CssStyleSheet* sheet : sheetsNow) {
     if (!sheet->disabled) CollectFaceRules(sheet->rules, sheet->baseUrl, rules, 0);
@@ -345,7 +348,9 @@ std::vector<std::shared_ptr<font::Face>> FontsForRequest(dom::Document* document
   for (const std::string& family : request.families) {
     font::Request one = request;
     one.families = {family};
-    std::shared_ptr<font::Face> face = web ? web->Match(one) : nullptr;
+    // (The first available font of a family is the part of it that has the space.)
+    std::shared_ptr<font::Face> face = web ? web->Match(one, U' ') : nullptr;
+    if (!face && web) face = web->Match(one);
     if (!face) face = system.Match(one);
     if (face && std::find(faces.begin(), faces.end(), face) == faces.end()) faces.push_back(face);
   }
@@ -355,6 +360,24 @@ std::vector<std::shared_ptr<font::Face>> FontsForRequest(dom::Document* document
     if (std::shared_ptr<font::Face> face = system.Match(fallback)) faces.push_back(face);
   }
   return faces;
+}
+
+std::shared_ptr<font::Face> FaceForCharacter(dom::Document* document, const font::Request& request, char32_t codePoint) {
+  font::Database& system = font::Database::System();
+  font::Database* web = document ? &DocumentFonts(document) : nullptr;
+  for (const std::string& family : request.families) {
+    font::Request one = request;
+    one.families = {family};
+    std::shared_ptr<font::Face> face = web ? web->Match(one, codePoint) : nullptr;
+    if (!face) face = system.Match(one);
+    if (face && face->HasGlyph(codePoint)) return face;
+  }
+  return nullptr;
+}
+
+uint64_t DocumentFontsStamp(dom::Document* document) {
+  const font::Database& database = DocumentFonts(document);
+  return Cache()[document].serial * 1000003 + database.Loads();
 }
 
 std::vector<std::shared_ptr<font::Face>> FontsFor(dom::Element* element, const std::string& pseudo) {

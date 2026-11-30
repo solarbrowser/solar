@@ -287,6 +287,7 @@ std::shared_ptr<Face> Database::FaceOf(Entry& entry) {
     entry.face = entry.source.load ? entry.source.load() : nullptr;
     entry.loading = false;
     entry.loaded = true;
+    ++loads_;
   }
   return entry.face;
 }
@@ -298,8 +299,14 @@ std::vector<Database::Entry*> Database::InFamily(const std::string& family) {
   return out;
 }
 
-std::shared_ptr<Face> Database::BestIn(const std::string& family, const Request& request) {
+std::shared_ptr<Face> Database::BestIn(const std::string& family, const Request& request, char32_t codePoint) {
   std::vector<Entry*> candidates = InFamily(family);
+  if (codePoint) {
+    std::erase_if(candidates, [codePoint](const Entry* e) {
+      const auto& ranges = e->source.coverage.unicodeRanges;
+      return !ranges.empty() && std::none_of(ranges.begin(), ranges.end(), [codePoint](const auto& range) { return codePoint >= range.first && codePoint <= range.second; });
+    });
+  }
   if (candidates.empty()) return nullptr;
   // 1. The width: narrower first when wanting normal or narrower, else wider first.
   {
@@ -402,12 +409,16 @@ std::shared_ptr<Face> Database::BestIn(const std::string& family, const Request&
     if (face->description().widthMax > face->description().widthMin) axes.push_back({"wdth", Clamp(request.width, face->description().widthMin, face->description().widthMax)});
     if (request.style == SlantStyle::Oblique && face->description().slantMax > face->description().slantMin) axes.push_back({"slnt", -Clamp(request.obliqueAngle, face->description().slantMin, face->description().slantMax)});
     (void)c;
-    return face->WithVariations(axes);
+    std::string at;
+    for (const Face::Axis& axis : axes) at += axis.tag + std::to_string(axis.value) + ";";
+    std::shared_ptr<Face>& made = chosen->variations[at];
+    if (!made) made = face->WithVariations(axes);
+    return made;
   }
   return face;
 }
 
-std::shared_ptr<Face> Database::Match(const Request& request) {
+std::shared_ptr<Face> Database::Match(const Request& request, char32_t codePoint) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   EnsureScanned();
   for (const std::string& family : request.families) {
@@ -415,11 +426,11 @@ std::shared_ptr<Face> Database::Match(const Request& request) {
     const auto generic = Generics().find(lower);
     if (generic != Generics().end()) {
       for (const std::string& candidate : generic->second) {
-        if (std::shared_ptr<Face> face = BestIn(candidate, request)) return face;
+        if (std::shared_ptr<Face> face = BestIn(candidate, request, codePoint)) return face;
       }
       continue;
     }
-    if (std::shared_ptr<Face> face = BestIn(family, request)) return face;
+    if (std::shared_ptr<Face> face = BestIn(family, request, codePoint)) return face;
   }
   return nullptr;
 }

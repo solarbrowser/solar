@@ -31,6 +31,10 @@ font::Request MakeFontRequest(const std::string& familyText, double weight, doub
 // The faces for the request in the document: its @font-face fonts first, then the system's; the generic fallbacks last. Never empty
 // if the system has a font at all.
 std::vector<std::shared_ptr<font::Face>> FontsForRequest(dom::Document* document, const font::Request& request);
+// The first font of the request's families that has the character (null where none of them does).
+std::shared_ptr<font::Face> FaceForCharacter(dom::Document* document, const font::Request& request, char32_t codePoint);
+// A number that is another when what answers for the document's fonts may be: its sheets, the faces script made, a font that has come.
+uint64_t DocumentFontsStamp(dom::Document* document);
 // The faces that would do for the element's text, the first family's first: more than one when later families are there for the
 // characters the earlier ones do not have. Never empty: a font is found whatever is asked for, if the system has any.
 std::vector<std::shared_ptr<font::Face>> FontsFor(dom::Element* element, const std::string& pseudo = "");

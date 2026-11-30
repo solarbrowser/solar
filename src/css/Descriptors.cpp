@@ -207,7 +207,7 @@ std::optional<std::string> Urange(const ComponentValues& value) {
 std::optional<std::string> UnicodeRange(const ComponentValues& value) {
   std::string out;
   for (const ComponentValues& part : SplitOnCommas(value)) {
-    const std::optional<std::string> one = Urange(Words(part).empty() ? part : part);
+    const std::optional<std::string> one = Urange(Trimmed(part));
     if (!one) return std::nullopt;
     out += (out.empty() ? "" : ", ") + *one;
   }

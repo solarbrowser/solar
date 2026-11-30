@@ -93,6 +93,8 @@ std::string Transform(const std::string& text, TextTransform transform, const st
 
 struct FontSet {
   std::vector<std::shared_ptr<font::Face>> faces;
+  font::Request request;
+  std::unordered_map<char32_t, std::shared_ptr<font::Face>> characters;  // which font each character that was asked for is drawn with
 };
 
 struct FontKey {
@@ -107,8 +109,11 @@ struct Metrics {
   double ascent = 0, descent = 0, lineGap = 0, xHeight = 0;
 };
 
+// The fonts asked for in one document, kept until what answers for its fonts changes (looked at when the document has changed: a change of the elements alone leaves them, and
+// finding them again at each was a sixth of the layouts of a page that changes all the time).
 struct FontCache {
-  std::map<FontKey, FontSet> sets;
+  std::map<FontKey, std::shared_ptr<FontSet>> sets;
+  uint64_t stamp = 0;
   std::map<std::pair<const font::Face*, int>, Metrics> metrics;
   dom::Document* document = nullptr;
   uint64_t version = 0;
@@ -119,21 +124,40 @@ FontCache& Cache() {
   return cache;
 }
 
-const FontSet& FontsOf(LayoutContext& lc, const BoxStyle& style) {
+std::shared_ptr<FontSet> FontsOf(LayoutContext& lc, const BoxStyle& style) {
   FontCache& cache = Cache();
   dom::Document* document = lc.tree.root ? static_cast<dom::Document*>(lc.tree.root->node) : nullptr;
   const uint64_t version = dom::DocumentVersion();
   if (cache.document != document || cache.version != version) {
-    cache.sets.clear();
+    const uint64_t stamp = document ? solar::css::DocumentFontsStamp(document) : 0;
+    if (cache.document != document || cache.stamp != stamp) cache.sets.clear();
     cache.document = document;
     cache.version = version;
+    cache.stamp = stamp;
   }
   const FontKey key{style.fontFamily, style.fontWeight, style.italic, static_cast<int>(style.fontStretch)};
   auto found = cache.sets.find(key);
   if (found != cache.sets.end()) return found->second;
-  FontSet set;
-  set.faces = solar::css::FontsForRequest(document, solar::css::MakeFontRequest(style.fontFamily, style.fontWeight, style.fontStretch, style.italic));
+  auto set = std::make_shared<FontSet>();
+  set->request = solar::css::MakeFontRequest(style.fontFamily, style.fontWeight, style.fontStretch, style.italic);
+  set->faces = solar::css::FontsForRequest(document, set->request);
   return cache.sets.emplace(key, std::move(set)).first->second;
+}
+
+// The font a character of text in these is drawn with: one of the families named, else any that has it. (Held by the caller: a font that is fetched for it lets script run,
+// which may ask for fonts again.)
+std::shared_ptr<font::Face> FaceFor(FontSet& set, dom::Document* document, char32_t codePoint) {
+  if (const auto known = set.characters.find(codePoint); known != set.characters.end()) return known->second;
+  std::shared_ptr<font::Face> face = solar::css::FaceForCharacter(document, set.request, codePoint);
+  if (!face) {
+    for (const auto& f : set.faces) {
+      if (f->HasGlyph(codePoint)) { face = f; break; }
+    }
+  }
+  if (!face) face = font::Database::System().Fallback(codePoint, set.request);
+  if (!face && !set.faces.empty()) face = set.faces[0];
+  set.characters.emplace(codePoint, face);
+  return face;
 }
 
 // The metrics of the primary font at the style's size, with ascent and descent rounded as the engines that sized the tests do.
@@ -525,8 +549,10 @@ struct Collector {
 
   void Shape(TextData& data) {
     Box& box = *data.box;
-    const FontSet& set = FontsOf(lc, *box.style);
+    const std::shared_ptr<FontSet> held = FontsOf(lc, *box.style);
+    const FontSet& set = *held;
     const std::string& text = box.processed;
+    dom::Document* document = lc.tree.root ? static_cast<dom::Document*>(lc.tree.root->node) : nullptr;
     // Split into runs by the face that has the character.
     size_t runBegin = 0;
     std::shared_ptr<font::Face> runFace;
@@ -550,14 +576,8 @@ struct Collector {
     for (size_t i = 0; i < text.size();) {
       const size_t start = i;
       const char32_t cp = DecodeAt(text, i);
-      std::shared_ptr<font::Face> face;
-      for (const auto& f : set.faces) {
-        if (f->HasGlyph(cp) || IsCombining(cp) || cp == '\n') { face = f; break; }
-      }
-      if (!face) {
-        face = font::Database::System().Fallback(cp, solar::css::MakeFontRequest(box.style->fontFamily, box.style->fontWeight, box.style->fontStretch, box.style->italic));
-        if (!face && !set.faces.empty()) face = set.faces[0];
-      }
+      // (A mark or a line's end is drawn with the first font; a mark then with what is before it, below.)
+      std::shared_ptr<font::Face> face = (IsCombining(cp) || cp == '\n') && !set.faces.empty() ? set.faces[0] : FaceFor(*held, document, cp);
       // Combining marks and joiners stay with the face of the character before them.
       if (IsCombining(cp) && runFace) face = runFace;
       const bool rtl = !data.levels.empty() && start < data.levels.size() && (data.levels[start] & 1);
@@ -629,7 +649,8 @@ struct Extent {
 };
 
 Metrics BoxMetrics(LayoutContext& lc, const BoxStyle& style, double& lineHeight) {
-  const FontSet& set = FontsOf(lc, style);
+  const std::shared_ptr<FontSet> held = FontsOf(lc, style);
+  const FontSet& set = *held;
   Metrics m = MetricsFor(set.faces.empty() ? nullptr : set.faces[0].get(), style.fontSize);
   // Vertical text whose glyphs stand up (or are mixed) sits on the central baseline: as much of the em box on either side.
   if ((style.writingMode == WritingMode::VerticalRl || style.writingMode == WritingMode::VerticalLr) && !style.sidewaysText) {
@@ -644,7 +665,8 @@ Metrics BoxMetrics(LayoutContext& lc, const BoxStyle& style, double& lineHeight)
 }  // namespace
 
 std::shared_ptr<font::Face> PrimaryFace(LayoutContext& lc, const Box& box) {
-  const FontSet& set = FontsOf(lc, *box.style);
+  const std::shared_ptr<FontSet> held = FontsOf(lc, *box.style);
+  const FontSet& set = *held;
   return set.faces.empty() ? nullptr : set.faces[0];
 }
 
@@ -657,7 +679,8 @@ std::shared_ptr<font::Face> FaceOf(Quanta::Context& ctx, Tree& tree, const Box& 
 std::shared_ptr<font::Face> FaceForText(Quanta::Context& ctx, Tree& tree, const Box& box, const std::string& text) {
   if (!box.style) return nullptr;
   LayoutContext lc{ctx, tree, tree.viewportWidth, tree.viewportHeight};
-  const FontSet& set = FontsOf(lc, *box.style);
+  const std::shared_ptr<FontSet> held = FontsOf(lc, *box.style);
+  const FontSet& set = *held;
   if (set.faces.empty()) return nullptr;
   // A web font named first in the family list (Roboto, declared with @font-face) that is not loaded has no glyph for anything: the text of a control was
   // drawn with it as boxes, where the text of the page falls back one character at a time.
@@ -672,8 +695,7 @@ std::shared_ptr<font::Face> FaceForText(Quanta::Context& ctx, Tree& tree, const 
     if (!lacking) return face;
     if (!missing) missing = lacking;
   }
-  if (std::shared_ptr<font::Face> fallback = font::Database::System().Fallback(missing, solar::css::MakeFontRequest(box.style->fontFamily, box.style->fontWeight, box.style->fontStretch, box.style->italic))) return fallback;
-  return set.faces[0];
+  return FaceFor(*held, lc.tree.root ? static_cast<dom::Document*>(lc.tree.root->node) : nullptr, missing);
 }
 
 namespace {
@@ -1340,7 +1362,8 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
           tp.end = a.end;
           tp.x = x;
           tp.fontSize = a.box->style->fontSize;
-          const FontSet& set = FontsOf(lc, *a.box->style);
+          const std::shared_ptr<FontSet> held = FontsOf(lc, *a.box->style);
+          const FontSet& set = *held;
           tp.face = a.data->runs.empty() ? (set.faces.empty() ? nullptr : set.faces[0]) : a.data->runs[0].face;
           for (Run& run : a.data->runs) {
             if (run.end <= a.begin || run.begin >= a.end) continue;

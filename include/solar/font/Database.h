@@ -53,8 +53,9 @@ class Database {
   void AddDirectory(const std::string& directory);
 
   // The face for the request: the first family in it that has a font. `weight` and the rest then pick among that family's fonts.
-  // For a variable font the face is at the values asked for.
-  std::shared_ptr<Face> Match(const Request& request);
+  // For a variable font the face is at the values asked for. With a code point, only the fonts whose unicode-range has it are looked at: a family declared in
+  // parts (a rule for each script) is one font made of them, and each part is loaded when a character of its range is wanted.
+  std::shared_ptr<Face> Match(const Request& request, char32_t codePoint = 0);
   // Every face that would do for the request, in order: each family's best, for the characters the first ones do not have.
   std::vector<std::shared_ptr<Face>> MatchAll(const Request& request);
   // A face with the character, looked for in all the fonts; the request's styles preferred.
@@ -62,6 +63,8 @@ class Database {
 
   // A face by its full name or PostScript name, which local() in a src names.
   std::shared_ptr<Face> FindLocal(const std::string& name);
+  // How many fonts have been loaded: what was answered while one was on its way may be answered otherwise after.
+  size_t Loads() const { return loads_; }
   // The sources by the order they were added in: how many, whether one has been loaded (0 not yet, 1 with a face, 2 and failed), and loading it.
   size_t Count();
   int State(size_t index);
@@ -82,14 +85,16 @@ class Database {
     bool loaded = false;
     bool loading = false;
     std::vector<uint64_t> blocks;  // Face::CoveredBlocks of the font, when known (a system font); none is not known
+    std::map<std::string, std::shared_ptr<Face>> variations;  // a variable font at the values it has been asked at: one face for each, so that text in it is one run
   };
   void EnsureScanned();
   std::shared_ptr<Face> FaceOf(Entry& entry);
-  std::shared_ptr<Face> BestIn(const std::string& family, const Request& request);
+  std::shared_ptr<Face> BestIn(const std::string& family, const Request& request, char32_t codePoint = 0);
   std::vector<Entry*> InFamily(const std::string& family);
 
   std::recursive_mutex mutex_;  // (a font that is fetched lets script run, which asks for fonts again)
   std::vector<std::unique_ptr<Entry>> entries_;
+  size_t loads_ = 0;
   std::multimap<std::string, Entry*> byFamily_;  // lowercased
   std::vector<std::string> directories_;
   bool scanned_ = false;
