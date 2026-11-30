@@ -13,13 +13,14 @@
   const boxSizes = global.__solarLayoutBoxSizes;
   const intersections = global.__solarLayoutIntersect;
   delete global.__solarLayoutIntersect;
+  const isElement = global.__solarLayoutIsElement;
+  delete global.__solarLayoutIsElement;
   delete global.__solarRendering;
   delete global.__solarLayoutBoxSizes;
   if (!R || typeof R.addEndStep !== 'function') return;
 
   const define = (name, value) => Object.defineProperty(global, name, { value, writable: true, configurable: true });
   const reportLater = (error) => setTimeout(() => { throw error; }, 0);
-  const isElement = (value) => typeof Element === 'function' && value instanceof Element;
   const illegal = () => { throw new TypeError('Illegal constructor'); };
   const rect = (x, y, w, h) => new DOMRectReadOnly(x, y, w, h);
 

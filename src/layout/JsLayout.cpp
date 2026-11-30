@@ -435,6 +435,22 @@ Value Intersect(Context& ctx, Value, qe::Args args, Value) {
     for (dom::Node* n = target; visible;) {
       dom::Node* up = dom::ParentOf(n);
       if (!up && n->nodeType == dom::NodeType::DocumentFragment) up = static_cast<dom::DocumentFragment*>(n)->host;
+      // Out of a frame's document into the one around it: what is left is what the frame shows of it, where the frame is.
+      if (!up && n->IsDocument() && n != document) {
+        dom::Document* inner = static_cast<dom::Document*>(n);
+        dom::Element* frame = inner->frameElement;
+        Tree* within = treeOf(inner);
+        Tree* around = frame && frame->nodeDocument ? treeOf(frame->nodeDocument) : nullptr;
+        Box* box = around ? PrincipalBox(*around, frame) : nullptr;
+        if (!within || !box) { visible = !frame; break; }
+        left = {std::max(left.left, 0.0), std::max(left.top, 0.0), std::min(left.right, within->viewportWidth), std::min(left.bottom, within->viewportHeight)};
+        visible = left.left <= left.right && left.top <= left.bottom;
+        const Sides at = BoundingEdges(ClientRects(*around, frame));
+        const double x = at.left + box->border.left + box->padding.left, y = at.top + box->border.top + box->padding.top;
+        left = {left.left + x, left.top + y, left.right + x, left.bottom + y};
+        n = frame;
+        continue;
+      }
       n = up;
       if (!n || n == root) break;
       if (!n->IsElement()) continue;
@@ -465,6 +481,9 @@ Value Intersect(Context& ctx, Value, qe::Args args, Value) {
   }
   return out;
 }
+
+// __solarLayoutIsElement(value): whether it is an element, of whichever frame (instanceof knows only those of its own).
+Value IsElementNative(Context&, Value, qe::Args args, Value) { return qe::FromBool(ElementArg(args) != nullptr); }
 
 // __solarLayoutBoxSizes(element): [border width, border height, content width, content height, padding left, padding top, vertical writing mode] of the box as layout made it (no
 // transforms), or null.
@@ -583,6 +602,7 @@ void InstallLayoutNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarLayoutWantUpdates", WantUpdates, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutBoxSizes", BoxSizes, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutIntersect", Intersect, 3);
+  qe::DefineGlobalFunction(ctx, "__solarLayoutIsElement", IsElementNative, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutCvTake", CvTake, 0);
 }
 
