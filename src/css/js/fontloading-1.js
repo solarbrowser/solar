@@ -17,6 +17,8 @@
     faces: global.__solarDocumentFontFaces,
     loadRule: global.__solarFontLoadRule,
     ruleState: global.__solarFontRuleState,
+    pending: global.__solarFontsPending,
+    later: global.setTimeout,
     setScript: global.__solarFontsSetScript,
   };
   for (const name of ['Open', 'Fetch', 'Local', 'Descriptor', 'Shorthand', 'LoadRule', 'RuleState', 'sSetScript']) delete global['__solarFont' + name];
@@ -427,10 +429,16 @@
       return this[k_list](this[k_self]()).length;
     }
     get status() {
-      return this[k_self]().status;
+      const set = this[k_self]();
+      return set.isDocument && N.pending() > 0 ? 'loading' : set.status;
     }
     get ready() {
-      return this[k_self]().ready.promise;
+      const set = this[k_self]();
+      if (!set.isDocument || N.pending() < 0) return set.ready.promise;
+      // Fonts that layout asks for are not waited for: the ones the page's text wants are asked for by laying it out, and ready is when they have come.
+      if (global.document.documentElement) void global.document.documentElement.offsetWidth;
+      if (N.pending() === 0) return set.ready.promise;
+      return new Promise((resolve) => N.later.call(global, resolve, 20)).then(() => this.ready);
     }
 
     add(face) {

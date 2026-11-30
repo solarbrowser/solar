@@ -69,6 +69,9 @@ Value FontDescriptor(Context& ctx, Value, qe::Args args, Value) {
   return value ? qe::FromWtf8(ctx, *value) : qe::Null();
 }
 
+// __solarFontsPending(): how many fonts that were not waited for are on their way, or -1 where every font is waited for.
+Value Pending(Context&, Value, qe::Args, Value) { return qe::FromInt32(FontsPending()); }
+
 // __solarFontShorthand(text): "family names \x1f weight \x1f stretch \x1f style" for a font shorthand, or null.
 Value FontShorthand(Context& ctx, Value, qe::Args args, Value) {
   std::vector<Longhand> longhands;
@@ -154,6 +157,7 @@ void InstallFontNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarFontLoadRule", LoadRule, 1);
   qe::DefineGlobalFunction(ctx, "__solarFontRuleState", RuleState, 1);
   qe::DefineGlobalFunction(ctx, "__solarFontsSetScript", SetScript, 1);
+  qe::DefineGlobalFunction(ctx, "__solarFontsPending", Pending, 0);
 }
 
 }  // namespace solar::css

@@ -694,6 +694,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   // The document of a frame that is navigated.
   std::optional<std::string> LoadNavigation(const std::string& url) override { return LoadAs(url, Kind::Document); }
   std::optional<std::string> LoadFont(const std::string& url) override { return LoadAs(url, Kind::Font); }
+  bool FontPending(const std::string& url, std::function<void()> arrived) override {
+    if (url.empty()) return true;
+    if (!url.starts_with("http://") && !url.starts_with("https://")) return false;
+    Resource* resource = Start(url, Kind::Font);
+    if (!resource || resource->done) return false;
+    if (arrived) resource->whenDone.push_back(std::move(arrived));
+    return true;
+  }
 
   std::optional<std::string> LoadAs(const std::string& url, Kind kind) {
     if (url.starts_with("file://")) {

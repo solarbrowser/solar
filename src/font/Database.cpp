@@ -280,12 +280,20 @@ void Database::EnsureScanned() {
   scanning_ = false;
 }
 
+namespace {
+thread_local size_t g_deferredLoads = 0;
+}  // namespace
+void DeferLoad() { ++g_deferredLoads; }
+size_t DeferredLoads() { return g_deferredLoads; }
+
 std::shared_ptr<Face> Database::FaceOf(Entry& entry) {
   if (!entry.loaded) {
     if (entry.loading) return nullptr;  // (being fetched, and what runs meanwhile asked for it again: it has none yet)
     entry.loading = true;
+    const size_t deferred = DeferredLoads();
     entry.face = entry.source.load ? entry.source.load() : nullptr;
     entry.loading = false;
+    if (!entry.face && DeferredLoads() != deferred) return nullptr;
     entry.loaded = true;
     ++loads_;
   }

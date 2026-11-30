@@ -33,6 +33,15 @@ font::Request MakeFontRequest(const std::string& familyText, double weight, doub
 std::vector<std::shared_ptr<font::Face>> FontsForRequest(dom::Document* document, const font::Request& request);
 // The first font of the request's families that has the character (null where none of them does).
 std::shared_ptr<font::Face> FaceForCharacter(dom::Document* document, const font::Request& request, char32_t codePoint);
+// While one of these is alive, a font that is not here is fetched without being waited for: what asks goes on with the next one, and the page is styled again when it comes.
+struct LayoutFontLoads {
+  LayoutFontLoads();
+  ~LayoutFontLoads();
+};
+// How many fonts have come that were not waited for.
+uint64_t FontArrivals();
+// How many are on their way; -1 where none is ever left on its way.
+int FontsPending();
 // A number that is another when what answers for the document's fonts may be: its sheets, the faces script made, a font that has come.
 uint64_t DocumentFontsStamp(dom::Document* document);
 // The faces that would do for the element's text, the first family's first: more than one when later families are there for the

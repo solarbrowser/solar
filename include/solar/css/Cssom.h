@@ -347,6 +347,10 @@ void ProcessImports(Quanta::Context& ctx, CssStyleSheet* sheet, const SheetLoade
 void SetSheetLoader(SheetLoader loader);
 // What loads a font (a font is asked for with CORS, a style sheet without): when none is set, the sheet loader does.
 void SetFontLoader(SheetLoader loader);
+// For layout, which does not wait for a font: true where the font at `url` is not here yet (it is then asked for, and `arrived`, if given, is called when it has come or failed).
+// With an empty url: whether the environment does this at all.
+using FontPendingProbe = std::function<bool(const std::string& url, std::function<void()> arrived)>;
+void SetFontPendingProbe(FontPendingProbe probe);
 const SheetLoader& GetFontLoader();
 // Whatever was set, for what else needs to fetch (font files).
 const SheetLoader& GetSheetLoader();

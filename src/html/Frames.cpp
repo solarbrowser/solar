@@ -938,6 +938,7 @@ void SetFrameEnvironment(FrameEnvironment* environment) {
   dom::SetDocumentBaseUriProvider(&DocumentBaseUrl);
   css::SetSheetLoader([](const std::string& url) { return LoadSheetResource(url); });
   css::SetFontLoader([](const std::string& url) { return LoadFontResource(url); });
+  css::SetFontPendingProbe([](const std::string& url, std::function<void()> arrived) { return g_environment && g_environment->FontPending(url, std::move(arrived)); });
 }
 
 void RunInRealm(Quanta::Embed::Realm& realm, const std::function<void()>& work) { RunAs(realm, work); }

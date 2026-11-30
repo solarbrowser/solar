@@ -67,6 +67,8 @@ class FrameEnvironment {
   // The same, without waiting: `done` is called with the text (or nothing, when it could not be got) when it is here, which may be at once.
   virtual void LoadModuleSharedAsync(const std::string& url, std::function<void(std::shared_ptr<const std::string>)> done) { done(LoadModuleShared(url)); }
   virtual std::optional<std::string> LoadFont(const std::string& url) { return Load(url); }
+  // css::FontPendingProbe's: an environment that waits for every font says no.
+  virtual bool FontPending(const std::string&, std::function<void()>) { return false; }
 
   // What the resource at the URL is, as the Content-Type header would say: text/html, or an XML type.
   virtual std::string ContentType(const std::string& url) {

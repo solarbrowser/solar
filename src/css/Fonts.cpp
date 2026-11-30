@@ -66,6 +66,10 @@ std::map<dom::Document*, std::vector<ScriptFace>>& ScriptFaces() {
   return faces;
 }
 uint64_t g_scriptVersion = 0;
+int g_layoutLoads = 0;
+uint64_t g_fontArrivals = 0;
+std::set<std::string> g_fontsPending;
+FontPendingProbe g_fontPending;
 
 void CollectFaceRules(const std::vector<CssRule*>& rules, const std::string& base, std::vector<FaceRule>& out, int depth) {
   if (depth > 8) return;
@@ -235,6 +239,22 @@ std::function<std::shared_ptr<font::Face>()> LoaderOf(const FaceRule& rule) {
       }
       const SheetLoader& load = GetFontLoader();
       if (!load) continue;
+      if (g_layoutLoads > 0 && g_fontPending) {
+        const bool first = !g_fontsPending.count(source.name);
+        std::function<void()> arrived;
+        if (first) {
+          arrived = [url = source.name] {
+            g_fontsPending.erase(url);
+            ++g_fontArrivals;
+            NoteStyleChange();  // (line boxes, ch and ex are of the font that is drawn with)
+          };
+        }
+        if (g_fontPending(source.name, std::move(arrived))) {
+          g_fontsPending.insert(source.name);
+          font::DeferLoad();
+          return nullptr;
+        }
+      }
       if (std::optional<std::string> data = load(source.name)) {
         if (std::shared_ptr<font::Face> face = font::Face::Open(std::move(*data))) return face;
       }
@@ -260,6 +280,7 @@ std::map<dom::Document*, DocumentEntry>& Cache() {
 }  // namespace
 
 void ForgetDocumentFonts(dom::Document* document) {
+  g_fontsPending.clear();  // (what was waited for is asked for again by whoever still wants it)
   Cache().erase(document);
   ScriptFaces().erase(document);
 }
@@ -349,8 +370,9 @@ std::vector<std::shared_ptr<font::Face>> FontsForRequest(dom::Document* document
     font::Request one = request;
     one.families = {family};
     // (The first available font of a family is the part of it that has the space.)
+    const size_t deferred = font::DeferredLoads();
     std::shared_ptr<font::Face> face = web ? web->Match(one, U' ') : nullptr;
-    if (!face && web) face = web->Match(one);
+    if (!face && web && font::DeferredLoads() == deferred) face = web->Match(one);
     if (!face) face = system.Match(one);
     if (face && std::find(faces.begin(), faces.end(), face) == faces.end()) faces.push_back(face);
   }
@@ -377,8 +399,14 @@ std::shared_ptr<font::Face> FaceForCharacter(dom::Document* document, const font
 
 uint64_t DocumentFontsStamp(dom::Document* document) {
   const font::Database& database = DocumentFonts(document);
-  return Cache()[document].serial * 1000003 + database.Loads();
+  return (Cache()[document].serial * 1000003 + database.Loads()) * 1000003 + g_fontArrivals;
 }
+
+LayoutFontLoads::LayoutFontLoads() { ++g_layoutLoads; }
+LayoutFontLoads::~LayoutFontLoads() { --g_layoutLoads; }
+uint64_t FontArrivals() { return g_fontArrivals; }
+int FontsPending() { return g_fontPending && g_fontPending("", {}) ? static_cast<int>(g_fontsPending.size()) : -1; }
+void SetFontPendingProbe(FontPendingProbe probe) { g_fontPending = std::move(probe); }
 
 std::vector<std::shared_ptr<font::Face>> FontsFor(dom::Element* element, const std::string& pseudo) {
   return FontsForRequest(element->nodeDocument, FontRequestFor(element, pseudo));

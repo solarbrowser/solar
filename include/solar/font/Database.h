@@ -39,6 +39,10 @@ struct Coverage {
   std::vector<std::pair<char32_t, char32_t>> unicodeRanges;
 };
 
+// A font that is on its way: its loader says so (DeferLoad) and gives nothing, and the font is asked again later instead of being taken as one that cannot be had.
+void DeferLoad();
+size_t DeferredLoads();
+
 class Database {
  public:
   // A font of the system or of a document: the family it is called by, what it covers, and how to get at it (called once, when it is

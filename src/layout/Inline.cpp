@@ -114,6 +114,7 @@ struct Metrics {
 struct FontCache {
   std::map<FontKey, std::shared_ptr<FontSet>> sets;
   uint64_t stamp = 0;
+  uint64_t arrivals = 0;
   std::map<std::pair<const font::Face*, int>, Metrics> metrics;
   dom::Document* document = nullptr;
   uint64_t version = 0;
@@ -128,7 +129,8 @@ std::shared_ptr<FontSet> FontsOf(LayoutContext& lc, const BoxStyle& style) {
   FontCache& cache = Cache();
   dom::Document* document = lc.tree.root ? static_cast<dom::Document*>(lc.tree.root->node) : nullptr;
   const uint64_t version = dom::DocumentVersion();
-  if (cache.document != document || cache.version != version) {
+  if (cache.document != document || cache.version != version || cache.arrivals != solar::css::FontArrivals()) {
+    cache.arrivals = solar::css::FontArrivals();
     const uint64_t stamp = document ? solar::css::DocumentFontsStamp(document) : 0;
     if (cache.document != document || cache.stamp != stamp) cache.sets.clear();
     cache.document = document;
@@ -140,6 +142,7 @@ std::shared_ptr<FontSet> FontsOf(LayoutContext& lc, const BoxStyle& style) {
   if (found != cache.sets.end()) return found->second;
   auto set = std::make_shared<FontSet>();
   set->request = solar::css::MakeFontRequest(style.fontFamily, style.fontWeight, style.fontStretch, style.italic);
+  const solar::css::LayoutFontLoads unwaited;
   set->faces = solar::css::FontsForRequest(document, set->request);
   return cache.sets.emplace(key, std::move(set)).first->second;
 }
@@ -148,6 +151,7 @@ std::shared_ptr<FontSet> FontsOf(LayoutContext& lc, const BoxStyle& style) {
 // which may ask for fonts again.)
 std::shared_ptr<font::Face> FaceFor(FontSet& set, dom::Document* document, char32_t codePoint) {
   if (const auto known = set.characters.find(codePoint); known != set.characters.end()) return known->second;
+  const solar::css::LayoutFontLoads unwaited;
   std::shared_ptr<font::Face> face = solar::css::FaceForCharacter(document, set.request, codePoint);
   if (!face) {
     for (const auto& f : set.faces) {
