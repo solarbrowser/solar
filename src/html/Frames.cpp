@@ -569,19 +569,30 @@ void WatchedIn(dom::Node* root, Watched& out) {
   }
 }
 
-// The iframes of a document, kept while its tree is as it was (every layout asks, and a walk of all the nodes of the page for each ask was a tenth of what a page that only
-// animates a dot spent at rest).
+// How many times an iframe has gone into or out of a tree (the insertion and removing steps see every one that does).
+uint64_t g_iframeChanges = 1;
+
+// The iframes of a document, kept until one comes or goes: every layout asks, and walking all the nodes of the page after each change of it was a hundredth to a fiftieth of what a
+// busy page spends. (As the tree was committed it is kept while the committed tree is the same: what has come or gone since is not in it.)
 std::vector<dom::Element*> IframesOfDocument(dom::Document* document) {
-  static dom::Document* kept = nullptr;
-  static uint64_t keptVersion = 0;
-  static std::vector<dom::Element*> list;
-  const uint64_t version = dom::StructureVersion();
-  if (kept != document || keptVersion != version || version == 0) {
-    list = IframesIn(document);
-    kept = document;
-    keptVersion = version;
+  struct Kept {
+    dom::Document* document = nullptr;
+    uint64_t root = 0, version = 0;
+    std::vector<dom::Element*> list;
+  };
+  static Kept live, committed;
+  Kept& kept = dom::InCommittedView() ? committed : live;
+  const dom::Element* top = document ? document->DocumentElement() : nullptr;
+  if (!top) return {};
+  const uint64_t version = dom::InCommittedView() ? dom::StructureVersion() : g_iframeChanges * 1000003 + dom::MoveCount();
+  // (The root element too: another document can be where one was.)
+  if (kept.document != document || kept.root != top->serial || kept.version != version) {
+    kept.list = IframesIn(document);
+    kept.document = document;
+    kept.root = top->serial;
+    kept.version = version;
   }
-  return list;
+  return kept.list;
 }
 
 // "prepare the script element" for one that script made and put in a document: an inline script runs now, and one with
@@ -752,6 +763,7 @@ void AfterInsert(dom::Node* node) {
     if (equiv && content && name == "content-security-policy") csp::AddPolicy(static_cast<dom::Document*>(root), *content);
   }
   const std::vector<dom::Element*>& inserted = watched.iframes;
+  if (!inserted.empty()) ++g_iframeChanges;
   for (dom::Element* iframe : inserted) CreateContext(iframe);
   if (!inserted.empty()) SyncFrames(static_cast<dom::Document*>(root));
   for (dom::Element* script : watched.scripts) PrepareScript(script);
@@ -773,6 +785,7 @@ void AfterRemove(dom::Node* node, bool) {
     css::NoteStyleChange();
   }
   const std::vector<dom::Element*>& removed = watched.iframes;
+  if (!removed.empty()) ++g_iframeChanges;
   for (dom::Element* iframe : removed) DiscardContext(iframe);
   if (!removed.empty()) SyncFrames(document);
 }

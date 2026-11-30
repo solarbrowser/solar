@@ -233,6 +233,8 @@ void MarkPending(Node* node, uint8_t kinds);
 // The elements that have been destroyed since style last looked: it keeps what it worked out by the address of an element, and drops it for these (an element dies when the collector finds it
 // unreachable, which is not when it left the tree). Taken by style at a point where nothing holds a reference into what it keeps.
 std::vector<Element*>& DeadElements();
+// How many nodes have been moved by moveBefore, which runs neither the removing steps nor the insertion ones.
+uint64_t MoveCount();
 extern thread_local int g_committedViewDepth;
 inline bool InCommittedView() { return g_committedViewDepth > 0; }
 inline Node* ParentOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->parent : n->parentNode; }

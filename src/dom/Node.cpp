@@ -999,6 +999,7 @@ std::optional<DomError> EnsurePreInsertionValidity(Node* node, Node* parent, Nod
 namespace {
 
 bool g_moving = false;
+uint64_t g_moveCount = 0;
 TreeHooks g_hooks;
 
 // "remove" of the standard: the observers of a subtree are left with the node, and (unless suppressed) told.
@@ -1119,6 +1120,8 @@ std::optional<DomError> PreInsert(Node* node, Node* parent, Node* child) {
   return std::nullopt;
 }
 
+uint64_t MoveCount() { return g_moveCount; }
+
 std::optional<DomError> MoveBefore(Node* node, Node* parent, Node* child) {
   // "move a node": what the node holds that a removal would lose (nothing a tree without a renderer has, so far)
   // stays, and so does the order of what is told to ranges and iterators: the node goes first, then it is put back.
@@ -1142,6 +1145,7 @@ std::optional<DomError> MoveBefore(Node* node, Node* parent, Node* child) {
   if (!node->parentNode) return DomError{"HierarchyRequestError", "The node has no parent to be moved from."};
   // What a move does not do is take the node out and put it in again, as far as custom elements can tell.
   g_moving = true;
+  ++g_moveCount;
   RemoveImpl(node, false);
   InsertImpl(node, parent, reference, false);
   g_moving = false;
