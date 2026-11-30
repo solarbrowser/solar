@@ -326,7 +326,148 @@ Value WantUpdates(Context&, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
-// __solarLayoutBoxSizes(element): [border width, border height, content width, content height, padding left, padding top] of the box as layout made it (no transforms), or null.
+// ---- IntersectionObserver ----
+
+struct Sides {
+  double left = 0, top = 0, right = 0, bottom = 0;
+};
+
+// The rectangle of an element as getBoundingClientRect gives it: all its rects together.
+Sides BoundingEdges(const std::vector<Rect>& rects) {
+  if (rects.empty()) return {};
+  Sides e{rects[0].x, rects[0].y, rects[0].Right(), rects[0].Bottom()};
+  for (const Rect& r : rects) {
+    e = {std::min(e.left, r.x), std::min(e.top, r.y), std::max(e.right, r.Right()), std::max(e.bottom, r.Bottom())};
+  }
+  return e;
+}
+
+// What the boxes above the targets of one gathering clip: asked once for each, a list's items are all under the same ones.
+class Clippers {
+ public:
+  explicit Clippers(Context& ctx) : ctx_(ctx) {}
+  bool Clips(dom::Element* element) {
+    const auto [at, fresh] = clips_.try_emplace(element, false);
+    if (fresh) {
+      const auto clipped = [&](const char* property) { return css::ResolvedValue(ctx_, element, property) != "visible"; };
+      const std::string contain = css::ResolvedValue(ctx_, element, "contain");
+      at->second = clipped("overflow-x") || clipped("overflow-y") || contain.find("paint") != std::string::npos || contain.find("strict") != std::string::npos || contain.find("content") != std::string::npos;
+    }
+    return at->second;
+  }
+  // The padding box, by the rectangle of the element and what clientLeft, clientTop, clientWidth and clientHeight say of it.
+  const Sides& PaddingBox(Tree& tree, dom::Element* element) {
+    const auto [at, fresh] = boxes_.try_emplace(element);
+    if (fresh) {
+      const Sides r = BoundingEdges(ClientRects(tree, element));
+      double left = 0, top = 0, width = 0, height = 0;
+      if (Box* box = PrincipalBox(tree, element)) {
+        if (ViewportElement(element->nodeDocument) == element) {
+          width = tree.viewportWidth;
+          height = tree.viewportHeight;
+        } else if (box->kind == Box::Kind::Block) {
+          width = box->width - box->border.Horizontal() - box->scrollbar.Horizontal();
+          height = box->height - box->border.Vertical() - box->scrollbar.Vertical();
+        }
+        if (box->kind == Box::Kind::Block) {
+          left = box->border.left + box->scrollbar.left;
+          top = box->border.top + box->scrollbar.top;
+        }
+      }
+      at->second.left = r.left + std::round(left);
+      at->second.top = r.top + std::round(top);
+      at->second.right = at->second.left + std::round(width);
+      at->second.bottom = at->second.top + std::round(height);
+    }
+    return at->second;
+  }
+
+ private:
+  Context& ctx_;
+  std::map<dom::Element*, bool> clips_;
+  std::map<dom::Element*, Sides> boxes_;
+};
+
+// __solarLayoutIntersect(targets, root element or null, [value, percent] x 4 of the scroll margin): for each target (all connected) ten numbers: whether it has a box, its rectangle
+// (left, top, right, bottom), whether anything of it is left after what clips it up to the root, and that part. The root's own rectangle and the thresholds are the caller's.
+// (Written in script this was a getBoundingClientRect, a getClientRects and a getComputedStyle of every box above, for every target at every frame.)
+Value Intersect(Context& ctx, Value, qe::Args args, Value) {
+  Value out = qe::NewArray(ctx);
+  dom::Document* document = dom::AssociatedDocument(ctx);
+  if (args.size() < 3 || !document) return out;
+  const Value targets = args[0];
+  dom::Element* root = args[1].is_null() ? nullptr : DOMObject::Cast<dom::Element>(args[1]);
+  double margin[4] = {0, 0, 0, 0};
+  bool percent[4] = {false, false, false, false}, anyMargin = false;
+  for (int i = 0; i < 4; ++i) {
+    margin[i] = qe::ToNumber(ctx, qe::Get(ctx, args[2], qe::FromNumber(2 * i)));
+    percent[i] = qe::ToBoolean(qe::Get(ctx, args[2], qe::FromNumber(2 * i + 1)));
+    anyMargin = anyMargin || margin[i] != 0;
+  }
+  const uint32_t count = qe::ToUint32(ctx, qe::Get(ctx, targets, "length"));
+  Clippers clippers(ctx);
+  std::map<dom::Document*, Tree*> trees;
+  const auto treeOf = [&](dom::Document* of) {
+    const auto [at, fresh] = trees.try_emplace(of, nullptr);
+    if (fresh) at->second = (SetLayoutCause("script"), UpdateLayout(ctx, of));
+    return at->second;
+  };
+  dom::Element* top = document->DocumentElement();
+  dom::Element* body = nullptr;
+  for (dom::Node* child = top ? dom::FirstChildOf(top) : nullptr; child && !body; child = dom::NextSiblingOf(child)) {
+    if (child->IsElement() && static_cast<dom::Element*>(child)->IsHtml("body")) body = static_cast<dom::Element*>(child);
+  }
+  const auto push = [&](double v) { qe::ArrayPush(ctx, out, qe::FromNumber(v)); };
+  for (uint32_t i = 0; i < count; ++i) {
+    dom::Element* target = DOMObject::Cast<dom::Element>(qe::Get(ctx, targets, qe::FromNumber(i)));
+    Tree* tree = target && target->nodeDocument ? treeOf(target->nodeDocument) : nullptr;
+    const std::vector<Rect> rects = tree ? ClientRects(*tree, target) : std::vector<Rect>();
+    const Sides box = BoundingEdges(rects);
+    bool visible = !rects.empty() || box.right - box.left != 0 || box.bottom - box.top != 0;
+    const bool inside = visible;
+    if (visible && root) {
+      bool contained = false;
+      for (const dom::Node* n = target; n && !contained; n = dom::ParentOf(n)) contained = n == root;
+      visible = contained;
+    }
+    Sides left = box;
+    // The boxes between the target and the root that clip what is in them.
+    for (dom::Node* n = target; visible;) {
+      dom::Node* up = dom::ParentOf(n);
+      if (!up && n->nodeType == dom::NodeType::DocumentFragment) up = static_cast<dom::DocumentFragment*>(n)->host;
+      n = up;
+      if (!n || n == root) break;
+      if (!n->IsElement()) continue;
+      dom::Element* a = static_cast<dom::Element*>(n);
+      if (a == top) continue;
+      // The overflow of the body belongs to the viewport (when the root element's is visible), not to the body: the body clips nothing, and a body that is
+      // as tall as its in-flow content (YouTube's is 0 high: everything of the page is absolutely positioned in it) would clip the whole page away.
+      if (a == body && top && !clippers.Clips(top)) continue;
+      if (!clippers.Clips(a)) continue;
+      Tree* of = treeOf(a->nodeDocument);
+      Sides clip = of ? clippers.PaddingBox(*of, a) : Sides{};
+      // The scroll margin grows the box that clips, in the scrollers on the way.
+      if (anyMargin) {
+        const double w = clip.right - clip.left, h = clip.bottom - clip.top;
+        clip.left -= percent[3] ? w * margin[3] / 100 : margin[3];
+        clip.top -= percent[0] ? h * margin[0] / 100 : margin[0];
+        clip.right += percent[1] ? w * margin[1] / 100 : margin[1];
+        clip.bottom += percent[2] ? h * margin[2] / 100 : margin[2];
+      }
+      // Sides that touch count.
+      left = {std::max(left.left, clip.left), std::max(left.top, clip.top), std::min(left.right, clip.right), std::min(left.bottom, clip.bottom)};
+      visible = left.left <= left.right && left.top <= left.bottom;
+    }
+    push(inside);
+    for (double v : {box.left, box.top, box.right, box.bottom}) push(v);
+    push(visible);
+    for (double v : {left.left, left.top, left.right, left.bottom}) push(v);
+  }
+  return out;
+}
+
+// __solarLayoutBoxSizes(element): [border width, border height, content width, content height, padding left, padding top, vertical writing mode] of the box as layout made it (no
+// transforms), or null.
 Value BoxSizes(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.empty() ? nullptr : DOMObject::Cast<dom::Element>(args[0]);
   if (!element || !element->nodeDocument) return qe::Null();
@@ -350,6 +491,7 @@ Value BoxSizes(Context& ctx, Value, qe::Args args, Value) {
   qe::ArrayPush(ctx, result, qe::FromNumber(std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical())));
   qe::ArrayPush(ctx, result, qe::FromNumber(box.padding.left));
   qe::ArrayPush(ctx, result, qe::FromNumber(box.padding.top));
+  qe::ArrayPush(ctx, result, qe::FromNumber(box.style && box.style->writingMode != WritingMode::HorizontalTb));
   return result;
 }
 
@@ -440,6 +582,7 @@ void InstallLayoutNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarLayoutSetCvWake", SetCvWake, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutWantUpdates", WantUpdates, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutBoxSizes", BoxSizes, 1);
+  qe::DefineGlobalFunction(ctx, "__solarLayoutIntersect", Intersect, 3);
   qe::DefineGlobalFunction(ctx, "__solarLayoutCvTake", CvTake, 0);
 }
 

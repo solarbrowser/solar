@@ -11,6 +11,8 @@
   const global = globalThis;
   const R = global.__solarRendering;
   const boxSizes = global.__solarLayoutBoxSizes;
+  const intersections = global.__solarLayoutIntersect;
+  delete global.__solarLayoutIntersect;
   delete global.__solarRendering;
   delete global.__solarLayoutBoxSizes;
   if (!R || typeof R.addEndStep !== 'function') return;
@@ -59,15 +61,13 @@
   const sizeOf = (target, box) => {
     const sizes = boxSizes(target);
     if (!sizes || !target.isConnected) return { border: [0, 0], content: [0, 0], pad: [0, 0], vertical: false };
-    let vertical = false;
-    try {
-      const mode = global.getComputedStyle(target).writingMode || '';
-      vertical = mode.startsWith('vertical') || mode.startsWith('sideways');
-    } catch (e) { /* no style */ }
     // An element with no layout box of its own (an SVG one) has the size of its bounding box.
-    let [bw, bh, cw, ch, pl, pt] = sizes;
+    let [bw, bh, cw, ch, pl, pt, vertical] = sizes;
+    vertical = !!vertical;
     if (sizes[0] === 0 && sizes[1] === 0 && target.namespaceURI === 'http://www.w3.org/2000/svg' && target.localName !== 'svg') {
       const r = target.getBoundingClientRect();
+      const mode = global.getComputedStyle(target).writingMode || '';
+      vertical = mode.startsWith('vertical') || mode.startsWith('sideways');
       bw = cw = r.width;
       bh = ch = r.height;
     }
@@ -320,39 +320,14 @@
   }
   Object.defineProperty(IntersectionObserver.prototype, Symbol.toStringTag, { value: 'IntersectionObserver', configurable: true });
 
-  // What is worked out for the boxes the intersections are of is worked out once for each of them in a step: the boxes that clip are the same for a hundred targets in a list, and each target
-  // asked for the style of each box above it (the page asked a thousand times for the same few).
-  let passCache = null;
   const overflowClips = (element) => {
-    if (passCache) {
-      const kept = passCache.clips.get(element);
-      if (kept !== undefined) return kept;
-    }
     const cs = global.getComputedStyle(element);
     const clips = (v) => v !== 'visible';
-    const answer = clips(cs.overflowX) || clips(cs.overflowY) || /paint|strict|content/.test(cs.contain || '');
-    if (passCache) passCache.clips.set(element, answer);
-    return answer;
+    return clips(cs.overflowX) || clips(cs.overflowY) || /paint|strict|content/.test(cs.contain || '');
   };
-  const clipRectOf = (a) => {
-    if (passCache) {
-      const kept = passCache.rects.get(a);
-      if (kept) return kept;
-    }
-    const r = a.getBoundingClientRect();
-    const clip = { left: r.left + a.clientLeft, top: r.top + a.clientTop, right: r.left + a.clientLeft + a.clientWidth, bottom: r.top + a.clientTop + a.clientHeight };
-    if (passCache) passCache.rects.set(a, clip);
-    return clip;
-  };
-  // The intersection of two rectangles ({left, top, right, bottom}), edges that touch counting; null if there is none.
-  const intersect = (a, b) => {
-    const left = Math.max(a.left, b.left), top = Math.max(a.top, b.top), right = Math.min(a.right, b.right), bottom = Math.min(a.bottom, b.bottom);
-    return left <= right && top <= bottom ? { left, top, right, bottom } : null;
-  };
-  const edges = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
   const toRect = (e) => rect(e.left, e.top, e.right - e.left, e.bottom - e.top);
 
-  const rootRectOf = (slot, target) => {
+  const rootRectOf = (slot) => {
     let root = slot.root;
     if (root && typeof Document === 'function' && root instanceof Document) root = root.documentElement;
     let base;
@@ -378,87 +353,60 @@
     };
   };
 
-  const compute = (slot, target) => {
-    let rootEdges;
-    if (passCache) {
-      rootEdges = passCache.roots.get(slot);
-      if (!rootEdges) passCache.roots.set(slot, (rootEdges = rootRectOf(slot, target)));
-    } else {
-      rootEdges = rootRectOf(slot, target);
-    }
-    const targetRect = target.getBoundingClientRect();
-    const box = edges(targetRect);
-    let root = slot.root;
-    if (root && typeof Document === 'function' && root instanceof Document) root = root.documentElement;
-    let inside = target.isConnected && !!(target.getClientRects().length || targetRect.width || targetRect.height);
-    let visible = inside ? box : null;
-    if (target.isConnected && root && !root.contains(target)) visible = null;
-    if (target.isConnected && !inside) visible = null;
-    // The boxes between the target and the root that clip what is in them.
-    if (visible) {
-      for (let a = target.parentNode; a && a !== root; a = a.parentNode || a.host) {
-        if (!isElement(a) || a === document.documentElement) continue;
-        // The overflow of the body belongs to the viewport (when the root element's is visible), not to the body: the body clips nothing, and a body that is
-        // as tall as its in-flow content (YouTube's is 0 high: everything of the page is absolutely positioned in it) would clip the whole page away.
-        if (a === document.body && !overflowClips(document.documentElement)) continue;
-        if (overflowClips(a)) {
-          const base = clipRectOf(a);
-          const clip = { left: base.left, top: base.top, right: base.right, bottom: base.bottom };
-          // The scroll margin grows the box that clips, in the scrollers on the way.
-          if (slot.scrollMargins.some((m) => m.value !== 0)) {
-            const [mt, mr, mb, ml] = slot.scrollMargins;
-            const w = clip.right - clip.left, h = clip.bottom - clip.top;
-            clip.left -= ml.percent ? w * ml.value / 100 : ml.value;
-            clip.top -= mt.percent ? h * mt.value / 100 : mt.value;
-            clip.right += mr.percent ? w * mr.value / 100 : mr.value;
-            clip.bottom += mb.percent ? h * mb.value / 100 : mb.value;
-          }
-          visible = intersect(visible, clip);
-          if (!visible) break;
-        }
-      }
-    }
-    if (visible) visible = intersect(visible, rootEdges);
-    const targetArea = (box.right - box.left) * (box.bottom - box.top);
-    let ratio = 0;
-    if (visible) {
-      const area = (visible.right - visible.left) * (visible.bottom - visible.top);
-      ratio = targetArea === 0 ? 1 : area / targetArea;
-    }
-    // With a threshold above 0 the target is not intersecting until it is as much in view.
-    const isIntersecting = !!visible && ratio >= slot.thresholds[0];
-    return { rootEdges, box, visible, ratio, isIntersecting };
-  };
-
+  // The intersections of an observer's targets: the geometry of all of them at once from layout, then the root and the ratio here. What is told of is only what crossed a threshold.
   const updateIntersections = (observer, time) => {
     const slot = ioSlots.get(observer);
+    let root = slot.root;
+    if (root && typeof Document === 'function' && root instanceof Document) root = root.documentElement;
+    const targets = [];
+    for (const observation of slot.observations) if (observation.target.isConnected) targets.push(observation.target);
+    const margins = [];
+    for (const m of slot.scrollMargins) margins.push(m.value, m.percent);
+    const geometry = targets.length ? intersections(targets, root, margins) : [];
+    let rootEdges = null;
+    let at = 0;
     for (const observation of slot.observations) {
-      let c;
-      if (!observation.target.isConnected) {
-        // Never seen in the document: nothing to tell. Seen, and gone: everything is empty.
-        if (observation.index === -1) continue;
-        const zero = { left: 0, top: 0, right: 0, bottom: 0 };
-        c = { rootEdges: zero, box: zero, visible: null, ratio: 0, isIntersecting: false };
-      } else {
-        c = compute(slot, observation.target);
+      const connected = observation.target.isConnected;
+      // Never seen in the document: nothing to tell. Seen, and gone: everything is empty.
+      if (!connected && observation.index === -1) continue;
+      let box = null, visible = false, left = 0, top = 0, right = 0, bottom = 0, ratio = 0, edgesOfRoot = null;
+      if (connected) {
+        if (!rootEdges) rootEdges = rootRectOf(slot);
+        edgesOfRoot = rootEdges;
+        box = at;
+        at += 10;
+        if (geometry[box + 5]) {
+          left = Math.max(geometry[box + 6], rootEdges.left);
+          top = Math.max(geometry[box + 7], rootEdges.top);
+          right = Math.min(geometry[box + 8], rootEdges.right);
+          bottom = Math.min(geometry[box + 9], rootEdges.bottom);
+          visible = left <= right && top <= bottom;
+        }
+        if (visible) {
+          const targetArea = (geometry[box + 3] - geometry[box + 1]) * (geometry[box + 4] - geometry[box + 2]);
+          ratio = targetArea === 0 ? 1 : ((right - left) * (bottom - top)) / targetArea;
+        }
       }
+      // With a threshold above 0 the target is not intersecting until it is as much in view.
+      const isIntersecting = visible && ratio >= slot.thresholds[0];
       // The index of the first threshold above the ratio; 0 when the target is not intersecting.
       let index = 0;
-      if (c.isIntersecting) {
-        index = slot.thresholds.findIndex((t) => t > c.ratio);
+      if (isIntersecting) {
+        index = slot.thresholds.findIndex((t) => t > ratio);
         if (index < 0) index = slot.thresholds.length;
       }
-      if (index === observation.index && c.isIntersecting === observation.intersecting) continue;
+      if (index === observation.index && isIntersecting === observation.intersecting) continue;
       observation.index = index;
-      observation.intersecting = c.isIntersecting;
+      observation.intersecting = isIntersecting;
+      const zero = { left: 0, top: 0, right: 0, bottom: 0 };
       const entry = new IntersectionObserverEntry({
         time,
-        rootBounds: toRect(c.rootEdges),
-        boundingClientRect: toRect(c.box),
-        intersectionRect: c.visible ? toRect(c.visible) : rect(0, 0, 0, 0),
-        isIntersecting: c.isIntersecting,
+        rootBounds: toRect(edgesOfRoot || zero),
+        boundingClientRect: connected ? toRect({ left: geometry[box + 1], top: geometry[box + 2], right: geometry[box + 3], bottom: geometry[box + 4] }) : toRect(zero),
+        intersectionRect: visible ? toRect({ left, top, right, bottom }) : rect(0, 0, 0, 0),
+        isIntersecting,
         isVisible: false,
-        intersectionRatio: c.ratio,
+        intersectionRatio: ratio,
         target: observation.target,
       });
       slot.queue.push(entry);
@@ -481,12 +429,7 @@
   R.addEndStep((now) => {
     if (resizeObservers.size) broadcastResize();
     if (!intersectionObservers.size) return;
-    passCache = { clips: new Map(), rects: new Map(), roots: new Map() };
-    try {
-      for (const observer of [...intersectionObservers]) updateIntersections(observer, now);
-    } finally {
-      passCache = null;
-    }
+    for (const observer of [...intersectionObservers]) updateIntersections(observer, now);
   });
 
   define('ResizeObserver', ResizeObserver);
