@@ -244,63 +244,68 @@
     const now = popoverType(el);
     if (was !== now) hidePopover(el, false, true, false, null, false);
   };
-  for (const name of ["setAttribute", "removeAttribute", "toggleAttribute", "setAttributeNS", "removeAttributeNS"]) {
-    const original = Element.prototype[name];
-    const wrapper = ({ [name](...args) {
-      const attrName = (name.endsWith("NS") ? String(args[1]) : String(args[0])).toLowerCase();
-      if (attrName === "popovertarget") explicitTargets.delete(this);
-      if (attrName !== "popover") return Reflect.apply(original, this, args);
-      const before = this.getAttribute("popover");
-      const result = Reflect.apply(original, this, args);
-      attributeChanged(this, "popover", before);
-      return result;
-    } })[name];
-    Object.defineProperty(wrapper, "length", { value: original.length, configurable: true });
-    Object.defineProperty(Element.prototype, name, { value: wrapper, writable: true, configurable: true, enumerable: true });
-  }
   // What leaves the document is hidden without a word.
   const sweep = () => { for (const el of [...topLayer]) if (isShowing(el) && !connected(el)) hidePopover(el, false, false, false, null, true); };
-  // (Watched while something is in the top layer: an observer of the whole document makes a record for every node the page adds.)
-  let swept = false;
-  watchTopLayer = () => { if (!swept && typeof MutationObserver === "function") { swept = true; new MutationObserver(sweep).observe(document, { childList: true, subtree: true }); } };
-  // The tree changes the page makes are looked at before and after, so that what was taken out is hidden before it can be put back.
-  const wrapMutators = (proto, names) => {
-    for (const name of names) {
-      const d = Object.getOwnPropertyDescriptor(proto, name);
-      if (!d || typeof d.value !== "function") continue;
-      const original = d.value;
+  // The methods and the observer are put in place when there is first something for them to do (something in the top layer, or a popover target given by script): a page without
+  // popovers calls the DOM's own, and an observer of the whole document makes a record for every node the page adds.
+  let watching = false;
+  watchTopLayer = () => {
+    if (watching) return;
+    watching = true;
+    if (typeof MutationObserver === "function") new MutationObserver(sweep).observe(document, { childList: true, subtree: true });
+    for (const name of ["setAttribute", "removeAttribute", "toggleAttribute", "setAttributeNS", "removeAttributeNS"]) {
+      const original = Element.prototype[name];
       const wrapper = ({ [name](...args) {
-        if (topLayer.length) sweep();
+        const attrName = (name.endsWith("NS") ? String(args[1]) : String(args[0])).toLowerCase();
+        if (attrName === "popovertarget") explicitTargets.delete(this);
+        if (attrName !== "popover") return Reflect.apply(original, this, args);
+        const before = this.getAttribute("popover");
         const result = Reflect.apply(original, this, args);
-        if (topLayer.length) sweep();
+        attributeChanged(this, "popover", before);
         return result;
       } })[name];
       Object.defineProperty(wrapper, "length", { value: original.length, configurable: true });
-      Object.defineProperty(proto, name, { value: wrapper, writable: d.writable, configurable: true, enumerable: d.enumerable });
+      Object.defineProperty(Element.prototype, name, { value: wrapper, writable: true, configurable: true, enumerable: true });
+    }
+    // The tree changes the page makes are looked at before and after, so that what was taken out is hidden before it can be put back.
+    const wrapMutators = (proto, names) => {
+      for (const name of names) {
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (!d || typeof d.value !== "function") continue;
+        const original = d.value;
+        const wrapper = ({ [name](...args) {
+          if (topLayer.length) sweep();
+          const result = Reflect.apply(original, this, args);
+          if (topLayer.length) sweep();
+          return result;
+        } })[name];
+        Object.defineProperty(wrapper, "length", { value: original.length, configurable: true });
+        Object.defineProperty(proto, name, { value: wrapper, writable: d.writable, configurable: true, enumerable: d.enumerable });
+      }
+    };
+    wrapMutators(Node.prototype, ["appendChild", "insertBefore", "removeChild", "replaceChild"]);
+    wrapMutators(Element.prototype, ["remove", "replaceWith", "append", "prepend", "before", "after", "replaceChildren", "insertAdjacentElement", "insertAdjacentHTML"]);
+    if (typeof ChildNode === "function") wrapMutators(ChildNode.prototype, ["remove", "replaceWith", "before", "after"]);
+    for (const name of ["innerHTML", "outerHTML", "textContent"]) {
+      for (const proto of [Element.prototype, Node.prototype]) {
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (!d || !d.set) continue;
+        const set = d.set;
+        Object.defineProperty(proto, name, { get: d.get, set(v) { if (topLayer.length) sweep(); Reflect.apply(set, this, [v]); if (topLayer.length) sweep(); }, enumerable: d.enumerable, configurable: true });
+      }
+    }
+    const connectedCheck = (el) => { if (isShowing(el) && !connected(el)) hidePopover(el, false, false, false, null, true); };
+    for (const [proto, name] of [[Element.prototype, "isConnected"], [Node.prototype, "isConnected"]]) {
+      const d = Object.getOwnPropertyDescriptor(proto, name);
+      if (d && d.get && !d.get.__solarPopover) {
+        const get = d.get;
+        const wrapped = ({ get isConnected() { const v = Reflect.apply(get, this, []); if (!v && this instanceof Element && states.has(this)) connectedCheck(this); return v; } });
+        const g = Object.getOwnPropertyDescriptor(wrapped, "isConnected").get;
+        g.__solarPopover = true;
+        Object.defineProperty(proto, name, { get: g, set: d.set, enumerable: d.enumerable, configurable: true });
+      }
     }
   };
-  wrapMutators(Node.prototype, ["appendChild", "insertBefore", "removeChild", "replaceChild"]);
-  wrapMutators(Element.prototype, ["remove", "replaceWith", "append", "prepend", "before", "after", "replaceChildren", "insertAdjacentElement", "insertAdjacentHTML"]);
-  if (typeof ChildNode === "function") wrapMutators(ChildNode.prototype, ["remove", "replaceWith", "before", "after"]);
-  for (const name of ["innerHTML", "outerHTML", "textContent"]) {
-    for (const proto of [Element.prototype, Node.prototype]) {
-      const d = Object.getOwnPropertyDescriptor(proto, name);
-      if (!d || !d.set) continue;
-      const set = d.set;
-      Object.defineProperty(proto, name, { get: d.get, set(v) { if (topLayer.length) sweep(); Reflect.apply(set, this, [v]); if (topLayer.length) sweep(); }, enumerable: d.enumerable, configurable: true });
-    }
-  }
-  const connectedCheck = (el) => { if (isShowing(el) && !connected(el)) hidePopover(el, false, false, false, null, true); };
-  for (const [proto, name] of [[Element.prototype, "isConnected"], [Node.prototype, "isConnected"]]) {
-    const d = Object.getOwnPropertyDescriptor(proto, name);
-    if (d && d.get && !d.get.__solarPopover) {
-      const get = d.get;
-      const wrapped = ({ get isConnected() { const v = Reflect.apply(get, this, []); if (!v && this instanceof Element && states.has(this)) connectedCheck(this); return v; } });
-      const g = Object.getOwnPropertyDescriptor(wrapped, "isConnected").get;
-      g.__solarPopover = true;
-      Object.defineProperty(proto, name, { get: g, set: d.set, enumerable: d.enumerable, configurable: true });
-    }
-  }
 
   // ---- Invokers: popovertarget and popovertargetaction ----
   const explicitTargets = new WeakMap();
@@ -332,6 +337,7 @@
         if (value !== null && value !== undefined && !(value instanceof Element)) throw new TypeError("Failed to set the 'popoverTargetElement' property: The provided value is not of type 'Element'.");
         if (value === null || value === undefined) { this.removeAttribute("popovertarget"); return; }
         Reflect.apply(Element.prototype.setAttribute, this, ["popovertarget", ""]);
+        watchTopLayer();
         explicitTargets.set(this, value);
       },
     });

@@ -7,6 +7,7 @@
 #include "solar/dom/CustomElements.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/web/ErrorReporting.h"
@@ -48,6 +49,7 @@ struct CeState : DOMObject {
   Value processBackup;
   Value htmlElementConstructor;
   std::vector<CustomDefinition*> definitions;
+  std::unordered_map<std::string, CustomDefinition*> byName;  // the same, for the lookup of each element that is made or put in
   CustomDefinition* building = nullptr;  // the one being defined, which script runs under (a getter of the constructor): nothing else holds it yet
   std::vector<Pending> pending;
   std::vector<std::vector<Element*>> stack;
@@ -183,17 +185,19 @@ void ReportException(Context& ctx) { web::ReportException(ctx); }
 
 CustomDefinition* LookupDefinition(Context& ctx, const Document* document, std::string_view ns, std::string_view localName, const std::optional<std::string>& is) {
   if (!g_anyDefinition || ns != kHtmlNamespace || !document || (!document->window && !document->customElementsEnabled)) return nullptr;
+  // (The name of a custom element has a hyphen: nearly every element of a page is told apart by that.)
+  const bool named = localName.find('-') != std::string_view::npos;
+  if (!named && !is) return nullptr;
   CeState* state = StateOf(ctx);
   if (!state) return nullptr;
-  for (CustomDefinition* definition : state->definitions) {
-    if (definition->name == localName && definition->localName == localName) return definition;
+  const auto find = [&](const std::string& name) -> CustomDefinition* {
+    const auto at = state->byName.find(name);
+    return at != state->byName.end() && at->second->localName == localName ? at->second : nullptr;
+  };
+  if (named) {
+    if (CustomDefinition* definition = find(std::string(localName))) return definition;
   }
-  if (is) {
-    for (CustomDefinition* definition : state->definitions) {
-      if (definition->name == *is && definition->localName == localName) return definition;
-    }
-  }
-  return nullptr;
+  return is ? find(*is) : nullptr;
 }
 
 void EnqueueCallback(Context& ctx, Element* element, Callback callback, std::vector<Value> args) {
@@ -656,6 +660,7 @@ Value Define(Context& ctx, Value t, qe::Args args, Value) {
   }
   definition->NoteWrite();
   state->definitions.push_back(definition);
+  state->byName.emplace(definition->name, definition);
   state->building = nullptr;
   state->NoteWrite();  // (a young object is held by an old one: the collector has to be told)
   g_anyDefinition = true;

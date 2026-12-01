@@ -644,9 +644,12 @@
     for (const animation of animations) {
       const slot = slots.get(animation);
       if (!slot) continue;
-      if (playStateOf(slot) === 'idle' && !slot.pendingPlay && !slot.pendingPause && !(slot.effect && S.inEffect(slot))) {
+      // What is idle, or has finished and been told so and holds nothing (no fill), has nothing more to do; one that is touched again is put back (S.updated).
+      const state = playStateOf(slot);
+      if ((state === 'idle' || (state === 'finished' && slot.finished.settled)) && !slot.pendingPlay && !slot.pendingPause && !(slot.effect && S.inEffect(slot))) {
         live.delete(animation);
         S.dropEffect(slot);
+        if (state === 'finished' && slot.cssKind === 'transition') S.cssAnimations.delete(animation);
       }
     }
   };

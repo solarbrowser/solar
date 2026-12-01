@@ -584,6 +584,7 @@
       const slot = effectSlots.get(aslot.effect);
       register(slot);
       S.live.add(animation);
+      if (aslot.cssEvents && aslot.cssKind === 'transition') S.cssAnimations.add(animation);
       refreshEffect(slot);
     }
   };
