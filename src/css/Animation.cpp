@@ -278,7 +278,7 @@ void NoteSizingVerdict(bool containersChanged) {
   SizingPending().clear();
 }
 
-void SetAnimatedValues(dom::Element* element, const std::string& pseudo, AnimatedValues values) {
+void SetAnimatedValues(dom::Element* element, const std::string& pseudo, AnimatedValues values, bool probe) {
   if (!element) return;
   AnimatedValues was;  // what the element was given until now
   {
@@ -329,6 +329,11 @@ void SetAnimatedValues(dom::Element* element, const std::string& pseudo, Animate
       ++static_cast<dom::Element*>(n)->subtreeVersion;
       dom::MarkPending(n, dom::kPendingVersions);
     }
+  }
+  // (Where there are containers a probe is told as a change: what is worked out can ask how large one is, which layout finds.)
+  if (probe && !(element->nodeDocument && element->nodeDocument->containerQueriesSeen)) {
+    NoteDrawAnimated();
+    return;
   }
   // What only changes how an element is drawn is nothing for a container query to see.
   static const std::set<std::string> drawOnly = {"opacity", "transform", "translate", "rotate", "scale", "color", "background-color", "border-color", "outline-color", "fill", "stroke",

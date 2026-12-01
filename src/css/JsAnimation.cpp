@@ -92,9 +92,9 @@ Value Compute(Context& ctx, Value, qe::Args args, Value) {
   const auto& held = element->RareOrEmpty().animatedValues;
   const auto heldAt = held.find(pseudo);
   const AnimatedValues saved = heldAt == held.end() ? AnimatedValues() : heldAt->second;
-  SetAnimatedValues(element, pseudo, {{property, StringArg(ctx, args, 3)}});
+  SetAnimatedValues(element, pseudo, {{property, StringArg(ctx, args, 3)}}, true);
   const std::string value = ComputedValue(ctx, element, property, pseudo);
-  SetAnimatedValues(element, pseudo, saved);
+  SetAnimatedValues(element, pseudo, saved, true);
   return qe::FromWtf8(ctx, value);
 }
 

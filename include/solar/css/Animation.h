@@ -20,7 +20,8 @@ using AnimatedValues = std::map<std::string, std::string>;
 
 // The values (longhand → text) animations give the element's pseudo-element ("" for the element). Replaces what was there;
 // an empty map takes them away. Computed styles are made again.
-void SetAnimatedValues(dom::Element* element, const std::string& pseudo, AnimatedValues values);
+// `probe`: the values are there only while something of the style is worked out, and are given back: that is no change to lay out or draw.
+void SetAnimatedValues(dom::Element* element, const std::string& pseudo, AnimatedValues values, bool probe = false);
 // Layout looked at the containers while the animations that were new since the last time were running: whether it found one of another size than the styles were made with.
 void NoteSizingVerdict(bool containersChanged);
 // The value of the property that animations give, or null; always null while suppressed.
