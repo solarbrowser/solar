@@ -1,0 +1,55 @@
+<!doctype html>
+<title>Styles follow changes of the children: selectors whose structural part names no element</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  .card :first-child { background-color: rgb(1, 0, 0); }
+  .tail :last-child { background-color: rgb(2, 0, 0); }
+  .stack > * + * { background-color: rgb(3, 0, 0); }
+  .after ~ :empty { background-color: rgb(4, 0, 0); }
+  .deep :first-child span { background-color: rgb(5, 0, 0); }
+</style>
+<body>
+<div class="card"><section><p id="first">a</p></section></div>
+<div class="tail"><section><p id="last">a</p></section></div>
+<div class="stack" id="stack"><p id="second">a</p></div>
+<div id="siblings"><p class="x">a</p><p id="empty"></p></div>
+<div class="deep"><section id="deep"><span id="span">a</span></section></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const color = (id) => getComputedStyle($(id)).backgroundColor;
+const none = "rgba(0, 0, 0, 0)";
+test(() => {
+  assert_equals(color("first"), "rgb(1, 0, 0)");
+  $("first").before(document.createElement("p"));
+  assert_equals(color("first"), none);
+  $("first").previousSibling.remove();
+  assert_equals(color("first"), "rgb(1, 0, 0)");
+}, ":first-child of any element under a class");
+test(() => {
+  assert_equals(color("last"), "rgb(2, 0, 0)");
+  $("last").after(document.createElement("p"));
+  assert_equals(color("last"), none);
+  $("last").nextSibling.remove();
+  assert_equals(color("last"), "rgb(2, 0, 0)");
+}, ":last-child of any element under a class");
+test(() => {
+  assert_equals(color("second"), none);
+  $("stack").prepend(document.createElement("p"));
+  assert_equals(color("second"), "rgb(3, 0, 0)");
+  $("stack").firstChild.remove();
+  assert_equals(color("second"), none);
+}, "any element after any element in a class");
+test(() => {
+  assert_equals(color("empty"), none);
+  $("siblings").firstElementChild.className = "after";
+  assert_equals(color("empty"), "rgb(4, 0, 0)");
+  $("empty").append("text");
+  assert_equals(color("empty"), none);
+}, "a bare :empty after a class");
+test(() => {
+  assert_equals(color("span"), "rgb(5, 0, 0)");
+  $("deep").before(document.createElement("p"));
+  assert_equals(color("span"), none);
+}, "a bare :first-child above the subject");
+</script>

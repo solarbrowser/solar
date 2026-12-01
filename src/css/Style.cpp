@@ -1419,6 +1419,9 @@ struct ShareFeatures {
   // be for is styled the same when a child is put in or taken out beside it (a parent of two thousand children is not styled again two thousand times for each one).
   std::unordered_set<uint64_t> structureKeys;
   std::vector<ComplexSelector> structureSelectors;
+  // Where what asks has no key of its own (".card :first-child", ".stack > * + *"): the keys of its parent, or of an element above it, that the selector asks for.
+  std::unordered_set<uint64_t> structureParentKeys;
+  std::unordered_set<uint64_t> structureAncestorKeys;
   bool structureAny = false;
   // The elements whose place among their siblings (or being empty) a selector asks where they are above its subject (".a:first-child span", ".a ~ .b span"): only for
   // those does a change of the siblings change what the rules for the elements under them are.
@@ -1440,6 +1443,17 @@ bool ElementAsksStructure(const dom::Element* element) {
     MatchContext context;
     for (const ComplexSelector& selector : g_shareFeatures.structureSelectors) {
       if (MatchesComplex(selector, element, context)) return true;
+    }
+  }
+  if (!g_shareFeatures.structureParentKeys.empty() || !g_shareFeatures.structureAncestorKeys.empty()) {
+    bool parent = true;
+    for (const dom::Node* n = dom::ParentOf(element); n && n->IsElement(); n = dom::ParentOf(n), parent = false) {
+      const ElementKeys above(static_cast<const dom::Element*>(n));
+      if (!above.usable) return true;
+      for (uint64_t key : above.keys) {
+        if (g_shareFeatures.structureAncestorKeys.count(key) || (parent && g_shareFeatures.structureParentKeys.count(key))) return true;
+      }
+      if (g_shareFeatures.structureAncestorKeys.empty()) break;
     }
   }
   return false;
@@ -1898,6 +1912,15 @@ bool KeyDebug() {
 
 // What the changes of the attributes of the element from one count to another (see Element::attrLog) do to the elements under it: nothing (the classes that came and went, the
 // id, the data and aria attributes, none of them asked of an element above by any rule), something that is for the elements `subjects` are the keys of, or not known.
+// An attribute that nothing but a selector (or attr()) reads for style: data-*, aria-*, the ones of the page's own on an HTML element (a name with a hyphen is no presentational
+// hint and no state), and a few more. The others tell a language, a direction, a table's lines, whether something is disabled: what is under an element reads them.
+bool ToldBySelectorsAlone(const dom::Element* element, const std::string& name) {
+  if (name.rfind("data-", 0) == 0 || name.rfind("aria-", 0) == 0) return true;
+  if (!element->IsHtml()) return false;
+  if (name == "title" || name == "role" || name == "tabindex") return true;
+  return name.find('-') != std::string::npos && name != "http-equiv" && name != "accept-charset";
+}
+
 AttrEffect AttrChangesEffect(dom::Element* element, uint32_t from, uint32_t to, std::unordered_set<uint64_t>& subjects) {
   static const bool off = std::getenv("SOLAR_NO_KEYED_ATTRS") != nullptr;
   if (off || to <= from || to - from > 12) return AttrEffect::Unknown;
@@ -1931,7 +1954,7 @@ AttrEffect AttrChangesEffect(dom::Element* element, uint32_t from, uint32_t to, 
       }
     } else if (name == "id") {
       if (!ask(KeyHash(5, "id", true)) || !ask(KeyHash(1, change.oldValue, false)) || !ask(KeyHash(1, change.newValue, false))) return AttrEffect::Unknown;
-    } else if (name == "style" || name.rfind("data-", 0) == 0 || name.rfind("aria-", 0) == 0) {
+    } else if (name == "style" || ToldBySelectorsAlone(element, name)) {
       if (!ask(KeyHash(5, name, true))) return AttrEffect::Unknown;
     } else {
       return AttrEffect::Unknown;  // (a language, a direction, a table's attributes, whether something is disabled: what is under an element reads them)
@@ -2239,6 +2262,10 @@ void Validate(dom::Element* element, StyleEntry& entry, uint64_t treeVersion) {
   const bool aboveSame = soft && goodButStructure && attrSame && parentSame && stateSame && !containerStale &&
                          ((!parent || ((!(reuse.structural || reuse.sibling) || entry.parentChildren == pv.children) && (!reuse.sibling || entry.parentChildAttr == pv.childAttr))) ||
                           !ElementAsksPlaceAbove(element));
+  // The same where its animation moved on at the same time (which no selector asks of): it is made again from the start, and what is under it is told by what it was told by.
+  const bool aboveSameAnimated = !animSame && goodButStructure && entry.plain.built && attrSame && parentSame && stateSame && !containerStale &&
+                                 ((!parent || ((!(reuse.structural || reuse.sibling) || entry.parentChildren == pv.children) && (!reuse.sibling || entry.parentChildAttr == pv.childAttr))) ||
+                                  !ElementAsksPlaceAbove(element));
   ElementStyle old;
   std::map<std::string, ElementStyle> oldOthers;
   if (soft) {
@@ -2256,7 +2283,7 @@ void Validate(dom::Element* element, StyleEntry& entry, uint64_t treeVersion) {
   entry.customEpoch = entry.epoch;
   entry.inheritEpoch = entry.epoch;
   entry.parentCustomEpoch = parentCustom;
-  entry.cascadeEpoch = (ruleSetOnly || keepCascade) ? oldCascadeEpoch : ++g_styleEpoch;
+  entry.cascadeEpoch = (ruleSetOnly || keepCascade || aboveSameAnimated) ? oldCascadeEpoch : ++g_styleEpoch;
   entry.animInherit = ev.animInherit;
   entry.parent = parentNode;
   entry.parentEpoch = parentEpoch;
@@ -4772,6 +4799,9 @@ bool SimpleIsNested(const SimpleSelector& simple) {
 
 // The elements that the selectors that ask of the tree around an element (its place, its siblings before it, what is under it) can be for: the keys of each compound of a selector
 // that asks it -- not only the subject, an element above it that has a sibling before it styles what is under it. A compound that has no key of its own is looked at by what it matches.
+bool KeysOfCompound(const CompoundSelector& compound, std::unordered_set<uint64_t>& out, int depth);
+
+bool SimpleAsksPlace(const SimpleSelector& simple);
 void NoteStructureKeys(const SelectorList& list, ShareFeatures& out) {
   for (const ComplexSelector& selector : list) {
     if (selector.compounds.empty()) { out.structureAny = true; return; }
@@ -4794,11 +4824,26 @@ void NoteStructureKeys(const SelectorList& list, ShareFeatures& out) {
         if (simple.kind == SimpleSelector::Kind::Type && !simple.name.empty() && simple.name != "*") { out.structureKeys.insert(KeyHash(3, simple.name, true)); found = true; break; }
       }
       if (!found) {
-        if (out.structureSelectors.size() > 64) { out.structureAny = true; return; }
         // (What it asks of the tree is left out: whether the element has it now is what changes. What is left of it is what the element must be.)
         CompoundSelector stripped;
         for (const SimpleSelector& simple : compound.simples) if (!SimpleAsksStructure(simple)) stripped.simples.push_back(simple);
-        if (stripped.simples.empty()) { out.structureAny = true; return; }
+        if (stripped.simples.empty() || out.structureSelectors.size() >= 64) {
+          // Nothing of its own to go by: a compound to the left that is of an element above it (the combinator after it goes down) and has a key.
+          bool keyed = false;
+          // (Only a :has() in it asks: that is asked again of the tree by itself, see Validate.)
+          bool place = before == Combinator::NextSibling || before == Combinator::SubsequentSibling;
+          for (const SimpleSelector& simple : compound.simples) place = place || SimpleAsksPlace(simple);
+          if (!place) continue;
+          bool nearest = true;  // (the first compound to the left that is above: with a child combinator it is the parent)
+          for (size_t up = at; !keyed && up-- > 0;) {
+            const Combinator c = selector.combinators[up];
+            if (c != Combinator::Descendant && c != Combinator::Child) continue;
+            keyed = KeysOfCompound(selector.compounds[up], nearest && c == Combinator::Child ? out.structureParentKeys : out.structureAncestorKeys, 0);
+            nearest = false;
+          }
+          if (!keyed) { out.structureAny = true; return; }
+          continue;
+        }
         ComplexSelector single;
         single.compounds.push_back(std::move(stripped));
         out.structureSelectors.push_back(std::move(single));

@@ -1,6 +1,7 @@
 tests/wpt-solar/pages/animations-basic.html
 tests/wpt-solar/pages/animations-css.html
 tests/wpt-solar/pages/computed-basic.html
+tests/wpt-solar/pages/style-sibling-changes.html
 tests/wpt-solar/pages/container-queries.html
 tests/wpt-solar/pages/csp-eval.html
 tests/wpt-solar/pages/csp-inline.html
