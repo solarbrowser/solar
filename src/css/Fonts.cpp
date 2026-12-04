@@ -239,7 +239,9 @@ std::function<std::shared_ptr<font::Face>()> LoaderOf(const FaceRule& rule) {
       }
       const SheetLoader& load = GetFontLoader();
       if (!load) continue;
-      if (g_layoutLoads > 0 && g_fontPending) {
+      // (Nor does anything else that works on the committed tree -- a style being computed, painting: the page stood still in the middle of it, and what ran of the page
+      // meanwhile changed the tree it was working on.)
+      if ((g_layoutLoads > 0 || dom::InCommittedView()) && g_fontPending) {
         const bool first = !g_fontsPending.count(source.name);
         std::function<void()> arrived;
         if (first) {
