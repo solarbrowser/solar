@@ -9,7 +9,8 @@ URL_OBJECTS = $(URL_SOURCES:%.cpp=$(OBJ_DIR)/%.o)
 NET_SOURCES = $(wildcard src/net/*.cpp)
 NET_OBJECTS = $(NET_SOURCES:%.cpp=$(OBJ_DIR)/%.o)
 # CSS: the tokenizer and, built on it, selectors (and later style sheets).
-CSS_SOURCES = $(wildcard src/css/*.cpp)
+# (src/style is the style engine that replaces src/css/Style.cpp piece by piece.)
+CSS_SOURCES = $(wildcard src/css/*.cpp) $(wildcard src/style/*.cpp)
 CSS_OBJECTS = $(CSS_SOURCES:%.cpp=$(OBJ_DIR)/%.o)
 # Fonts: the files are read and the text is shaped with HarfBuzz, which pkg-config finds as it does OpenSSL.
 FONT_SOURCES = $(wildcard src/font/*.cpp)
@@ -451,6 +452,10 @@ $(BUILD_DIR)/CssValuesTest: $(OBJ_DIR)/tests/CssValuesTest.o $(OBJ_DIR)/src/css/
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) -o $@ $^
 
+$(BUILD_DIR)/StyleValueTest: $(OBJ_DIR)/tests/StyleValueTest.o $(OBJ_DIR)/src/style/Value.o $(OBJ_DIR)/src/css/Tokenizer.o $(OBJ_DIR)/src/css/Syntax.o $(OBJ_DIR)/src/css/Values.o $(OBJ_DIR)/src/css/Calc.o $(OBJ_DIR)/src/css/Color.o $(OBJ_DIR)/src/css/Shorthands.o $(OBJ_DIR)/src/css/Properties.o $(OBJ_DIR)/src/css/PropertyData.o $(URL_OBJECTS)
+	@echo "[LINK] $@"
+	@$(CXX) $(CXXFLAGS) -o $@ $^
+
 # The font reader needs HarfBuzz and zlib, nothing else.
 $(BUILD_DIR)/BidiTest: $(OBJ_DIR)/tests/BidiTest.o $(TEXT_OBJECTS)
 	@echo "[LINK] $@"
@@ -499,7 +504,7 @@ $(BUILD_DIR)/GenIdnaTables: tools/GenIdnaTables.cpp
 # The .any.js files that pass whole (tests/wpt-solar/anyjs-passing.txt: url, dom, webidl, encoding, fetch, streams, FileAPI and our own); the rest of WPT's are not run.
 WPT_ANY = $(shell cat tests/wpt-solar/anyjs-passing.txt)
 
-PORTABLE_TESTS = FontTest BidiTest CssValuesTest HtmlTokenizerTest UrlTest SearchParamsTest ValidationErrorTest NormalizerTest PublicSuffixTest CookiesTest HttpCacheTest FetchHeadersTest CorsTest Http1ParserTest ContentDecoderTest AddressRaceTest HstsTest ContentFilterTest
+PORTABLE_TESTS = FontTest BidiTest CssValuesTest StyleValueTest HtmlTokenizerTest UrlTest SearchParamsTest ValidationErrorTest NormalizerTest PublicSuffixTest CookiesTest HttpCacheTest FetchHeadersTest CorsTest Http1ParserTest ContentDecoderTest AddressRaceTest HstsTest ContentFilterTest
 PORTABLE_NET_TESTS = LoopTest ResolverTest NetTest HttpClientTest TlsTest Http2Test NetworkThreadTest PageFetchTest
 # What reaches into POSIX (descriptors passed between processes, setenv, the browser's processes): not on Windows yet. And what is Linux's own: the sandbox.
 POSIX_TESTS = IpcTest WireTest SessionTest StorageTest SettingsTest
