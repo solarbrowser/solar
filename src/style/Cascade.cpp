@@ -18,7 +18,7 @@ bool Precedence::Beats(const Precedence& other) const {
   return order > other.order;
 }
 
-Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, css::Specificity specificity, uint32_t order) {
+Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, css::Specificity specificity, uint32_t order, uint32_t proximity) {
   Precedence p;
   // Normal: user agent, author; important: author, user agent. Layers reverse for important declarations.
   p.origin = important ? (author ? 2 : 3) : (author ? 1 : 0);
@@ -26,6 +26,7 @@ Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, c
   if (attached) p.layer = 0x7FFFFFFF;  // (what is on the element comes before the layers are looked at)
   p.specificity = attached ? css::Specificity{1000000, 0, 0} : specificity;
   p.order = order;
+  p.proximity = proximity;
   return p;
 }
 

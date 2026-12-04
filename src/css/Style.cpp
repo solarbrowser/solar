@@ -881,8 +881,10 @@ struct Gatherer {
         case RuleKind::NestedDeclarations:
           if (outer && rule->style) {
             ++ruleSerial;
-            if (g_offered && !probing) g_ruleNotTaken = true;
+            g_offeringRule = true;
             for (const DeclarationEntry& entry : rule->style->items) Offer(entry, true, false, layer, *outer);
+            g_offeringRule = false;
+            if (taken && !probing && !collecting && mode == Mode::Own) taken->push_back({rule, *outer, layer, proximity});
           }
           break;
         case RuleKind::Style: {
@@ -929,11 +931,10 @@ struct Gatherer {
           }
           if (matched) {
             ++ruleSerial;
-            if (g_offered && !probing && !style::RuleSet::Takes(*rule)) g_ruleNotTaken = true;
-            g_offeringRule = true;
+                        g_offeringRule = true;
             for (const DeclarationEntry& entry : rule->style->items) Offer(entry, true, false, layer, best);
             g_offeringRule = false;
-            if (taken && !probing && !collecting && mode == Mode::Own && style::RuleSet::Takes(*rule)) taken->push_back({rule, best, layer});
+            if (taken && !probing && !collecting && mode == Mode::Own) taken->push_back({rule, best, layer, proximity});
           }
           // Rules nested in a style rule apply on their own selectors; its trailing declarations as it does.
           Rules(rule->rules, layer, matched ? &best : nullptr);
@@ -3035,18 +3036,14 @@ std::string ValidateStatsForDebug() {
   return buffer;
 }
 namespace {
-void VerifyRules(const FlatList& flat, size_t, dom::Element* element, const MatchContext& context, const std::vector<style::MatchedRule>& old) {
-  // (The set is made again when the list is another: told by the rules it holds, since an address is given again.)
-  static std::unordered_map<const FlatList*, std::pair<std::vector<CssRule*>, std::unique_ptr<style::RuleSet>>> sets;
+void VerifyRules(const std::vector<CssStyleSheet*>& sheets, const MediaEnvironment& media, dom::Element* element, const MatchContext& context, const std::vector<style::MatchedRule>& old) {
+  // (The set is made again when the rules may be others.)
+  static std::map<std::vector<CssStyleSheet*>, std::pair<uint64_t, std::unique_ptr<style::RuleSet>>> sets;
   static long checked = 0, differ = 0;
-  auto& entry = sets[&flat];
-  if (!entry.second || entry.first != flat.rules) {
-    if (sets.size() > 8) {
-      sets.clear();
-      return;
-    }
-    entry = {flat.rules, std::make_unique<style::RuleSet>(flat.rules, flat.layers)};
-  }
+  const uint64_t version = static_cast<uint64_t>(g_authorVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
+  if (sets.size() > 32) sets.clear();
+  auto& entry = sets[sheets];
+  if (!entry.second || entry.first != version) entry = {version, std::make_unique<style::RuleSet>(sheets, media)};
   std::vector<style::MatchedRule> now;
   entry.second->Match(element, context, [&](const CssRule& rule) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : (element->nodeDocument ? element->nodeDocument->context : nullptr);
@@ -3055,7 +3052,7 @@ void VerifyRules(const FlatList& flat, size_t, dom::Element* element, const Matc
   ++checked;
   bool same = now.size() == old.size();
   for (size_t i = 0; same && i < now.size(); ++i) {
-    same = now[i].rule == old[i].rule && now[i].layer == old[i].layer && !(now[i].specificity < old[i].specificity) && !(old[i].specificity < now[i].specificity);
+    same = now[i].rule == old[i].rule && now[i].layer == old[i].layer && now[i].proximity == old[i].proximity && !(now[i].specificity < old[i].specificity) && !(old[i].specificity < now[i].specificity);
   }
   g_newMatches = {element, now};
   if (!same && ++differ <= 20) {
@@ -3112,11 +3109,11 @@ void VerifyCascade(const dom::Element* element, const MatchContext& context, con
   cascade.Clear();
   uint32_t order = 0;
   std::unordered_map<std::string_view, const style::CustomDeclared*> unused;
-  const auto add = [&](const style::Block& block, bool author, int layer, Specificity specificity) {
+  const auto add = [&](const style::Block& block, bool author, int layer, Specificity specificity, uint32_t proximity = UINT32_MAX) {
     for (const style::Declared& declared : block.longhands) {
-      cascade.Add(declared.property, &declared, style::PrecedenceOf(author, declared.important, false, layer, specificity, ++order));
+      cascade.Add(declared.property, &declared, style::PrecedenceOf(author, declared.important, false, layer, specificity, ++order, proximity));
     }
-    for (const style::CustomDeclared& custom : block.custom) cascade.AddCustom(custom.name, &custom, style::PrecedenceOf(author, custom.important, false, layer, specificity, ++order));
+    for (const style::CustomDeclared& custom : block.custom) cascade.AddCustom(custom.name, &custom, style::PrecedenceOf(author, custom.important, false, layer, specificity, ++order, proximity));
   };
   for (const UserAgentCompiled& rule : CompiledUserAgent()) {
     Specificity best;
@@ -3128,7 +3125,7 @@ void VerifyCascade(const dom::Element* element, const MatchContext& context, con
     }
     if (matched) add(*rule.block, false, style::kUnlayered, best);
   }
-  for (const style::MatchedRule& matched : g_newMatches.rules) add(matched.rule->style->items.Compiled(), true, matched.layer, matched.specificity);
+  for (const style::MatchedRule& matched : g_newMatches.rules) add(matched.rule->style->items.Compiled(), true, matched.layer, matched.specificity, matched.proximity);
   // (What no rule says, as the old engine made it.)
   std::vector<std::shared_ptr<const style::Block>> extra;
   for (const Offered& o : offered) {
@@ -3420,20 +3417,20 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
       }
       flat = entry->second.list;
     }
+    static const bool verifyRules = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+    std::vector<style::MatchedRule> old;
+    if (verifyRules && !gatherer.matchContext.host && !gatherer.startingMode) gatherer.taken = &old;
     if (flat) {
-      static const bool verifyRules = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
-      std::vector<style::MatchedRule> old;
-      if (verifyRules && !gatherer.matchContext.host) gatherer.taken = &old;
       gatherer.FlatRules(*flat);
-      if (gatherer.taken) {
-        gatherer.taken = nullptr;
-        VerifyRules(*flat, flats.size(), element, gatherer.matchContext, old);
-      }
     } else {
       for (CssStyleSheet* sheet : sheets) {
         if (sheet->disabled || !MediaListMatches(sheet->media ? sheet->media->queries : std::vector<std::string>(), gatherer.media)) continue;
         gatherer.Rules(sheet->rules, kUnlayered);
       }
+    }
+    if (gatherer.taken) {
+      gatherer.taken = nullptr;
+      VerifyRules(sheets, gatherer.media, element, gatherer.matchContext, old);
     }
   }
   // A shadow host also takes the :host rules of its shadow tree, below the rules of the tree it is in.

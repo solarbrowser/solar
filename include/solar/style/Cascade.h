@@ -28,7 +28,7 @@ struct Precedence {
 };
 
 // Of a declaration of a rule or a style attribute: `layer` is the rank of its layer (css's unlayered is the greatest), `order` counts the declarations as they come.
-Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, css::Specificity specificity, uint32_t order);
+Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, css::Specificity specificity, uint32_t order, uint32_t proximity = UINT32_MAX);
 inline constexpr int kUnlayered = 0x3FFFFFFF;
 
 // The declarations that win for an element, by the number of the property. Only the winner is kept: what wants what lost to it (revert, revert-layer) goes through the

@@ -7,40 +7,182 @@
 #include "solar/style/RuleSet.h"
 
 #include <algorithm>
+#include <map>
 
 #include "solar/css/Cssom.h"
 
 namespace solar::style {
 
 namespace {
+
 using css::SimpleSelector;
+
+bool Supported(const std::string& condition) {
+  static std::unordered_map<std::string, bool> answers;
+  const auto found = answers.find(condition);
+  if (found != answers.end()) return found->second;
+  const bool result = css::SupportsCondition(css::ParseComponentValues(condition));
+  answers.emplace(condition, result);
+  return result;
 }
 
-bool RuleSet::Takes(const css::CssRule& rule) {
-  if (rule.kind != css::RuleKind::Style || !rule.selectors || !rule.style || !rule.rules.empty()) return false;
-  for (const css::CssRule* up = rule.parentRule; up; up = up->parentRule) {
-    if (up->kind == css::RuleKind::Style || up->kind == css::RuleKind::Scope) return false;
+const dom::Element* ParentElement(const dom::Element* element) { return dom::ParentOf(element) ? dom::AsElement(dom::ParentOf(element)) : nullptr; }
+
+// What the root of an @scope with no <scope-start> is: the parent of the element that has the sheet.
+const dom::Element* ImplicitRoot(const css::CssRule& scope) {
+  const css::CssStyleSheet* sheet = scope.parentSheet;
+  while (sheet && sheet->ownerRule && sheet->ownerRule->parentSheet) sheet = sheet->ownerRule->parentSheet;
+  if (!sheet || !sheet->ownerNode || !dom::ParentOf(sheet->ownerNode)) return nullptr;
+  const dom::Node* parent = dom::ParentOf(sheet->ownerNode);
+  if (const dom::Element* element = dom::AsElement(parent)) return element;
+  if (parent->IsFragment() && static_cast<const dom::DocumentFragment*>(parent)->isShadowRoot) return static_cast<const dom::DocumentFragment*>(parent)->host;
+  return nullptr;
+}
+
+}  // namespace
+
+// The cascade layers by path ("A.B"; one without a name has a name no one can write), in the order they are first named, a layer's sublayers below it. The sheets are
+// walked twice: the first time to find the names, the second with the ranks they have.
+struct RuleSet::Layers {
+  std::map<std::string, std::vector<std::string>> children;
+  std::map<std::string, int> ranks;
+  int anonymous = 0;
+  bool naming = true;
+
+  static std::string Child(const std::string& path, const std::string& name) { return path.empty() ? name : path + "." + name; }
+  std::string Anonymous() { return "\x01" + std::to_string(++anonymous); }
+  void Name(const std::string& path) {
+    if (!naming || path.empty() || ranks.count(path)) return;
+    ranks[path] = -1;
+    const size_t dot = path.rfind('.');
+    const std::string parent = dot == std::string::npos ? "" : path.substr(0, dot);
+    Name(parent);
+    children[parent].push_back(path);
   }
-  return true;
+  void Rank() {
+    int counter = 0;
+    const std::function<void(const std::string&)> visit = [&](const std::string& path) {
+      for (const std::string& child : children[path]) visit(child);
+      if (!path.empty()) ranks[path] = counter++;
+    };
+    visit("");
+    naming = false;
+  }
+  int RankOf(const std::string& path) const {
+    const auto found = ranks.find(path);
+    return found == ranks.end() ? 0 : found->second;
+  }
+};
+
+RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) {
+  Layers layers;
+  const auto walk = [&] {
+    layers.anonymous = 0;
+    for (const css::CssStyleSheet* sheet : sheets) {
+      if (sheet->disabled || !css::MediaListMatches(sheet->media ? sheet->media->queries : std::vector<std::string>(), media)) continue;
+      Walk(sheet->rules, Place{kUnlayered}, layers);
+    }
+  };
+  media_ = &media;
+  walk();
+  layers.Rank();
+  groups_.clear();
+  rules_.clear();
+  selectors_.clear();
+  bare_.clear();
+  byId_.clear();
+  byClass_.clear();
+  byName_.clear();
+  any_.clear();
+  walk();
+  media_ = nullptr;
 }
 
-RuleSet::RuleSet(const std::vector<css::CssRule*>& rules, const std::vector<int>& layers) {
-  for (size_t i = 0; i < rules.size(); ++i) {
-    const css::CssRule& rule = *rules[i];
-    if (rule.kind == css::RuleKind::Container) {
-      for (const css::CssRule* inner : rule.rules) {
-        if (Takes(*inner)) Add(*inner, &rule, layers[i]);
+void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, Layers& layers) {
+  for (const css::CssRule* rule : rules) {
+    switch (rule->kind) {
+      case css::RuleKind::Style: {
+        if (!rule->selectors || !rule->style) break;
+        if (!layers.naming) Add(*rule, *rule, place);
+        if (rule->rules.empty()) break;
+        Place inside = place;
+        inside.style = rule;
+        // (The layers named inside a style rule are not among those that are ordered before the rules are.)
+        if (!layers.naming) Walk(rule->rules, inside, layers);
+        break;
       }
-    } else if (Takes(rule)) {
-      Add(rule, nullptr, layers[i]);
+      case css::RuleKind::NestedDeclarations:
+        if (!rule->style || layers.naming) break;
+        if (place.style) Add(*rule, *place.style, place);
+        else if (place.scope >= 0) AddBare(*rule, place);
+        break;
+      case css::RuleKind::Media:
+        if (!rule->media || css::MediaListMatches(rule->media->queries, *media_)) Walk(rule->rules, place, layers);
+        break;
+      case css::RuleKind::Supports:
+        if (Supported(rule->supportsText().str())) Walk(rule->rules, place, layers);
+        break;
+      case css::RuleKind::Container:
+      case css::RuleKind::Scope: {
+        Place inside = place;
+        const bool scope = rule->kind == css::RuleKind::Scope;
+        int& group = scope ? inside.scope : inside.container;
+        groups_.push_back({rule, group});
+        group = static_cast<int>(groups_.size()) - 1;
+        if (scope) inside.style = nullptr;
+        Walk(rule->rules, inside, layers);
+        break;
+      }
+      case css::RuleKind::Import: {
+        const css::CssStyleSheet* imported = rule->importedSheet();
+        if (imported && imported->disabled) break;
+        if (rule->media && !css::MediaListMatches(rule->media->queries, *media_)) break;
+        if (!rule->supportsText().empty() && !Supported(rule->supportsText().str())) break;
+        Place inside = place;
+        if (!rule->layerName().empty()) {
+          inside.layerName = Layers::Child(place.layerName, rule->layerName() == "\x01" ? layers.Anonymous() : rule->layerName().str());
+          layers.Name(inside.layerName);
+          inside.layer = layers.RankOf(inside.layerName);
+        }
+        if (imported) Walk(imported->rules, inside, layers);
+        break;
+      }
+      case css::RuleKind::LayerBlock: {
+        Place inside = place;
+        inside.layerName = Layers::Child(place.layerName, rule->name().empty() ? layers.Anonymous() : rule->name().str());
+        layers.Name(inside.layerName);
+        inside.layer = layers.RankOf(inside.layerName);
+        Walk(rule->rules, inside, layers);
+        break;
+      }
+      case css::RuleKind::LayerStatement: {
+        const std::string& names = rule->layerName();
+        for (size_t start = 0; start < names.size();) {
+          const size_t comma = names.find(", ", start);
+          layers.Name(Layers::Child(place.layerName, names.substr(start, comma == std::string::npos ? std::string::npos : comma - start)));
+          if (comma == std::string::npos) break;
+          start = comma + 2;
+        }
+        break;
+      }
+      case css::RuleKind::StartingStyle:
+        // (The layers it names are the document's.)
+        if (layers.naming) Walk(rule->rules, place, layers);
+        break;
+      default: break;
     }
   }
 }
 
-void RuleSet::Add(const css::CssRule& rule, const css::CssRule* container, int layer) {
+void RuleSet::AddBare(const css::CssRule& rule, const Place& place) {
+  bare_.push_back(static_cast<uint32_t>(rules_.size()));
+  rules_.push_back({&rule, place.container, place.scope, place.layer});
+}
+
+void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const Place& place) {
   const auto number = static_cast<uint32_t>(rules_.size());
-  rules_.push_back({&rule, container, layer});
-  for (const css::ComplexSelector& selector : *rule.selectors) {
+  rules_.push_back({&rule, place.container, place.scope, place.layer});
+  for (const css::ComplexSelector& selector : *selectors.selectors) {
     if (selector.compounds.empty()) continue;
     const auto at = static_cast<uint32_t>(selectors_.size());
     selectors_.push_back({number, CompiledSelector(selector), css::SpecificityOf(selector)});
@@ -71,6 +213,37 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule* container, int l
   }
 }
 
+// The scoping roots of the element for the @scope: the elements it is inside of (or is) that <scope-start> matches, or the implicit one; those with no <scope-end>
+// element between them and the element, and, in a scope inside another, those inside a root of the outer one.
+RuleSet::Roots RuleSet::ScopeRoots(int group, const dom::Element* element, const css::MatchContext& context) const {
+  const css::CssRule& scope = *groups_[static_cast<size_t>(group)].rule;
+  const int outer = groups_[static_cast<size_t>(group)].outer;
+  const Roots outerRoots = outer >= 0 ? ScopeRoots(outer, element, context) : Roots{{context.scope, UINT32_MAX}};
+  const dom::Element* implicit = scope.scopeStart() ? nullptr : ImplicitRoot(scope);
+  Roots roots;
+  for (const auto& [outerRoot, unused] : outerRoots) {
+    css::MatchContext inner = context;
+    inner.scope = outerRoot;
+    uint32_t distance = 0;
+    for (const dom::Element* up = element; up; up = ParentElement(up), ++distance) {
+      if (scope.scopeStart() ? !css::MatchesAny(*scope.scopeStart(), up, inner) : up != implicit) continue;
+      if (outer >= 0 && outerRoot) {
+        bool within = false;
+        for (const dom::Element* x = up; x && !within; x = ParentElement(x)) within = x == outerRoot;
+        if (!within) continue;
+      }
+      bool limited = false;
+      if (scope.scopeEnd()) {
+        css::MatchContext end = inner;
+        end.scope = up;
+        for (const dom::Element* x = element; x && !limited; x = x == up ? nullptr : ParentElement(x)) limited = css::MatchesAny(*scope.scopeEnd(), x, end);
+      }
+      if (!limited) roots.push_back({up, distance});
+    }
+  }
+  return roots;
+}
+
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const {
   std::vector<uint32_t> candidates = any_;
   const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
@@ -84,27 +257,65 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   // (The selectors are numbered in the order of the rules: sorted, they are in cascade order, and a class twice on the element is one.)
   std::sort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-  const css::CssRule* asked = nullptr;
-  bool holds = false;
-  uint32_t last = UINT32_MAX;
+
+  std::unordered_map<int, bool> held;
+  const std::function<bool(int)> holds = [&](int group) {
+    if (group < 0) return true;
+    const auto found = held.find(group);
+    if (found != held.end()) return found->second;
+    const Group& g = groups_[static_cast<size_t>(group)];
+    const bool result = holds(g.outer) && container(*g.rule);
+    held.emplace(group, result);
+    return result;
+  };
+  std::unordered_map<int, Roots> scopes;
+  const auto rootsOf = [&](int group) -> const Roots& {
+    const auto found = scopes.find(group);
+    if (found != scopes.end()) return found->second;
+    return scopes.emplace(group, ScopeRoots(group, element, context)).first->second;
+  };
+
+  const size_t first = out.size();
+  std::vector<uint32_t> numbers;  // of what is in `out`, in rules_
+  const auto matched = [&](uint32_t number, css::Specificity specificity, uint32_t proximity) {
+    for (size_t i = numbers.size(); i-- > 0 && numbers[i] == number;) {
+      MatchedRule& same = out[first + i];
+      if (same.proximity != proximity) continue;
+      if (same.specificity < specificity) same.specificity = specificity;
+      return;
+    }
+    const Rule& rule = rules_[number];
+    numbers.push_back(number);
+    out.push_back({rule.rule, specificity, rule.layer, proximity});
+  };
   for (const uint32_t at : candidates) {
     const Selector& selector = selectors_[at];
-    if (!selector.compiled.Matches(element, context)) continue;
     const Rule& rule = rules_[selector.rule];
-    if (rule.container) {
-      if (asked != rule.container) {
-        asked = rule.container;
-        holds = container(*rule.container);
-      }
-      if (!holds) continue;
-    }
-    if (selector.rule == last) {
-      if (out.back().specificity < selector.specificity) out.back().specificity = selector.specificity;
+    if (rule.scope < 0) {
+      if (selector.compiled.Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
       continue;
     }
-    last = selector.rule;
-    out.push_back({rule.rule, selector.specificity, rule.layer});
+    for (const auto& [root, distance] : rootsOf(rule.scope)) {
+      css::MatchContext scoped = context;
+      scoped.scope = root;
+      if (selector.compiled.Matches(element, scoped) && holds(rule.container)) matched(selector.rule, selector.specificity, distance);
+    }
   }
+  if (bare_.empty()) return;
+  bool added = false;
+  for (const uint32_t number : bare_) {
+    const Rule& rule = rules_[number];
+    for (const auto& [root, distance] : rootsOf(rule.scope)) {
+      if (root != element || context.pseudoElement || !holds(rule.container)) continue;
+      matched(number, css::Specificity(), distance);
+      added = true;
+    }
+  }
+  if (!added) return;
+  std::vector<std::pair<uint32_t, MatchedRule>> ordered;
+  for (size_t i = 0; i < numbers.size(); ++i) ordered.push_back({numbers[i], out[first + i]});
+  std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  for (size_t i = 0; i < ordered.size(); ++i) out[first + i] = ordered[i].second;
 }
 
 }  // namespace solar::style

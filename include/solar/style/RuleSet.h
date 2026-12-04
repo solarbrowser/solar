@@ -8,40 +8,50 @@
 
 #include <cstdint>
 #include <functional>
-#include <memory>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "solar/css/MediaQuery.h"
 #include "solar/css/Selectors.h"
+#include "solar/style/Cascade.h"
 #include "solar/style/Selector.h"
 
 namespace solar::css {
 struct CssRule;
+struct CssStyleSheet;
 }
 
 namespace solar::style {
 
 struct MatchedRule {
-  const css::CssRule* rule;
+  const css::CssRule* rule;  // a style rule, or the declarations a rule has among its nested rules
   css::Specificity specificity;  // the highest of its selectors that matched
   int layer;
+  uint32_t proximity = UINT32_MAX;  // from the root of its @scope
 };
 
 // The style rules of a tree's sheets, compiled and put by what an element must have for them to be possible: its id, a class, its name.
-// Built from the rules with the conditions of their groups already settled, in cascade order. Rules with rules nested in them and @scope are not taken yet.
+// What the sheets and the environment alone decide (@media, @supports, @import, the order of the cascade layers) is settled here; what is a matter of the
+// element (@container, @scope) is asked when it is matched. @starting-style is not taken yet.
 class RuleSet {
  public:
-  RuleSet(const std::vector<css::CssRule*>& rules, const std::vector<int>& layers);
+  RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media);
 
-  // The rules that are for the element, in order. `container` says whether the condition of an @container rule holds for it.
+  // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
-  // Whether the rule is one of those this takes.
-  static bool Takes(const css::CssRule& rule);
 
  private:
+  // A @container or @scope around a rule, and the next one out.
+  struct Group {
+    const css::CssRule* rule;
+    int outer;  // in groups_, or -1
+  };
   struct Rule {
     const css::CssRule* rule;
-    const css::CssRule* container;  // the @container it is in, or null
+    int container;  // in groups_, or -1
+    int scope;      // in groups_, or -1
     int layer;
   };
   struct Selector {
@@ -49,12 +59,29 @@ class RuleSet {
     CompiledSelector compiled;
     css::Specificity specificity;
   };
-  void Add(const css::CssRule& rule, const css::CssRule* container, int layer);
+  // Where in the rules the walk is.
+  struct Place {
+    int layer;
+    int container = -1;
+    int scope = -1;
+    const css::CssRule* style = nullptr;  // the style rule around, for the declarations among its nested rules
+    std::string layerName;
+  };
+  struct Layers;
+  using Roots = std::vector<std::pair<const dom::Element*, uint32_t>>;  // each with how far it is from the element
 
+  void Walk(const std::vector<css::CssRule*>& rules, const Place& place, Layers& layers);
+  void Add(const css::CssRule& rule, const css::CssRule& selectors, const Place& place);
+  void AddBare(const css::CssRule& rule, const Place& place);
+  Roots ScopeRoots(int group, const dom::Element* element, const css::MatchContext& context) const;
+
+  const css::MediaEnvironment* media_ = nullptr;  // (while the sheets are walked)
+  std::vector<Group> groups_;
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;
   std::unordered_map<std::string_view, std::vector<uint32_t>> byId_, byClass_, byName_;  // into selectors_
   std::vector<uint32_t> any_;
+  std::vector<uint32_t> bare_;  // into rules_: declarations straight in an @scope, which are for its root and have no selector
 };
 
 }  // namespace solar::style
