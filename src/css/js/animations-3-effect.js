@@ -18,6 +18,7 @@
     scale: globalThis.__solarAnimScale,
     set: globalThis.__solarAnimSet,
     base: globalThis.__solarAnimComputed,
+    changed: globalThis.__solarAnimChanged,
     compute: globalThis.__solarAnimCompute,
     expand: globalThis.__solarAnimExpand,
     kind: globalThis.__solarAnimPropertyKind,
@@ -36,7 +37,7 @@
     interpolable: globalThis.__solarAnimInterpolable,
   };
   S.natives = natives;
-  for (const name of ['__solarAnimInterpolate', '__solarAnimAdd', '__solarAnimScale', '__solarAnimSet', '__solarAnimComputed', '__solarAnimCompute', '__solarAnimExpand', '__solarAnimPropertyKind', '__solarAuthorVersion', '__solarSheetsVersion', '__solarAnimOnFlush', '__solarAnimRead', '__solarAnimMentions', '__solarAnimLastRead', '__solarAnimStarting', '__solarAnimForget', '__solarAnimCandidates', '__solarAnimEpoch', '__solarAnimPseudoPossible', '__solarAnimOnWake', '__solarAnimInterpolable']) delete globalThis[name];
+  for (const name of ['__solarAnimInterpolate', '__solarAnimAdd', '__solarAnimScale', '__solarAnimSet', '__solarAnimComputed', '__solarAnimChanged', '__solarAnimCompute', '__solarAnimExpand', '__solarAnimPropertyKind', '__solarAuthorVersion', '__solarSheetsVersion', '__solarAnimOnFlush', '__solarAnimRead', '__solarAnimMentions', '__solarAnimLastRead', '__solarAnimStarting', '__solarAnimForget', '__solarAnimCandidates', '__solarAnimEpoch', '__solarAnimPseudoPossible', '__solarAnimOnWake', '__solarAnimInterpolable']) delete globalThis[name];
 
   // ---- Property names ----
 

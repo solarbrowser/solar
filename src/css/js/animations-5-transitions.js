@@ -207,11 +207,16 @@
         runMap.delete(property);
       }
     }
-    for (const [property, p] of params) {
+    // Where nothing animates the element, only what is not what it was at the last look has anything to start (see __solarAnimChanged). With animations about, every property
+    // is looked at, and what was kept for the comparison is let go: what was seen of them may be what an animation gave.
+    const animated = S.registry.has(el) || runMap.size > 0;
+    const names = animated ? (N.changed(el, pseudo || ''), params.keys()) : N.changed(el, pseudo || '', [...params.keys()]);
+    for (const property of names) {
+      const p = params.get(property);
       const after = S.afterChangeValue(el, pseudo, property);
       if (after === null || after === '') continue;
       // What an animation has hold of does not change with what is declared, so there is nothing to transition from.
-      if (after !== N.base(el, pseudo, property)) {
+      if (animated && after !== N.base(el, pseudo, property)) {
         seenMap.set(property, after);
         continue;
       }

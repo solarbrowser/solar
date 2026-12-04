@@ -66,6 +66,15 @@ Value Set(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+std::string ValueWithoutAnimations(Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo) {
+  // (Suppressing makes a style of its own to be built: not for an element animations give nothing.)
+  const bool suppress = EverAnimated(element);
+  if (suppress) SuppressAnimatedValues(true);
+  std::string value = ComputedValue(ctx, element, property, pseudo);
+  if (suppress) SuppressAnimatedValues(false);
+  return value;
+}
+
 // __solarAnimComputed(element, pseudo, property): the computed value without what animations give.
 Value Computed(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
@@ -74,10 +83,55 @@ Value Computed(Context& ctx, Value, qe::Args args, Value) {
   const PropertyDefinition* definition = FindProperty(property);
   if (!definition || IsShorthand(*definition)) return qe::Null();
   NoStyleFlush noFlush;
-  SuppressAnimatedValues(true);
-  const std::string value = ComputedValue(ctx, element, property, StringArg(ctx, args, 1));
-  SuppressAnimatedValues(false);
-  return qe::FromWtf8(ctx, value);
+  return qe::FromWtf8(ctx, ValueWithoutAnimations(ctx, element, property, StringArg(ctx, args, 1)));
+}
+
+// What each property that has a transition came to without animations when it was compared last, as a hash of the text: of the element and its pseudo-element.
+struct Compared {
+  uint64_t serial = 0;
+  std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> pseudos;
+};
+std::unordered_map<const dom::Element*, Compared>& ComparedValues() {
+  static std::unordered_map<const dom::Element*, Compared> compared;
+  return compared;
+}
+
+// __solarAnimChanged(element, pseudo, properties): those of the properties that are not what they were at the last call (all of them the first time), and what was kept
+// is theirs from here. Without properties, what was kept is let go. (An element with "transition: all" has five hundred of them, nearly all as they were at every change of
+// its style: each was two calls from the script.)
+Value Changed(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (!element || args.size() < 2) return qe::Null();
+  const std::string pseudo = StringArg(ctx, args, 1);
+  auto& compared = ComparedValues();
+  if (args.size() < 3 || !qe::IsObject(args[2])) {
+    const auto at = compared.find(element);
+    if (at != compared.end()) at->second.pseudos.erase(pseudo);
+    return qe::Null();
+  }
+  if (compared.size() > 20000) compared.clear();
+  Compared& kept = compared[element];
+  if (kept.serial != element->serial) kept = {element->serial, {}};
+  std::unordered_map<std::string, uint64_t>& before = kept.pseudos[pseudo];
+  std::unordered_map<std::string, uint64_t> now;
+  NoStyleFlush noFlush;
+  Value out = qe::NewArray(ctx);
+  const uint32_t length = qe::ToUint32(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, "length")));
+  for (uint32_t i = 0; i < length; ++i) {
+    const Value name = qe::Get(ctx, args[2], qe::FromWtf8(ctx, std::to_string(i)));
+    const std::string property = qe::ToWtf8(ctx, name);
+    const PropertyDefinition* definition = FindProperty(property);
+    if (!definition || IsShorthand(*definition)) {  // (a custom property, say: always looked at)
+      qe::ArrayPush(ctx, out, name);
+      continue;
+    }
+    const uint64_t hash = std::hash<std::string>()(ValueWithoutAnimations(ctx, element, property, pseudo));
+    const auto was = before.find(property);
+    if (was == before.end() || was->second != hash) qe::ArrayPush(ctx, out, name);
+    now.emplace(property, hash);
+  }
+  before = std::move(now);
+  return out;
 }
 
 // __solarAnimCompute(element, pseudo, property, text): the computed value the property would have for the element if it were declared as
@@ -140,6 +194,7 @@ Value Starting(Context& ctx, Value, qe::Args args, Value) {
 Value Forget(Context&, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
   if (element && element->rare) element->rare->lastRead.clear();
+  if (element) ComparedValues().erase(element);
   return qe::Undefined();
 }
 
@@ -309,6 +364,7 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimInterpolable", Interpolable, 1);
   qe::DefineGlobalFunction(ctx, "__solarAnimSet", Set, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimComputed", Computed, 3);
+  qe::DefineGlobalFunction(ctx, "__solarAnimChanged", Changed, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimExpand", Expand, 2);
   qe::DefineGlobalFunction(ctx, "__solarAnimCompute", Compute, 4);
   qe::DefineGlobalFunction(ctx, "__solarAnimOnFlush", OnFlush, 1);

@@ -408,6 +408,13 @@ void SetAnimatedValues(dom::Element* element, const std::string& pseudo, Animate
   NoteAnimatedStyleChange(sizing, itself);
 }
 
+bool EverAnimated(const dom::Element* element) {
+  for (dom::Element* e = const_cast<dom::Element*>(element); e; e = StyleParentOf(e)) {
+    if (e->animVersion != 0) return true;
+  }
+  return false;
+}
+
 const std::string* AnimatedValue(dom::Element* element, const std::string& pseudo, const std::string& property) {
   if (g_suppressed || !element) return nullptr;
   const auto& animated = element->AnimatedValuesInView();

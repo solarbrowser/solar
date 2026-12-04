@@ -26,6 +26,9 @@ void SetAnimatedValues(dom::Element* element, const std::string& pseudo, Animate
 void NoteSizingVerdict(bool containersChanged);
 // The value of the property that animations give, or null; always null while suppressed.
 const std::string* AnimatedValue(dom::Element* element, const std::string& pseudo, const std::string& property);
+// Whether an animation has ever given the element, or one it inherits from, a value: where none has, the computed values with and without animations are the same.
+// (One that had a value and lost it is not enough: some properties are given back without the style being made again.)
+bool EverAnimated(const dom::Element* element);
 // While suppressed computed styles are the ones without animations (the value an effect adds to or interpolates from).
 void SuppressAnimatedValues(bool suppressed);
 // Whether any element is being animated in a way that can change sizes (what a container query looks at).
