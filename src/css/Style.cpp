@@ -858,6 +858,9 @@ struct Gatherer {
           }
           break;
         case RuleKind::Style: {
+          // (The compare mode of the new style engine: what it takes of the rules that are looked at is read and checked against the CSSOM's: see style/Block.cpp.)
+          static const bool verifyStyle = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+          if (verifyStyle && rule->style) rule->style->items.Compiled();
           if (!rule->selectors || !rule->style) break;
           if (!collecting && mode == Mode::Own && keys.usable) {
             if (rule->quickState() == 0) WorkOutQuickKeys(*rule);

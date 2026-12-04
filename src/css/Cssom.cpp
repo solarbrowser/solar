@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include "solar/css/Cssom.h"
+#include "solar/style/Block.h"
 #include "solar/css/Descriptors.h"
 
 #include <functional>
@@ -199,6 +200,11 @@ bool CssDeclarations::Apply(const std::string& name, const std::string& text, bo
     if (important || !definition || !IsPositionTryProperty(definition->name)) return false;
   }
   return ApplyDeclaration(items, name, text, important);
+}
+
+const style::Block& DeclarationItems::Compiled() const {
+  if (!compiled_) compiled_ = style::Compile(vec());
+  return *compiled_;
 }
 
 // The declarations a block was given as text (see DeclarationItems): records of a letter for the priority, the name, \x1f, the value, apart by \x1e.
@@ -447,6 +453,7 @@ std::string CssDeclarations::Remove(Context& ctx, const std::string& propertyNam
 }
 
 void CssDeclarations::Changed(Context& ctx) {
+  items.Forget();
   if (ownerElement && !updatingAttribute) {
     // The style attribute is an attribute of the element: the change of it is that element's alone.
     updatingAttribute = true;
