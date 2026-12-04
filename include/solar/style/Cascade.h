@@ -41,6 +41,8 @@ class Cascade {
   void Add(PropertyId property, const void* declaration, const Precedence& precedence);
   void AddCustom(std::string_view name, const void* declaration, const Precedence& precedence);
   const void* Winner(PropertyId property) const;
+  // Of the winner of a property that has one.
+  const Precedence& PrecedenceOfWinner(PropertyId property) const { return slots_[property].precedence; }
   const void* CustomWinner(std::string_view name) const;
   size_t Count() const { return touched_.size() + custom_.size(); }
 

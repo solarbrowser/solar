@@ -10,6 +10,7 @@
 #include "solar/css/Style.h"
 #include "solar/style/Block.h"
 #include "solar/style/Cascade.h"
+#include "solar/style/Computed.h"
 #include "solar/style/RuleSet.h"
 #include "solar/style/Selector.h"
 #include "solar/css/Presentational.h"
@@ -713,6 +714,7 @@ std::vector<Offered>* g_offered = nullptr;
 bool g_offeringRule = false;
 bool g_ruleNotTaken = false;  // a rule the new rule set does not take yet gave something: the element is not compared
 // What the new rule set took for the element being gathered.
+std::unordered_map<const dom::Element*, std::pair<uint64_t, std::shared_ptr<const style::ComputedStyle>>> g_newStyles;
 struct NewMatches {
   const dom::Element* element = nullptr;
   std::vector<style::MatchedRule> rules;
@@ -3155,6 +3157,58 @@ void VerifyCascade(const dom::Element* element, const MatchContext& context, con
     if (!same && ++differ <= 20) std::fprintf(stderr, "STYLEVERIFY path <%s> %s: old \"%.80s\", new \"%.80s\"\n", element->localName.c_str(), text.c_str(), winner.entry->value.c_str(), mine.c_str());
   }
   if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY paths checked %ld, differ %ld\n", checked, differ);
+  // What won, kept for the computed values to be compared when the old engine works them out.
+  if (!context.pseudoElement) {
+    std::vector<style::Won> winners;
+    for (size_t i = 0; i < css::kPropertyDefinitionCount; ++i) {
+      if (const void* winner = cascade.Winner(static_cast<style::PropertyId>(i))) winners.push_back({static_cast<style::PropertyId>(i), *static_cast<const style::Declared*>(winner), cascade.PrecedenceOfWinner(static_cast<style::PropertyId>(i))});
+    }
+    const dom::Element* above = dom::AsElement(dom::ParentOf(element));
+    std::shared_ptr<const style::ComputedStyle> parent;
+    const auto found = above ? g_newStyles.find(above) : g_newStyles.end();
+    if (found != g_newStyles.end() && found->second.first == above->serial) parent = found->second.second;
+    if (g_newStyles.size() > 100000) g_newStyles.clear();
+    std::vector<style::CustomDeclared> custom;
+    for (const auto& [name, winner] : old) {
+      if (!name.starts_with("--")) continue;
+      if (const void* now = cascade.CustomWinner(name)) custom.push_back(*static_cast<const style::CustomDeclared*>(now));
+    }
+    std::sort(custom.begin(), custom.end(), [](const style::CustomDeclared& a, const style::CustomDeclared& b) { return a.name < b.name; });
+    if (!above || parent) g_newStyles[element] = {element->serial, std::make_shared<const style::ComputedStyle>(std::move(winners), std::move(custom), parent)};
+    else g_newStyles.erase(element);
+  }
+}
+
+void VerifyComputed(const dom::Element* element, const std::string& property, const std::string& expected) {
+  static long checked = 0, unknown = 0, differ = 0;
+  static std::map<std::string, std::pair<long, std::string>> differing, unknowns;
+  const auto found = g_newStyles.find(element);
+  if (found == g_newStyles.end() || found->second.first != element->serial || element->animVersion != 0) return;
+  const style::PropertyId id = style::PropertyIdOf(property);
+  if (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name) return;
+  ++checked;
+  const std::optional<style::Value> now = found->second.second->Get(id);
+  if (!now) {
+    ++unknown;
+    ++unknowns[property].first;
+    unknowns[property].second = found->second.second->Declaration(id);
+  } else if (now->Text() != expected) {
+    ++differ;
+    auto& entry = differing[property];
+    ++entry.first;
+    entry.second = "<" + std::string(element->localName) + "> old \"" + expected.substr(0, 40) + "\" new \"" + now->Text().substr(0, 40) + "\"";
+  }
+  if (checked % 20000 == 0) {
+    std::fprintf(stderr, "STYLEVERIFY computed checked %ld, not yet %ld, differ %ld\n", checked, unknown, differ);
+    const auto top = [](const char* what, const std::map<std::string, std::pair<long, std::string>>& map) {
+      std::vector<std::pair<long, std::string>> sorted;
+      for (const auto& e : map) sorted.push_back({e.second.first, e.first + " " + e.second.second});
+      std::sort(sorted.rbegin(), sorted.rend());
+      for (size_t i = 0; i < sorted.size() && i < 25; ++i) std::fprintf(stderr, "STYLEVERIFY %s %ld %s\n", what, sorted[i].first, sorted[i].second.c_str());
+    };
+    top("differs", differing);
+    top("unknown", unknowns);
+  }
 }
 
 void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string& pseudo) {
@@ -4089,7 +4143,12 @@ void NoteInitial(const PropertyDefinition& definition, const std::string& comput
   if (ContextFreeInitial(definition)) InitialComputed()[&definition] = computed;
 }
 
-std::string Resolver::Compute(dom::Element* element, const std::string& property, const std::string& pseudo) { return ComputeInner(element, property, pseudo); }
+std::string Resolver::Compute(dom::Element* element, const std::string& property, const std::string& pseudo) {
+  static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+  std::string result = ComputeInner(element, property, pseudo);
+  if (verify && element && pseudo.empty() && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo)) VerifyComputed(element, property, result);
+  return result;
+}
 
 std::string Resolver::ComputeInner(dom::Element* element, const std::string& property, const std::string& pseudo) {
   lastKind_ = "other";

@@ -1,0 +1,61 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "solar/style/Block.h"
+#include "solar/style/Cascade.h"
+#include "solar/css/Logical.h"
+
+namespace solar::style {
+
+// The computed style of an element: what won the cascade for it, and the style of the element it inherits from. A property is worked out from the typed values when it is asked;
+// what is not worked out yet answers nothing, rather than something else than the old engine says.
+struct Won {
+  PropertyId property = kNoProperty;
+  Declared declared;
+  Precedence precedence;  // (what a logical property and the physical one it is here are told apart by)
+};
+
+class ComputedStyle {
+ public:
+  // `winners` by property, sorted; `custom` the custom properties that won, by name, sorted.
+  ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent);
+
+  std::optional<Value> Get(PropertyId property) const;
+  // What is declared for the property, for the compare mode to say why it was not worked out.
+  std::string Declaration(PropertyId property) const;
+  // The size of the font in px, where it is known.
+  std::optional<double> FontSize() const;
+
+ private:
+  const Won* Find(PropertyId property) const;
+  const Declared* Winner(PropertyId property) const;
+  const ComputedStyle& Root() const;
+  std::optional<Value> Inherited(PropertyId property) const;
+  std::optional<Value> Initial(PropertyId property) const;
+  // The value of a custom property with its own var()s put in; none where there is none, `unknown` set where it is not worked out yet.
+  std::optional<css::ComponentValues> Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const;
+  // `tokens` with every var() put in; none where one has no value and no fallback.
+  std::optional<css::ComponentValues> Substitute(const css::ComponentValues& tokens, std::vector<std::string>& visiting, bool& unknown) const;
+  std::optional<Value> Computed(PropertyId property, const Value& specified) const;
+  std::optional<Value> ColorValue(PropertyId property, const Value& specified) const;
+
+  std::optional<css::WritingContext> Writing() const;
+
+  bool hasLogical_ = false;
+  std::vector<Won> winners_;
+  std::vector<CustomDeclared> custom_;
+  std::shared_ptr<const ComputedStyle> parent_;
+};
+
+}  // namespace solar::style
