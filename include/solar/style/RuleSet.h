@@ -30,6 +30,7 @@ struct MatchedRule {
   css::Specificity specificity;  // the highest of its selectors that matched
   int layer;
   uint32_t proximity = UINT32_MAX;  // from the root of its @scope
+  int context = 0;                  // further out (::part()) is more, further in (::slotted()) less
 };
 
 // The style rules of a tree's sheets, compiled and put by what an element must have for them to be possible: its id, a class, its name.
@@ -37,10 +38,16 @@ struct MatchedRule {
 // element (@container, @scope) is asked when it is matched. @starting-style is not taken yet.
 class RuleSet {
  public:
-  RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media);
+  // `unlayered` is the rank of what is in no layer and `layerBase` is added to the ranks of the layers: a shadow tree's rules for its host are below those
+  // around the host.
+  RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, int unlayered = kUnlayered, int layerBase = 0);
 
   // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
+  // The ::slotted() rules of the tree for an element assigned to `slot`; `context` is of that tree.
+  void MatchSlotted(const dom::Element* element, const dom::Element* slot, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
+  // The ::part() rules of the tree for an element that has the part names `names` in the shadow tree of `host`.
+  void MatchPart(const dom::Element* host, const std::vector<std::string>& names, const css::MatchContext& context, int distance, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
 
  private:
   // A @container or @scope around a rule, and the next one out.
@@ -59,6 +66,13 @@ class RuleSet {
     CompiledSelector compiled;
     css::Specificity specificity;
   };
+  // A selector that ends in ::slotted() or ::part(): what is before it, and its argument.
+  struct Reaching {
+    uint32_t rule;
+    css::ComplexSelector head;
+    std::string argument;
+    css::Specificity specificity;
+  };
   // Where in the rules the walk is.
   struct Place {
     int layer;
@@ -70,6 +84,7 @@ class RuleSet {
   struct Layers;
   using Roots = std::vector<std::pair<const dom::Element*, uint32_t>>;  // each with how far it is from the element
 
+  void Take(uint32_t number, css::Specificity specificity, int context, const std::function<bool(const css::CssRule&)>& container, uint32_t& last, std::vector<MatchedRule>& out) const;
   void Walk(const std::vector<css::CssRule*>& rules, const Place& place, Layers& layers);
   void Add(const css::CssRule& rule, const css::CssRule& selectors, const Place& place);
   void AddBare(const css::CssRule& rule, const Place& place);
@@ -77,6 +92,8 @@ class RuleSet {
 
   const css::MediaEnvironment* media_ = nullptr;  // (while the sheets are walked)
   std::vector<Group> groups_;
+  std::vector<Reaching> slotted_, parts_;
+  int unlayered_ = kUnlayered, layerBase_ = 0;
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;
   std::unordered_map<std::string_view, std::vector<uint32_t>> byId_, byClass_, byName_;  // into selectors_

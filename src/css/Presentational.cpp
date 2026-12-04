@@ -149,8 +149,36 @@ const dom::Element* AncestorTable(const dom::Element* e) {
 
 std::vector<DeclarationEntry> PresentationalHints(const dom::Element* element) {
   Hints h;
-  if (!element->IsHtml()) return h.out;
   const std::string& tag = element->localName;
+  // The width and height attributes of images and the like.
+  const bool svg = element->namespaceUri == dom::kSvgNamespace && tag == "svg";
+  if ((element->IsHtml() || svg) && (tag == "svg" || tag == "img" || tag == "video" || tag == "embed" || tag == "object" || tag == "iframe" || tag == "input")) {
+    for (const char* name : {"width", "height"}) {
+      const dom::Attr* attribute = element->FindAttribute("", name);
+      if (!attribute) continue;
+      if (tag == "input") {
+        const dom::Attr* type = element->FindAttribute("", "type");
+        std::string t = type ? type->Value() : "";
+        for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (t != "image") continue;
+      }
+      // "Rules for parsing dimension values": digits with a fraction, then a percent sign or nothing.
+      const std::string& text = attribute->Value();
+      size_t i = 0;
+      while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\f' || text[i] == '\r')) ++i;
+      const size_t start = i;
+      while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+      if (i == start) continue;
+      if (i < text.size() && text[i] == '.') {
+        ++i;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+      }
+      std::string number = text.substr(start, i - start);
+      if (number.back() == '.') number.pop_back();
+      h.Add(name, number + (i < text.size() && text[i] == '%' ? "%" : "px"));
+    }
+  }
+  if (!element->IsHtml()) return h.out;
   const auto dimension = [&](const char* attr, const char* property) {
     if (const std::string* v = Attr(element, attr)) {
       std::string out;

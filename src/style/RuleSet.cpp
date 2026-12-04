@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 
 #include "solar/css/Cssom.h"
 
@@ -74,13 +75,13 @@ struct RuleSet::Layers {
   }
 };
 
-RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) {
+RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, int unlayered, int layerBase) : unlayered_(unlayered), layerBase_(layerBase) {
   Layers layers;
   const auto walk = [&] {
     layers.anonymous = 0;
     for (const css::CssStyleSheet* sheet : sheets) {
       if (sheet->disabled || !css::MediaListMatches(sheet->media ? sheet->media->queries : std::vector<std::string>(), media)) continue;
-      Walk(sheet->rules, Place{kUnlayered}, layers);
+      Walk(sheet->rules, Place{unlayered_}, layers);
     }
   };
   media_ = &media;
@@ -90,6 +91,8 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
   rules_.clear();
   selectors_.clear();
   bare_.clear();
+  slotted_.clear();
+  parts_.clear();
   byId_.clear();
   byClass_.clear();
   byName_.clear();
@@ -142,7 +145,7 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         if (!rule->layerName().empty()) {
           inside.layerName = Layers::Child(place.layerName, rule->layerName() == "\x01" ? layers.Anonymous() : rule->layerName().str());
           layers.Name(inside.layerName);
-          inside.layer = layers.RankOf(inside.layerName);
+          inside.layer = layerBase_ + layers.RankOf(inside.layerName);
         }
         if (imported) Walk(imported->rules, inside, layers);
         break;
@@ -151,7 +154,7 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         Place inside = place;
         inside.layerName = Layers::Child(place.layerName, rule->name().empty() ? layers.Anonymous() : rule->name().str());
         layers.Name(inside.layerName);
-        inside.layer = layers.RankOf(inside.layerName);
+        inside.layer = layerBase_ + layers.RankOf(inside.layerName);
         Walk(rule->rules, inside, layers);
         break;
       }
@@ -184,6 +187,18 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
   rules_.push_back({&rule, place.container, place.scope, place.layer});
   for (const css::ComplexSelector& selector : *selectors.selectors) {
     if (selector.compounds.empty()) continue;
+    const std::vector<SimpleSelector>& last = selector.compounds.back().simples;
+    if (!last.empty() && last.back().kind == SimpleSelector::Kind::PseudoElement && (last.back().name == "slotted" || last.back().name == "part")) {
+      Reaching reaching{number, selector, last.back().value, css::SpecificityOf(selector)};
+      reaching.head.compounds.back().simples.pop_back();
+      if (reaching.head.compounds.back().simples.empty()) {
+        SimpleSelector universal;
+        universal.kind = SimpleSelector::Kind::Universal;
+        reaching.head.compounds.back().simples.push_back(universal);
+      }
+      (last.back().name == "slotted" ? slotted_ : parts_).push_back(std::move(reaching));
+      continue;
+    }
     const auto at = static_cast<uint32_t>(selectors_.size());
     selectors_.push_back({number, CompiledSelector(selector), css::SpecificityOf(selector)});
     // (By the rightmost compound: an id before a class before a name, as the rarer it is the fewer elements look at the selector.)
@@ -316,6 +331,63 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   for (size_t i = 0; i < numbers.size(); ++i) ordered.push_back({numbers[i], out[first + i]});
   std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
   for (size_t i = 0; i < ordered.size(); ++i) out[first + i] = ordered[i].second;
+}
+
+void RuleSet::MatchSlotted(const dom::Element* element, const dom::Element* slot, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container,
+                           std::vector<MatchedRule>& out) const {
+  // (The arguments of ::slotted() are the same few texts: each is parsed once.)
+  static std::unordered_map<std::string, std::optional<css::SelectorList>> arguments;
+  uint32_t last = UINT32_MAX;
+  for (const Reaching& reaching : slotted_) {
+    auto parsed = arguments.find(reaching.argument);
+    if (parsed == arguments.end()) parsed = arguments.emplace(reaching.argument, css::ParseSelectorList(reaching.argument)).first;
+    if (!parsed->second) continue;
+    // (The slot is what the rest of the selector is about; the argument is about the slotted element.)
+    if (!css::MatchesComplex(reaching.head, slot, context)) continue;
+    const css::ComplexSelector* argument = nullptr;
+    for (const css::ComplexSelector& selector : *parsed->second) {
+      if (selector.compounds.size() == 1 && css::MatchesComplex(selector, element, css::MatchContext())) {
+        argument = &selector;
+        break;
+      }
+    }
+    if (!argument) continue;
+    css::Specificity specificity = reaching.specificity;
+    const css::Specificity extra = css::SpecificityOf(*argument);
+    specificity.ids += extra.ids;
+    specificity.classes += extra.classes;
+    specificity.types += extra.types;
+    Take(reaching.rule, specificity, -1, container, last, out);
+  }
+}
+
+void RuleSet::MatchPart(const dom::Element* host, const std::vector<std::string>& names, const css::MatchContext& context, int distance, const std::function<bool(const css::CssRule&)>& container,
+                        std::vector<MatchedRule>& out) const {
+  uint32_t last = UINT32_MAX;
+  for (const Reaching& reaching : parts_) {
+    bool named = true;
+    const std::string& words = reaching.argument;
+    for (size_t start = words.find_first_not_of(" \t\n\r\f"); named && start != std::string::npos;) {
+      const size_t end = words.find_first_of(" \t\n\r\f", start);
+      named = std::find(names.begin(), names.end(), words.substr(start, end == std::string::npos ? end : end - start)) != names.end();
+      start = end == std::string::npos ? end : words.find_first_not_of(" \t\n\r\f", end);
+    }
+    if (named && css::MatchesComplex(reaching.head, host, context)) Take(reaching.rule, reaching.specificity, distance, container, last, out);
+  }
+}
+
+// (A rule of several selectors that matched is taken once, with the highest of them.)
+void RuleSet::Take(uint32_t number, css::Specificity specificity, int context, const std::function<bool(const css::CssRule&)>& container, uint32_t& last, std::vector<MatchedRule>& out) const {
+  const Rule& rule = rules_[number];
+  for (int group = rule.container; group >= 0; group = groups_[static_cast<size_t>(group)].outer) {
+    if (!container(*groups_[static_cast<size_t>(group)].rule)) return;
+  }
+  if (number == last) {
+    if (out.back().specificity < specificity) out.back().specificity = specificity;
+    return;
+  }
+  last = number;
+  out.push_back({rule.rule, specificity, rule.layer, UINT32_MAX, context});
 }
 
 }  // namespace solar::style
