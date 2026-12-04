@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <functional>
 #include "solar/css/Style.h"
+#include "solar/style/RuleSet.h"
 #include "solar/style/Selector.h"
 #include "solar/css/Presentational.h"
 #include "solar/css/Animation.h"
@@ -765,6 +766,9 @@ struct Gatherer {
     return layerBase + (found == ranks.end() ? 0 : found->second);
   }
 
+  // The compare mode of the new style engine: the author rules this element took, as the new rule set takes them.
+  std::vector<style::MatchedRule>* taken = nullptr;
+
   // Whether the selector, as the rules of the current mode read it, is for the element.
   bool Matches(const ComplexSelector& selector, Specificity& extra);
 
@@ -903,6 +907,7 @@ struct Gatherer {
           if (matched) {
             ++ruleSerial;
             for (const DeclarationEntry& entry : rule->style->items) Offer(entry, true, false, layer, best);
+            if (taken && !probing && !collecting && mode == Mode::Own && style::RuleSet::Takes(*rule)) taken->push_back({rule, best, layer});
           }
           // Rules nested in a style rule apply on their own selectors; its trailing declarations as it does.
           Rules(rule->rules, layer, matched ? &best : nullptr);
@@ -3004,6 +3009,41 @@ std::string ValidateStatsForDebug() {
   return buffer;
 }
 namespace {
+void VerifyRules(const FlatList& flat, size_t, dom::Element* element, const MatchContext& context, const std::vector<style::MatchedRule>& old) {
+  // (The set is made again when the list is another: told by the rules it holds, since an address is given again.)
+  static std::unordered_map<const FlatList*, std::pair<std::vector<CssRule*>, std::unique_ptr<style::RuleSet>>> sets;
+  static long checked = 0, differ = 0;
+  auto& entry = sets[&flat];
+  if (!entry.second || entry.first != flat.rules) {
+    if (sets.size() > 8) {
+      sets.clear();
+      return;
+    }
+    entry = {flat.rules, std::make_unique<style::RuleSet>(flat.rules, flat.layers)};
+  }
+  std::vector<style::MatchedRule> now;
+  entry.second->Match(element, context, [&](const CssRule& rule) {
+    Quanta::Context* asking = g_activeContext ? g_activeContext : (element->nodeDocument ? element->nodeDocument->context : nullptr);
+    return asking && ContainerRuleMatches(*asking, element, context.pseudoElement != nullptr, rule.prelude());
+  }, now);
+  ++checked;
+  bool same = now.size() == old.size();
+  for (size_t i = 0; same && i < now.size(); ++i) {
+    same = now[i].rule == old[i].rule && now[i].layer == old[i].layer && !(now[i].specificity < old[i].specificity) && !(old[i].specificity < now[i].specificity);
+  }
+  if (!same && ++differ <= 20) {
+    std::fprintf(stderr, "STYLEVERIFY rules <%s>%s: old %zu, new %zu", element->localName.c_str(), context.pseudoElement ? context.pseudoElement->c_str() : "", old.size(), now.size());
+    for (size_t i = 0; i < std::max(old.size(), now.size()); ++i) {
+      if (i < old.size() && i < now.size() && old[i].rule == now[i].rule) continue;
+      if (i < old.size()) std::fprintf(stderr, " | old has \"%s\"", old[i].rule->SelectorTextOf().c_str());
+      if (i < now.size()) std::fprintf(stderr, " | new has \"%s\"", now[i].rule->SelectorTextOf().c_str());
+      break;
+    }
+    std::fprintf(stderr, "\n");
+  }
+  if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY rule lists checked %ld, differ %ld\n", checked, differ);
+}
+
 void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string& pseudo) {
   if (style.built) return;
   style.built = true;
@@ -3205,7 +3245,14 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
       flat = entry->second.list;
     }
     if (flat) {
+      static const bool verifyRules = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+      std::vector<style::MatchedRule> old;
+      if (verifyRules && !gatherer.matchContext.host) gatherer.taken = &old;
       gatherer.FlatRules(*flat);
+      if (gatherer.taken) {
+        gatherer.taken = nullptr;
+        VerifyRules(*flat, flats.size(), element, gatherer.matchContext, old);
+      }
     } else {
       for (CssStyleSheet* sheet : sheets) {
         if (sheet->disabled || !MediaListMatches(sheet->media ? sheet->media->queries : std::vector<std::string>(), gatherer.media)) continue;
