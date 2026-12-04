@@ -67,6 +67,14 @@ bool LooksLikeIp(const std::string& name) {
   return name.find(':') != std::string::npos || name.find_first_not_of("0123456789.") == std::string::npos;
 }
 
+// (The name a certificate has is not written into since OpenSSL 4: it is made apart and given to it.)
+void SetCommonName(X509* certificate, const char* value) {
+  X509_NAME* name = X509_NAME_new();
+  X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(value), -1, -1, 0);
+  X509_set_subject_name(certificate, name);
+  X509_NAME_free(name);
+}
+
 }  // namespace
 
 TestPki::TestPki() {
@@ -76,9 +84,8 @@ TestPki::TestPki() {
   SetSerial(root);
   X509_gmtime_adj(X509_getm_notBefore(root), -86400L);
   X509_gmtime_adj(X509_getm_notAfter(root), 86400L * 365);
-  X509_NAME* name = X509_get_subject_name(root);
-  X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("solar test root"), -1, -1, 0);
-  X509_set_issuer_name(root, name);
+  SetCommonName(root, "solar test root");
+  X509_set_issuer_name(root, X509_get_subject_name(root));
   X509_set_pubkey(root, key);
   AddExtension(root, root, NID_basic_constraints, "critical,CA:TRUE");
   AddExtension(root, root, NID_key_usage, "critical,keyCertSign,cRLSign");
@@ -100,8 +107,7 @@ Identity TestPki::Issue(const std::vector<std::string>& names, int notBeforeDays
   SetSerial(certificate);
   X509_gmtime_adj(X509_getm_notBefore(certificate), 86400L * notBeforeDays);
   X509_gmtime_adj(X509_getm_notAfter(certificate), 86400L * notAfterDays);
-  X509_NAME_add_entry_by_txt(X509_get_subject_name(certificate), "CN", MBSTRING_ASC,
-                             reinterpret_cast<const unsigned char*>("solar test server"), -1, -1, 0);
+  SetCommonName(certificate, "solar test server");
   X509_set_issuer_name(certificate, X509_get_subject_name(root));
   X509_set_pubkey(certificate, key);
 
