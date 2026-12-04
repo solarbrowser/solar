@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "solar/dom/Node.h"
 #include "solar/style/Value.h"
 
 namespace solar::css {
@@ -24,6 +25,7 @@ struct Declared {
   PropertyId shorthand = kNoProperty;
   bool important = false;
   Value value;
+  dom::Name base;  // what a relative url() in the value is taken against
 };
 
 struct CustomDeclared {

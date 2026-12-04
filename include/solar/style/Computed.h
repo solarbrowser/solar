@@ -26,10 +26,20 @@ struct Won {
   Precedence precedence;  // (what a logical property and the physical one it is here are told apart by)
 };
 
+// The size of the font a keyword of font-size stands for; negative for another word.
+double FontSizeKeyword(const std::string& word);
+// A computed box-shadow or text-shadow in its one form: the color first (the current one where none is given), then `lengths` lengths.
+std::string NormalizeShadows(const std::string& text, size_t lengths, const std::string& currentColor);
+
+// What values come from outside the document.
+struct Environment {
+  double viewportWidth = 800, viewportHeight = 600;
+};
+
 class ComputedStyle {
  public:
   // `winners` by property, sorted; `custom` the custom properties that won, by name, sorted.
-  ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent);
+  ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment = {});
 
   std::optional<Value> Get(PropertyId property) const;
   // What is declared for the property, for the compare mode to say why it was not worked out.
@@ -47,12 +57,15 @@ class ComputedStyle {
   std::optional<css::ComponentValues> Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const;
   // `tokens` with every var() put in; none where one has no value and no fallback.
   std::optional<css::ComponentValues> Substitute(const css::ComponentValues& tokens, std::vector<std::string>& visiting, bool& unknown) const;
-  std::optional<Value> Computed(PropertyId property, const Value& specified) const;
+  std::optional<Value> Computed(PropertyId property, const Value& specified, const std::string& base) const;
   std::optional<Value> ColorValue(PropertyId property, const Value& specified) const;
+  // A value read by the grammar of its property, with the relative units and the colors in it worked out.
+  std::optional<Value> Matched(PropertyId property, const Value& specified, const std::string& base) const;
 
   std::optional<css::WritingContext> Writing() const;
 
   bool hasLogical_ = false;
+  Environment environment_;
   std::vector<Won> winners_;
   std::vector<CustomDeclared> custom_;
   std::shared_ptr<const ComputedStyle> parent_;

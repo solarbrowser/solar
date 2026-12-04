@@ -11,6 +11,7 @@
 #include "solar/css/Color.h"
 #include "solar/css/Logical.h"
 #include "solar/css/Shorthands.h"
+#include "solar/css/Syntax.h"
 #include "solar/css/Values.h"
 
 namespace solar::style {
@@ -20,6 +21,14 @@ namespace {
 PropertyId FontSizeProperty() {
   static const PropertyId id = PropertyIdOf("font-size");
   return id;
+}
+
+std::string Lowered(std::string_view text) {
+  std::string out(text);
+  for (char& c : out) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+  }
+  return out;
 }
 
 Value Pixels(double px) {
@@ -63,19 +72,137 @@ Value Number(double number) {
   return v;
 }
 
+// What the lengths in a value are relative to.
+struct Uses {
+  bool em = false, rem = false, currentColor = false, url = false, other = false;  // (other: of the font's own measures, the line's height, a container: not yet)
+};
+
+void FindUses(const css::ComponentValues& values, Uses& uses) {
+  for (const css::ComponentValue& value : values) {
+    if (value.kind != css::ComponentValue::Kind::Token) {
+      if (value.kind == css::ComponentValue::Kind::Function && Lowered(value.name) == "url") uses.url = true;
+      FindUses(value.children, uses);
+      continue;
+    }
+    if (value.token.type == css::Token::Type::Url) uses.url = true;
+    if (value.IsIdent() && Lowered(value.token.value) == "currentcolor") uses.currentColor = true;
+    if (value.token.type != css::Token::Type::Dimension) continue;
+    const std::string unit = Lowered(value.token.value);
+    static const std::string_view elsewhere[] = {"ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"};
+    if (unit == "em") uses.em = true;
+    else if (unit == "rem") uses.rem = true;
+    else if (std::find(std::begin(elsewhere), std::end(elsewhere), unit) != std::end(elsewhere)) uses.other = true;
+  }
+}
+
 }  // namespace
 
-ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent)
-    : winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
+double FontSizeKeyword(const std::string& word) {
+  static const std::pair<std::string_view, double> sizes[] = {{"xx-small", 9}, {"x-small", 10}, {"small", 13}, {"medium", 16}, {"large", 18}, {"x-large", 24}, {"xx-large", 32}, {"xxx-large", 48}};
+  for (const auto& [name, size] : sizes) {
+    if (name == word) return size;
+  }
+  return -1;
+}
+
+std::string NormalizeShadows(const std::string& text, size_t lengths, const std::string& currentColor) {
+  const css::ComponentValues values = css::Trimmed(css::ParseComponentValues(text));
+  if (values.size() == 1 && values[0].IsIdent()) return text;
+  std::string out;
+  for (const css::ComponentValues& layer : css::SplitOnCommas(values)) {
+    std::string color;
+    std::vector<std::string> parts;
+    bool inset = false;
+    for (const css::ComponentValue& v : layer) {
+      if (v.IsWhitespace()) continue;
+      if (v.IsIdent() && Lowered(v.token.value) == "inset") inset = true;
+      else if (v.kind == css::ComponentValue::Kind::Token && (v.token.type == css::Token::Type::Dimension || v.token.type == css::Token::Type::Number)) parts.push_back(css::Serialize(v));
+      else if (v.IsIdent() && Lowered(v.token.value) == "currentcolor") color = currentColor;
+      else color = css::Serialize(v);
+    }
+    if (color.empty()) color = currentColor;
+    while (parts.size() < lengths) parts.push_back("0px");
+    std::string piece = color;
+    for (const std::string& part : parts) piece += " " + part;
+    if (inset) piece += " inset";
+    out += (out.empty() ? "" : ", ") + piece;
+  }
+  return out;
+}
+
+std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& specified, const std::string& base) const {
+  const css::PropertyDefinition& definition = Definition(property);
+  const std::string_view name = definition.name;
+  const bool fontSize = property == FontSizeProperty();
+  const css::ComponentValues values = specified.tokens ? *specified.tokens : css::ParseComponentValues(specified.Text());
+  Uses uses;
+  FindUses(values, uses);
+  if (uses.other) return std::nullopt;
+  const bool shadow = name == "box-shadow" || name == "-webkit-box-shadow" || name == "text-shadow";
+  css::ComputeContext context;
+  context.viewportWidth = environment_.viewportWidth;
+  context.viewportHeight = environment_.viewportHeight;
+  // (In font-size itself an em, and a percentage, are of the size above.)
+  const std::optional<double> size = fontSize ? (parent_ ? parent_->FontSize() : std::optional<double>(16)) : FontSize();
+  if (size) context.fontSize = *size;
+  else if (uses.em || fontSize) return std::nullopt;
+  if (uses.rem) {
+    const std::optional<double> root = fontSize && !parent_ ? std::optional<double>(16) : Root().FontSize();
+    if (!root) return std::nullopt;
+    context.rootFontSize = *root;
+  }
+  if (uses.currentColor || shadow) {
+    static const PropertyId color = PropertyIdOf("color");
+    const std::optional<Value> current = Get(color);
+    if (!current) return std::nullopt;
+    context.currentColor = current->Text();
+  }
+  css::ValueMatch match;
+  css::SetValueBaseUrl(uses.url ? base : std::string());
+  const bool matched = css::MatchPropertyValue(definition, values, match, &context);
+  css::SetValueBaseUrl("");
+  if (!matched) return std::nullopt;
+  static const std::string_view opacities[] = {"opacity", "shape-image-threshold", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity"};
+  if (std::find(std::begin(opacities), std::end(opacities), name) != std::end(opacities) && match.normalized.size() == 1 && match.normalized[0].kind == css::ComponentValue::Kind::Token &&
+      match.normalized[0].token.type == css::Token::Type::Number) {
+    match.normalized[0].token.number = std::clamp(match.normalized[0].token.number, 0.0, 1.0);
+  }
+  // (A length alone is given as one: what stands on it, an em of the font's size, reads the number.)
+  if (match.normalized.size() == 1 && match.normalized[0].kind == css::ComponentValue::Kind::Token && match.normalized[0].token.type == css::Token::Type::Dimension && match.normalized[0].token.value == "px") {
+    return Pixels(match.normalized[0].token.number);
+  }
+  Value out;
+  out.kind = Value::Kind::Other;
+  if (shadow) out.tokens = std::make_shared<const css::ComponentValues>(css::ParseComponentValues(NormalizeShadows(css::SerializeValue(match.normalized), name == "text-shadow" ? 3 : 4, context.currentColor)));
+  else out.tokens = std::make_shared<const css::ComponentValues>(std::move(match.normalized));
+  return out;
+}
+
+ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment)
+    : environment_(environment), winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
   hasLogical_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& w) { return css::IsLogicalProperty(Definition(w.property).name); });
 }
 
 std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const {
+  // (What is above was worked out there, with a way of its own.)
+  const auto above = [&]() -> std::optional<css::ComponentValues> {
+    std::vector<std::string> theirs;
+    return parent_ ? parent_->Custom(name, theirs, unknown) : std::nullopt;
+  };
   const auto at = std::lower_bound(custom_.begin(), custom_.end(), name, [](const CustomDeclared& c, const std::string& n) { return c.name < n; });
-  if (at == custom_.end() || at->name != name) return parent_ ? parent_->Custom(name, visiting, unknown) : std::nullopt;
+  if (at == custom_.end() || at->name != name) return above();
   const css::ComponentValues& tokens = *at->tokens;
-  if (css::IsCssWideKeyword(tokens) || std::find(visiting.begin(), visiting.end(), name) != visiting.end() || visiting.size() > 32) {
-    unknown = true;  // (inherit and the rest on a custom property, and cycles: not yet)
+  if (css::IsCssWideKeyword(tokens)) {
+    const std::string word = Lowered(css::Serialize(css::Trimmed(tokens)));
+    if (word == "initial") return std::nullopt;
+    if (word == "inherit" || word == "unset") return above();
+    unknown = true;  // (revert and its kind: not yet)
+    return std::nullopt;
+  }
+  // (One that comes to itself has no value.)
+  if (std::find(visiting.begin(), visiting.end(), name) != visiting.end()) return std::nullopt;
+  if (visiting.size() > 32) {
+    unknown = true;
     return std::nullopt;
   }
   visiting.push_back(name);
@@ -136,8 +263,11 @@ std::optional<Value> ComputedStyle::Inherited(PropertyId property) const { retur
 
 std::optional<Value> ComputedStyle::Initial(PropertyId property) const {
   if (property == FontSizeProperty()) return Pixels(16);
-  const Value initial = ParseValue(property, css::ParseComponentValues(Definition(property).initial));
-  return initial.Valid() ? Computed(property, initial) : std::nullopt;
+  // (An initial value given in words only stays the word.)
+  const std::string text = css::InitialValueText(Definition(property));
+  if (text == "initial") return Word("initial");
+  const Value initial = ParseValue(property, css::ParseComponentValues(text));
+  return initial.Valid() ? Computed(property, initial, std::string()) : std::nullopt;
 }
 
 const Won* ComputedStyle::Find(PropertyId property) const {
@@ -220,7 +350,7 @@ std::optional<Value> ComputedStyle::Get(PropertyId property) const {
   if (wide == "revert" || wide == "revert-layer" || wide == "revert-rule") return std::nullopt;  // (not yet)
   if (wide == "inherit" || ((!declared || wide == "unset") && definition.inherited)) return Inherited(property);
   if (!declared || !wide.empty()) return Initial(property);
-  return Computed(property, specified);
+  return Computed(property, specified, declared->base.str());
 }
 
 std::optional<Value> ComputedStyle::ColorValue(PropertyId property, const Value& specified) const {
@@ -247,11 +377,11 @@ std::optional<Value> ComputedStyle::ColorValue(PropertyId property, const Value&
   return out;
 }
 
-std::optional<Value> ComputedStyle::Computed(PropertyId property, const Value& specified) const {
+std::optional<Value> ComputedStyle::Computed(PropertyId property, const Value& specified, const std::string& base) const {
   const css::PropertyDefinition& definition = Definition(property);
   const std::string_view name = definition.name;
   const bool fontSize = property == FontSizeProperty();
-  if (IsColorProperty(definition)) return ColorValue(property, specified);
+  if (IsColorProperty(definition) && (specified.kind == Value::Kind::Color || specified.kind == Value::Kind::Keyword)) return ColorValue(property, specified);
   if (name == "font-weight") {
     if (specified.kind == Value::Kind::Number) return specified;
     if (specified.kind != Value::Kind::Keyword) return std::nullopt;
@@ -294,23 +424,22 @@ std::optional<Value> ComputedStyle::Computed(PropertyId property, const Value& s
     if (specified.kind != Value::Kind::Dimension || specified.unit != Unit::Px || specified.number != static_cast<double>(static_cast<long>(specified.number))) return std::nullopt;
     return specified;
   }
-  const bool time = name == "transition-duration" || name == "transition-delay" || name == "animation-duration" || name == "animation-delay";
-  if (time && specified.kind == Value::Kind::Dimension && (specified.unit == Unit::S || specified.unit == Unit::Ms)) {
-    Value seconds = specified;
-    if (specified.unit == Unit::Ms) seconds.number /= 1000;
-    seconds.unit = Unit::S;
-    return seconds;
-  }
   if (name == "line-height" && specified.kind == Value::Kind::Percentage) {
     const std::optional<double> size = FontSize();
     return size ? std::optional<Value>(Pixels(*size * specified.number / 100)) : std::nullopt;
   }
   switch (specified.kind) {
     case Value::Kind::Keyword:
-      if (fontSize) return std::nullopt;  // (medium, larger: not yet)
+      if (fontSize) {
+        const std::string& word = KeywordText(specified.keyword);
+        if (const double size = FontSizeKeyword(word); size > 0) return Pixels(size);
+        const std::optional<double> above = parent_ ? parent_->FontSize() : std::optional<double>(16);
+        if (!above || (word != "larger" && word != "smaller")) return std::nullopt;
+        return Pixels(word == "larger" ? *above * 1.2 : *above / 1.2);
+      }
       return specified;
     case Value::Kind::Number:
-      return specified;
+      return Matched(property, specified, base);
     case Value::Kind::Percentage: {
       if (!fontSize) return specified;
       const std::optional<double> above = parent_ ? parent_->FontSize() : std::optional<double>(16);
@@ -318,40 +447,17 @@ std::optional<Value> ComputedStyle::Computed(PropertyId property, const Value& s
       return Pixels(*above * specified.number / 100);
     }
     case Value::Kind::Dimension: {
-      switch (specified.unit) {
-        case Unit::Px: return specified;
-        case Unit::In: return Pixels(specified.number * 96);
-        case Unit::Cm: return Pixels(specified.number * 96 / 2.54);
-        case Unit::Mm: return Pixels(specified.number * 96 / 25.4);
-        case Unit::Q: return Pixels(specified.number * 96 / 101.6);
-        case Unit::Pt: return Pixels(specified.number * 96 / 72);
-        case Unit::Pc: return Pixels(specified.number * 16);
-        case Unit::Em: {
-          // (An em of the size of the font is of the size above.)
-          const std::optional<double> size = fontSize ? (parent_ ? parent_->FontSize() : std::optional<double>(16)) : FontSize();
-          if (!size) return std::nullopt;
-          return Pixels(specified.number * *size);
-        }
-        case Unit::Rem: {
-          if (fontSize && !parent_) return Pixels(specified.number * 16);
-          const std::optional<double> size = Root().FontSize();
-          if (!size) return std::nullopt;
-          return Pixels(specified.number * *size);
-        }
-        default: return std::nullopt;
+      if (specified.unit == Unit::Px) return specified;
+      if (specified.unit == Unit::Em) {
+        const std::optional<double> size = fontSize ? (parent_ ? parent_->FontSize() : std::optional<double>(16)) : FontSize();
+        return size ? std::optional<Value>(Pixels(specified.number * *size)) : std::nullopt;
       }
+      return Matched(property, specified, base);
     }
     case Value::Kind::Color:
       return specified;
-    case Value::Kind::Other: {
-      // Lists of names and words, and of times given in seconds, compute to what is specified.
-      static const std::string_view asSpecified[] = {"font-family", "transition-property", "transition-timing-function", "transition-behavior", "animation-name",
-                                                     "transition-duration", "transition-delay", "animation-duration", "animation-delay", "animation-timing-function"};
-      if (std::find(std::begin(asSpecified), std::end(asSpecified), name) == std::end(asSpecified)) return std::nullopt;
-      const std::string text = specified.Text();
-      if (name != "font-family" && (Contains(text, "ms") || Contains(text, "("))) return std::nullopt;
-      return specified;
-    }
+    case Value::Kind::Other:
+      return Matched(property, specified, base);
     case Value::Kind::Invalid:
     case Value::Kind::Wide:
     case Value::Kind::Pending:

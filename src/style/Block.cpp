@@ -43,6 +43,7 @@ std::shared_ptr<const Block> Compile(const std::vector<css::DeclarationEntry>& e
     declared.property = PropertyIdOf(entry.name);
     if (declared.property == kNoProperty) continue;
     declared.important = entry.important;
+    declared.base = entry.base;
     if (!entry.pendingShorthand.empty()) {
       declared.shorthand = PropertyIdOf(entry.pendingShorthand.str());
       declared.value.kind = Value::Kind::Pending;

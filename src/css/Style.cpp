@@ -3174,7 +3174,7 @@ void VerifyCascade(const dom::Element* element, const MatchContext& context, con
       if (const void* now = cascade.CustomWinner(name)) custom.push_back(*static_cast<const style::CustomDeclared*>(now));
     }
     std::sort(custom.begin(), custom.end(), [](const style::CustomDeclared& a, const style::CustomDeclared& b) { return a.name < b.name; });
-    if (!above || parent) g_newStyles[element] = {element->serial, std::make_shared<const style::ComputedStyle>(std::move(winners), std::move(custom), parent)};
+    if (!above || parent) g_newStyles[element] = {element->serial, std::make_shared<const style::ComputedStyle>(std::move(winners), std::move(custom), parent, style::Environment{CurrentMediaEnvironment().width, CurrentMediaEnvironment().height})};
     else g_newStyles.erase(element);
   }
 }
@@ -3852,12 +3852,6 @@ std::optional<std::string> Resolver::Custom(dom::Element* element, const std::st
 
 // ---- Computing ----
 
-double FontSizeKeyword(const std::string& word) {
-  static const std::map<std::string, double> sizes = {{"xx-small", 9}, {"x-small", 10}, {"small", 13}, {"medium", 16}, {"large", 18}, {"x-large", 24}, {"xx-large", 32}, {"xxx-large", 48}};
-  const auto found = sizes.find(word);
-  return found == sizes.end() ? -1 : found->second;
-}
-
 double ParsePx(const std::string& text) {
   const ComponentValues v = Trimmed(ParseComponentValues(text));
   if (v.size() == 1 && v[0].kind == Cv::Kind::Token && v[0].token.type == T::Dimension) return v[0].token.number;
@@ -4252,31 +4246,6 @@ std::string Resolver::ComputeInner(dom::Element* element, const std::string& pro
 }
 
 // The computed value of a shadow list: each shadow as color, offsets, blur (and spread, for a box), then inset, nothing left out.
-std::string NormalizeShadows(const std::string& text, size_t lengths, const std::string& currentColor) {
-  const ComponentValues values = Trimmed(ParseComponentValues(text));
-  if (values.size() == 1 && values[0].IsIdent()) return text;
-  std::string out;
-  for (const ComponentValues& layer : SplitOnCommas(values)) {
-    std::string color;
-    std::vector<std::string> parts;
-    bool inset = false;
-    for (const ComponentValue& v : layer) {
-      if (v.IsWhitespace()) continue;
-      if (v.IsIdent() && Lower(v.token.value) == "inset") inset = true;
-      else if (v.kind == ComponentValue::Kind::Token && (v.token.type == T::Dimension || v.token.type == T::Number)) parts.push_back(Serialize({v}));
-      else if (v.IsIdent() && Lower(v.token.value) == "currentcolor") color = currentColor;
-      else color = Serialize({v});
-    }
-    if (color.empty()) color = currentColor;
-    while (parts.size() < lengths) parts.push_back("0px");
-    std::string piece = color;
-    for (const std::string& part : parts) piece += " " + part;
-    if (inset) piece += " inset";
-    out += (out.empty() ? "" : ", ") + piece;
-  }
-  return out;
-}
-
 std::string Resolver::Finish(dom::Element* element, const std::string& property, const PropertyDefinition& definition, const std::string& specified, ComputeContext& context, const std::string& pseudo) {
   std::string text = specified;
   if (text == "initial") text = InitialValueText(definition);
@@ -4315,7 +4284,7 @@ std::string Resolver::Finish(dom::Element* element, const std::string& property,
   if (property == "font-size") {
     if (values.size() == 1 && values[0].IsIdent()) {
       const std::string word = Lower(values[0].token.value);
-      if (const double size = FontSizeKeyword(word); size > 0) return FormatNumber(size) + "px";
+      if (const double size = style::FontSizeKeyword(word); size > 0) return FormatNumber(size) + "px";
       if (word == "larger") return FormatNumber(context.fontSize * 1.2) + "px";
       if (word == "smaller") return FormatNumber(context.fontSize / 1.2) + "px";
     }
@@ -4413,8 +4382,8 @@ std::string Resolver::Finish(dom::Element* element, const std::string& property,
   if (opacities.count(property) && match.normalized.size() == 1 && match.normalized[0].kind == Cv::Kind::Token && match.normalized[0].token.type == T::Number) {
     match.normalized[0].token.number = std::max(0.0, std::min(1.0, match.normalized[0].token.number));
   }
-  if (property == "box-shadow" || property == "-webkit-box-shadow") return remember(NormalizeShadows(TextOfComputed(match), 4, context.currentColor));
-  if (property == "text-shadow") return remember(NormalizeShadows(TextOfComputed(match), 3, context.currentColor));
+  if (property == "box-shadow" || property == "-webkit-box-shadow") return remember(style::NormalizeShadows(TextOfComputed(match), 4, context.currentColor));
+  if (property == "text-shadow") return remember(style::NormalizeShadows(TextOfComputed(match), 3, context.currentColor));
   return remember(TextOfComputed(match));
 }
 
