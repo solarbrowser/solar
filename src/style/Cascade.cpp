@@ -18,6 +18,17 @@ bool Precedence::Beats(const Precedence& other) const {
   return order > other.order;
 }
 
+Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, css::Specificity specificity, uint32_t order) {
+  Precedence p;
+  // Normal: user agent, author; important: author, user agent. Layers reverse for important declarations.
+  p.origin = important ? (author ? 2 : 3) : (author ? 1 : 0);
+  p.layer = important ? (layer == kUnlayered ? -1 : 1000000 - layer) : layer;
+  if (attached) p.layer = 0x7FFFFFFF;  // (what is on the element comes before the layers are looked at)
+  p.specificity = attached ? css::Specificity{1000000, 0, 0} : specificity;
+  p.order = order;
+  return p;
+}
+
 Cascade::Cascade() : slots_(css::kPropertyDefinitionCount) {}
 
 void Cascade::Clear() {

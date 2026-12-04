@@ -27,6 +27,10 @@ struct Precedence {
   bool Beats(const Precedence& other) const;
 };
 
+// Of a declaration of a rule or a style attribute: `layer` is the rank of its layer (css's unlayered is the greatest), `order` counts the declarations as they come.
+Precedence PrecedenceOf(bool author, bool important, bool attached, int layer, css::Specificity specificity, uint32_t order);
+inline constexpr int kUnlayered = 0x3FFFFFFF;
+
 // The declarations that win for an element, by the number of the property. Only the winner is kept: what wants what lost to it (revert, revert-layer) goes through the
 // rules again. One is used for element after element: what it holds is let go of by Clear, the room stays.
 class Cascade {

@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <functional>
 #include "solar/css/Style.h"
+#include "solar/style/Block.h"
 #include "solar/style/Cascade.h"
 #include "solar/style/RuleSet.h"
 #include "solar/style/Selector.h"
@@ -706,8 +707,17 @@ bool NoFlatRules() {
 struct Offered {
   const DeclarationEntry* entry;
   style::Precedence precedence;
+  bool ofRule;  // of a style rule of the page or of the user agent: the new path finds these itself
 };
 std::vector<Offered>* g_offered = nullptr;
+bool g_offeringRule = false;
+bool g_ruleNotTaken = false;  // a rule the new rule set does not take yet gave something: the element is not compared
+// What the new rule set took for the element being gathered.
+struct NewMatches {
+  const dom::Element* element = nullptr;
+  std::vector<style::MatchedRule> rules;
+};
+NewMatches g_newMatches;
 
 struct Gatherer {
   dom::Element* element;
@@ -798,7 +808,8 @@ struct Gatherer {
     candidate.origin = entry.important ? (author ? 2 : 3) : (author ? 1 : 0);
     candidate.layer = entry.important ? (layer == kUnlayered ? -1 : 1000000 - layer) : layer;
     if (inlineStyle) candidate.layer = INT_MAX;  // element-attached styles come before the layers are looked at
-    if (g_offered) g_offered->push_back({&entry, {candidate.origin, candidate.context, candidate.layer, candidate.specificity, candidate.proximity, candidate.order}});
+    if (g_offered && mode != Mode::Own) g_ruleNotTaken = true;  // (::slotted() and ::part())
+    if (g_offered) g_offered->push_back({&entry, {candidate.origin, candidate.context, candidate.layer, candidate.specificity, candidate.proximity, candidate.order}, g_offeringRule});
     Winner& slot = winners.Slot(entry.name);
     if (Beats(candidate, slot)) {
       candidate.rest = std::move(slot.rest);
@@ -868,6 +879,7 @@ struct Gatherer {
         case RuleKind::NestedDeclarations:
           if (outer && rule->style) {
             ++ruleSerial;
+            if (g_offered && !probing) g_ruleNotTaken = true;
             for (const DeclarationEntry& entry : rule->style->items) Offer(entry, true, false, layer, *outer);
           }
           break;
@@ -915,7 +927,10 @@ struct Gatherer {
           }
           if (matched) {
             ++ruleSerial;
+            if (g_offered && !probing && !style::RuleSet::Takes(*rule)) g_ruleNotTaken = true;
+            g_offeringRule = true;
             for (const DeclarationEntry& entry : rule->style->items) Offer(entry, true, false, layer, best);
+            g_offeringRule = false;
             if (taken && !probing && !collecting && mode == Mode::Own && style::RuleSet::Takes(*rule)) taken->push_back({rule, best, layer});
           }
           // Rules nested in a style rule apply on their own selectors; its trailing declarations as it does.
@@ -3040,6 +3055,7 @@ void VerifyRules(const FlatList& flat, size_t, dom::Element* element, const Matc
   for (size_t i = 0; same && i < now.size(); ++i) {
     same = now[i].rule == old[i].rule && now[i].layer == old[i].layer && !(now[i].specificity < old[i].specificity) && !(old[i].specificity < now[i].specificity);
   }
+  g_newMatches = {element, now};
   if (!same && ++differ <= 20) {
     std::fprintf(stderr, "STYLEVERIFY rules <%s>%s: old %zu, new %zu", element->localName.c_str(), context.pseudoElement ? context.pseudoElement->c_str() : "", old.size(), now.size());
     for (size_t i = 0; i < std::max(old.size(), now.size()); ++i) {
@@ -3053,35 +3069,92 @@ void VerifyRules(const FlatList& flat, size_t, dom::Element* element, const Matc
   if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY rule lists checked %ld, differ %ld\n", checked, differ);
 }
 
-// The new cascade given what the old one was given: for each property the same declaration has to win. (What the old one took out afterwards, as for revert, is not asked.)
-void VerifyCascade(const dom::Element* element, const std::vector<Offered>& offered, const Cascade& old) {
+// The new path from the rules on: what the new rule set took, the user agent's rules compiled and matched by the new matcher, each rule's block, into the new cascade; and
+// for what no rule says (the style attribute, the attributes of old HTML), what the old engine made of it. For each property the same has to win.
+struct UserAgentCompiled {
+  std::vector<style::CompiledSelector> selectors;
+  std::vector<Specificity> specificities;
+  std::shared_ptr<const style::Block> block;
+};
+
+const std::vector<UserAgentCompiled>& CompiledUserAgent() {
+  static const std::vector<UserAgentCompiled> rules = [] {
+    std::vector<UserAgentCompiled> out;
+    for (const UserAgentRule& rule : UserAgentRules()) {
+      UserAgentCompiled one;
+      for (const ComplexSelector& selector : rule.selectors) {
+        one.selectors.emplace_back(selector);
+        one.specificities.push_back(SpecificityOf(selector));
+      }
+      one.block = style::Compile(rule.declarations);
+      out.push_back(std::move(one));
+    }
+    return out;
+  }();
+  return rules;
+}
+
+// The same thing said: the property, its priority and the value as it would be written.
+bool SameDeclared(const style::Declared& now, const DeclarationEntry& old) {
+  if (now.important != old.important) return false;
+  if (!old.pendingShorthand.empty()) return now.shorthand == style::PropertyIdOf(old.pendingShorthand.str()) && now.value.Text() == SerializeValue(ParseComponentValues(old.pendingText.str()));
+  const std::string text = now.value.Text();
+  return text == old.value || text == SerializeValue(ParseComponentValues(old.value));
+}
+
+void VerifyCascade(const dom::Element* element, const MatchContext& context, const std::vector<Offered>& offered, const Cascade& old) {
   static style::Cascade cascade;
   static long checked = 0, differ = 0;
+  if (g_newMatches.element != element || g_ruleNotTaken) return;
+  g_newMatches.element = nullptr;
   cascade.Clear();
-  for (const Offered& o : offered) {
-    if (o.entry->name.starts_with("--")) {
-      cascade.AddCustom(o.entry->name, o.entry, o.precedence);
-      continue;
+  uint32_t order = 0;
+  std::unordered_map<std::string_view, const style::CustomDeclared*> unused;
+  const auto add = [&](const style::Block& block, bool author, int layer, Specificity specificity) {
+    for (const style::Declared& declared : block.longhands) {
+      cascade.Add(declared.property, &declared, style::PrecedenceOf(author, declared.important, false, layer, specificity, ++order));
     }
-    const style::PropertyId property = style::PropertyIdOf(o.entry->name);
-    if (property != style::kNoProperty) cascade.Add(property, o.entry, o.precedence);
+    for (const style::CustomDeclared& custom : block.custom) cascade.AddCustom(custom.name, &custom, style::PrecedenceOf(author, custom.important, false, layer, specificity, ++order));
+  };
+  for (const UserAgentCompiled& rule : CompiledUserAgent()) {
+    Specificity best;
+    bool matched = false;
+    for (size_t i = 0; i < rule.selectors.size(); ++i) {
+      if (!rule.selectors[i].Matches(element, context)) continue;
+      if (!matched || best < rule.specificities[i]) best = rule.specificities[i];
+      matched = true;
+    }
+    if (matched) add(*rule.block, false, style::kUnlayered, best);
+  }
+  for (const style::MatchedRule& matched : g_newMatches.rules) add(matched.rule->style->items.Compiled(), true, matched.layer, matched.specificity);
+  // (What no rule says, as the old engine made it.)
+  std::vector<std::shared_ptr<const style::Block>> extra;
+  for (const Offered& o : offered) {
+    if (o.ofRule) continue;
+    extra.push_back(style::Compile({*o.entry}));
+    for (const style::Declared& declared : extra.back()->longhands) cascade.Add(declared.property, &declared, o.precedence);
+    for (const style::CustomDeclared& custom : extra.back()->custom) cascade.AddCustom(custom.name, &custom, o.precedence);
   }
   ++checked;
   for (const auto& [name, winner] : old) {
+    if (!winner.entry) continue;
     const std::string text(name);
-    const void* now = text.starts_with("--") ? cascade.CustomWinner(name) : nullptr;
-    if (!text.starts_with("--")) {
+    bool same = true;
+    std::string mine = "(none)";
+    if (text.starts_with("--")) {
+      const auto* now = static_cast<const style::CustomDeclared*>(cascade.CustomWinner(name));
+      same = now && now->important == winner.entry->important && SerializeValue(*now->tokens) == SerializeValue(ParseComponentValues(winner.entry->value));
+      if (now) mine = SerializeValue(*now->tokens);
+    } else {
       const style::PropertyId property = style::PropertyIdOf(name);
       if (property == style::kNoProperty) continue;
-      now = cascade.Winner(property);
+      const auto* now = static_cast<const style::Declared*>(cascade.Winner(property));
+      same = now && SameDeclared(*now, *winner.entry);
+      if (now) mine = now->value.Text();
     }
-    // (Two names of one property -- a legacy one and the one it is another name of, as "all" writes both -- are one here and two there: the same said twice.)
-    const DeclarationEntry* mine = static_cast<const DeclarationEntry*>(now);
-    if (winner.entry && (!mine || mine->value != winner.entry->value || mine->important != winner.entry->important || mine->pendingText.str() != winner.entry->pendingText.str()) && ++differ <= 20) {
-      std::fprintf(stderr, "STYLEVERIFY cascade <%s> %s: old \"%s\", new \"%s\"\n", element->localName.c_str(), text.c_str(), winner.entry->value.c_str(), mine ? mine->value.c_str() : "(none)");
-    }
+    if (!same && ++differ <= 20) std::fprintf(stderr, "STYLEVERIFY path <%s> %s: old \"%.80s\", new \"%.80s\"\n", element->localName.c_str(), text.c_str(), winner.entry->value.c_str(), mine.c_str());
   }
-  if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY cascades checked %ld, differ %ld\n", checked, differ);
+  if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY paths checked %ld, differ %ld\n", checked, differ);
 }
 
 void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string& pseudo) {
@@ -3095,6 +3168,9 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
   std::vector<Offered> offered;
   std::vector<Offered>* const offeredOfOuter = g_offered;
   g_offered = verifyCascade ? &offered : nullptr;
+  const bool notTakenOfOuter = g_ruleNotTaken;
+  g_ruleNotTaken = false;
+  g_newMatches.element = nullptr;
   dom::Node* root = dom::ShadowIncludingRoot(element);
   MatchContext matchContext;
   matchContext.pseudoElement = pseudo.empty() ? nullptr : &pseudo;
@@ -3131,7 +3207,9 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     }
     if (matched) {
       ++gatherer.ruleSerial;
+      g_offeringRule = true;
       for (const DeclarationEntry& entry : rule.declarations) gatherer.Offer(entry, false, false, kUnlayered, best);
+      g_offeringRule = false;
     }
   }
   // What the content blocker hides (the lists' cosmetic rules): important, and of the user agent, so no rule of the page wins over it.
@@ -3463,7 +3541,8 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     for (const DeclarationEntry& entry : style.storage.back()) gatherer.Offer(entry, true, true, kUnlayered, Specificity{});
   }
   g_offered = offeredOfOuter;
-  if (verifyCascade) VerifyCascade(element, offered, style.cascade);
+  if (verifyCascade) VerifyCascade(element, gatherer.matchContext, offered, style.cascade);
+  g_ruleNotTaken = notTakenOfOuter;
   style.has = TakeHasUse();
   SetHasSubject(subjectOfOuter);
   MergeHasUse(hasOfOuter);
