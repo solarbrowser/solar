@@ -1,0 +1,158 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+#include "solar/style/Selector.h"
+
+#include <memory>
+
+namespace solar::style {
+
+namespace {
+
+using css::SimpleSelector;
+
+uint32_t HashOf(std::string_view text) {
+  uint32_t h = 2166136261u;
+  for (const char c : text) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+  return h;
+}
+
+bool IsSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'; }
+
+const dom::Element* ParentElement(const dom::Element* element) {
+  const dom::Node* parent = dom::ParentOf(element);
+  return parent && parent->IsElement() ? static_cast<const dom::Element*>(parent) : nullptr;
+}
+
+const dom::Element* PreviousElement(const dom::Element* element) {
+  for (const dom::Node* node = dom::PreviousSiblingOf(element); node; node = dom::PreviousSiblingOf(node)) {
+    if (node->IsElement()) return static_cast<const dom::Element*>(node);
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+const ElementAtoms& AtomsOf(const dom::Element* element) {
+  dom::Element* owner = const_cast<dom::Element*>(element);
+  const uint32_t version = element->VersionsInView().attr;
+  if (owner->styleAtoms && owner->styleAtoms->version == version) return *owner->styleAtoms;
+  if (!owner->styleAtoms) owner->styleAtoms = std::make_shared<ElementAtoms>();
+  ElementAtoms& atoms = *owner->styleAtoms;
+  atoms.version = version;
+  const dom::Attr* id = element->FindAttribute("", "id");
+  atoms.hasId = id != nullptr;
+  atoms.id = id ? id->Value() : std::string();
+  const dom::Attr* classes = element->FindAttribute("", "class");
+  atoms.classes = classes ? classes->Value() : std::string();
+  atoms.list.clear();
+  for (size_t i = 0; i < atoms.classes.size();) {
+    while (i < atoms.classes.size() && IsSpace(atoms.classes[i])) ++i;
+    const size_t start = i;
+    while (i < atoms.classes.size() && !IsSpace(atoms.classes[i])) ++i;
+    if (i > start) atoms.list.push_back({HashOf(std::string_view(atoms.classes).substr(start, i - start)), static_cast<uint32_t>(start), static_cast<uint32_t>(i - start)});
+  }
+  return atoms;
+}
+
+CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector) {
+  for (const css::CompoundSelector& compound : selector.compounds) {
+    const auto begin = static_cast<uint16_t>(tests_.size());
+    for (const SimpleSelector& simple : compound.simples) {
+      Test test;
+      test.simple = &simple;
+      const bool anyNamespace = !simple.namespaceUri && !simple.namespaceName;
+      if (simple.kind == SimpleSelector::Kind::Class) {
+        test.code = Test::Code::Class;
+        test.hash = HashOf(simple.name.str());
+      } else if (simple.kind == SimpleSelector::Kind::Id) {
+        test.code = Test::Code::Id;
+      } else if (simple.kind == SimpleSelector::Kind::Universal && anyNamespace) {
+        test.code = Test::Code::Universal;
+      } else if (simple.kind == SimpleSelector::Kind::Type && anyNamespace) {
+        test.code = Test::Code::Type;
+        std::string lowered = simple.name.str();
+        for (char& c : lowered) {
+          if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        }
+        test.lowered = dom::Name(lowered);
+      }
+      tests_.push_back(test);
+    }
+    compounds_.push_back({begin, static_cast<uint16_t>(tests_.size())});
+  }
+  if (!selector.compounds.empty()) {
+    for (const SimpleSelector& simple : selector.compounds.back().simples) endsInPseudoElement_ = endsInPseudoElement_ || simple.kind == SimpleSelector::Kind::PseudoElement;
+  }
+}
+
+bool CompiledSelector::Matches(const dom::Element* element, const css::MatchContext& context) const {
+  // (The rules of a shadow tree see their host as no other rules do: not here yet.)
+  if (context.host || compounds_.empty()) return css::MatchesComplex(*source_, element, context);
+  if (endsInPseudoElement_ != (context.pseudoElement != nullptr)) return false;
+  return MatchesFrom(compounds_.size() - 1, element, context);
+}
+
+bool CompiledSelector::MatchesFrom(size_t index, const dom::Element* element, const css::MatchContext& context) const {
+  const Compound& compound = compounds_[index];
+  for (size_t i = compound.begin; i < compound.end; ++i) {
+    const Test& test = tests_[i];
+    switch (test.code) {
+      case Test::Code::Universal: continue;
+      case Test::Code::Type: {
+        const bool html = element->IsHtml() && element->nodeDocument && element->nodeDocument->isHtml;
+        if (!(element->localName == (html ? test.lowered : test.simple->name))) return false;
+        continue;
+      }
+      case Test::Code::Class: {
+        if (context.quirks) break;
+        const ElementAtoms& atoms = AtomsOf(element);
+        const std::string& name = test.simple->name.str();
+        bool found = false;
+        for (const ElementAtoms::Class& c : atoms.list) {
+          if (c.hash == test.hash && c.length == name.size() && atoms.classes.compare(c.start, c.length, name) == 0) {
+            found = true;
+            break;
+          }
+        }
+        if (!found) return false;
+        continue;
+      }
+      case Test::Code::Id: {
+        if (context.quirks) break;
+        const ElementAtoms& atoms = AtomsOf(element);
+        if (!atoms.hasId || atoms.id != test.simple->name.str()) return false;
+        continue;
+      }
+      case Test::Code::Other: break;
+    }
+    if (!css::MatchesSimpleSelector(*test.simple, element, context)) return false;
+  }
+  if (index == 0) return true;
+  switch (source_->combinators[index - 1]) {
+    case css::Combinator::Descendant:
+      for (const dom::Element* up = ParentElement(element); up; up = ParentElement(up)) {
+        if (MatchesFrom(index - 1, up, context)) return true;
+      }
+      return false;
+    case css::Combinator::Child: {
+      const dom::Element* parent = ParentElement(element);
+      return parent && MatchesFrom(index - 1, parent, context);
+    }
+    case css::Combinator::NextSibling: {
+      const dom::Element* before = PreviousElement(element);
+      return before && MatchesFrom(index - 1, before, context);
+    }
+    case css::Combinator::SubsequentSibling:
+      for (const dom::Element* before = PreviousElement(element); before; before = PreviousElement(before)) {
+        if (MatchesFrom(index - 1, before, context)) return true;
+      }
+      return false;
+  }
+  return false;
+}
+
+}  // namespace solar::style

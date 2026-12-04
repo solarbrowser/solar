@@ -563,6 +563,8 @@ bool MatchesSelectorListAt(const SelectorList& list, const Element* element, con
 
 }  // namespace
 
+bool MatchesSimpleSelector(const SimpleSelector& simple, const Element* element, const MatchContext& context) { return MatchesSimple(simple, element, context); }
+
 bool MatchesComplex(const ComplexSelector& selector, const Element* element, const MatchContext& context) {
   // A selector ends in a pseudo-element or it does not; it matches the pseudo-element asked for, or the element when none is.
   bool endsInPseudo = false;

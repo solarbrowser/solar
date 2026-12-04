@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <functional>
 #include "solar/css/Style.h"
+#include "solar/style/Selector.h"
 #include "solar/css/Presentational.h"
 #include "solar/css/Animation.h"
 #include "solar/css/Fonts.h"
@@ -1257,10 +1258,24 @@ std::vector<std::string> SplitWords(const std::string& text) {
   return out;
 }
 
+void VerifyMatch(const ComplexSelector& selector, const dom::Element* element, const MatchContext& context, bool expected) {
+  // (Compiled each time: a selector kept by its address would be another's once it is gone.)
+  static long checked = 0, differ = 0;
+  ++checked;
+  if (style::CompiledSelector(selector).Matches(element, context) != expected && ++differ <= 40) std::fprintf(stderr, "STYLEVERIFY match <%s> \"%s\": the old engine says %d\n", element->localName.c_str(), SerializeComplexSelector(selector).c_str(), expected);
+  if (checked % 100000 == 0) std::fprintf(stderr, "STYLEVERIFY matches checked %ld, differ %ld\n", checked, differ);
+}
+
 }  // namespace
 
 bool Gatherer::Matches(const ComplexSelector& selector, Specificity& extra) {
-  if (mode == Mode::Own) return MatchesComplex(selector, element, matchContext);
+  if (mode == Mode::Own) {
+    const bool matched = MatchesComplex(selector, element, matchContext);
+    // (The compare mode of the new style engine: its matcher is asked the same, and told of when it answers otherwise.)
+    static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+    if (verify) VerifyMatch(selector, element, matchContext, matched);
+    return matched;
+  }
   ComplexSelector head;
   std::string argument;
   if (mode == Mode::Slotted) {

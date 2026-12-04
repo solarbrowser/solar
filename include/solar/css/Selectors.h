@@ -144,6 +144,8 @@ struct MatchContext {
 };
 
 bool MatchesComplex(const ComplexSelector& selector, const dom::Element* element, const MatchContext& context);
+// One simple selector of a compound: for the style engine's matcher, which does the common ones itself.
+bool MatchesSimpleSelector(const SimpleSelector& simple, const dom::Element* element, const MatchContext& context);
 // What the :has() evaluated since the last call looked at (see Take): the style of the element they were evaluated for is made from more than the element.
 // One :has() that was asked of an element that is the subject or above it, with the answer it had.
 struct HasQuery {

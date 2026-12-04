@@ -30,6 +30,10 @@
 //
 // What the standard raises as an exception is returned as a DomError instead, so that the tree
 // operations can be used by native code (the HTML parser) as well as by script.
+namespace solar::style {
+struct ElementAtoms;
+}
+
 namespace solar::dom {
 
 enum class NodeType : uint16_t {
@@ -446,6 +450,7 @@ struct Element : Node {
   std::shared_ptr<const void> layoutStyle;
   // The element's entry in the table of styles (Style.cpp), and the generation of the table it is of: a style is asked for property by property, and each time was a look into the table.
   void* styleEntry = nullptr;
+  std::shared_ptr<style::ElementAtoms> styleAtoms;  // its id and classes taken apart (style/Selector.h)
   uint64_t styleEntryGeneration = 0;
   // What the style it is made from was (the token of the styles that share what was worked out, and the language): a style made from the same is the same one, not another that is equal.
   std::shared_ptr<void> layoutToken;
