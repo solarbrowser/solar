@@ -171,6 +171,8 @@
       { offset: 0, computedOffset: 0, easing: linear, composite: 'auto', values: new Map([[property, start]]) },
       { offset: 1, computedOffset: 1, easing: linear, composite: 'auto', values: new Map([[property, end]]) },
     ];
+    // The two ends of a transition are computed values, taken when it starts: they are not worked out again (unless a script gives the effect other keyframes).
+    effectSlot.alreadyComputed = effectSlot.keyframes;
     const animation = S.construct(CSSTransition, effect, S.documentTimeline);
     const aslot = S.slotOf(animation);
     aslot.category = 0;

@@ -390,7 +390,7 @@
     const byProperty = new Map();
     for (const keyframe of slot.keyframes) {
       for (const [css, text] of keyframe.values) {
-        const value = natives.compute(slot.target, nativePseudo(slot.pseudo), css, text);
+        const value = slot.alreadyComputed === slot.keyframes ? text : natives.compute(slot.target, nativePseudo(slot.pseudo), css, text);
         if (value === null || value === '') continue;
         if (!byProperty.has(css)) byProperty.set(css, []);
         byProperty.get(css).push({ offset: keyframe.computedOffset, value, easing: keyframe.easing, composite: keyframe.composite });
