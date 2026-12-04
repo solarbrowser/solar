@@ -4,7 +4,9 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include <cstring>
 #include <chrono>
+#include "solar/css/StyleRecord.h"
 #include "solar/layout/Layout.h"
 
 #include <cmath>
@@ -292,6 +294,8 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
     }
   }
   if (document->layoutTree && document->layoutTree->builtFor == versionNow() && document->layoutTree->root && (!document->layoutTree->truncated || g_previewBudget > 0)) return document->layoutTree.get();
+  // (What script or a frame asks, not what a style asks for the size of a container.)
+  if (css::StyleRecording() && layoutDepth == 1 && std::strcmp(g_layoutCause, "style-hook") != 0) css::RecordLayout(document, g_layoutCause);
   static std::set<const dom::Document*> inside;
   // (Asked for again while it is being made, from a style that needs the size of a container: what is there is answered.)
   if (inside.count(document)) return document->layoutTree && !document->layoutTree->damaged ? document->layoutTree.get() : nullptr;

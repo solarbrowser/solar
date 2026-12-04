@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "solar/dom/Node.h"
@@ -50,6 +51,11 @@ class DamageTracker {
   const std::vector<DamageEntry>& Committed() const { return committed_; }
   // The work on the committed set is done.
   void Finish() { committed_.clear(); }
+  // What is pending, as it is, for one who reads the tree as script has it (nodes of shadow trees too, which Commit leaves out).
+  std::vector<DamageEntry> Take() {
+    index_.clear();
+    return std::exchange(pending_, {});
+  }
 
   size_t PendingCount() const { return pending_.size(); }
   // How many changes were noted, however much they were merged: for telling that coalescing happens.

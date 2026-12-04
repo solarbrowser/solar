@@ -11,6 +11,7 @@
 #include <functional>
 #include "solar/css/Shorthands.h"
 #include "solar/css/Style.h"
+#include "solar/css/StyleRecord.h"
 #include "solar/url/Parser.h"
 #include "solar/url/Serializer.h"
 #include "solar/css/Values.h"
@@ -308,6 +309,7 @@ std::string CssDeclarations::ValueOf(const std::string& given) const {
   }
   const PropertyDefinition* definition = FindProperty(name);
   if (computedElement()) {
+    if (StyleRecording()) RecordStyleRead(computedElement(), computedPseudo(), name);
     if (name.starts_with("--")) return ComputedValue(*computedContext(), computedElement(), name, computedPseudo());
     if (!definition) return "";
     if (IsShorthandProperty(*definition)) {
