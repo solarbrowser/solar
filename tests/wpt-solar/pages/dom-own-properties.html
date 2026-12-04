@@ -1,0 +1,80 @@
+<!doctype html>
+<title>Own properties of nodes, read and written at hot sites that see other kinds of objects too</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<script>
+const N = 20000;
+const read = (o) => o.state;
+const write = (o, v) => { o.state = v; };
+const bump = (o) => { o.state += 1; return o.state; };
+const receivers = () => {
+  const plain = { state: 0 };
+  const div = document.createElement("div");
+  const text = document.createTextNode("x");
+  const form = document.createElement("form");  // (named properties: a hooked object)
+  div.state = 0; text.state = 0; form.state = 0;
+  return [plain, div, text, form];
+};
+test(() => {
+  const all = receivers();
+  for (let i = 0; i < N; i++) {
+    const o = all[(i / 5000 | 0) % all.length];  // (long runs of one kind, so that a site is compiled for it and then sees another)
+    write(o, i);
+    assert_equals(read(o), i);
+    assert_equals(bump(o), i + 1);
+  }
+}, "one site, long runs of each kind of receiver");
+test(() => {
+  const all = receivers();
+  for (let i = 0; i < N; i++) {
+    const o = all[i % all.length];
+    write(o, i);
+    assert_equals(bump(o), i + 1);
+  }
+}, "one site, every kind in turn");
+test(() => {
+  const div = document.createElement("div");
+  for (let i = 0; i < N; i++) write(div, i);
+  let seen;
+  Object.defineProperty(div, "state", { configurable: true, get: () => "got", set: (v) => { seen = v; } });
+  for (let i = 0; i < 100; i++) { write(div, i); assert_equals(read(div), "got"); assert_equals(seen, i); }
+  delete div.state;
+  assert_equals(read(div), undefined);
+  write(div, 5);
+  assert_equals(read(div), 5);
+}, "an accessor defined over an own property, and a delete");
+test(() => {
+  const div = document.createElement("div");
+  for (let i = 0; i < N; i++) write(div, i);
+  Object.freeze(div);
+  for (let i = 0; i < 100; i++) write(div, -1);
+  assert_equals(read(div), N - 1);
+}, "a frozen node");
+test(() => {
+  const add = (o) => { o.added = 1; };
+  for (let i = 0; i < 2000; i++) {
+    const div = document.createElement("div");
+    add(div);
+    assert_equals(div.added, 1);
+    const span = document.createElement("span");
+    Object.preventExtensions(span);
+    add(span);
+    assert_equals(span.added, undefined);
+  }
+  let stored;
+  Object.defineProperty(HTMLDivElement.prototype, "added", { configurable: true, set: (v) => { stored = v; }, get: () => "proto" });
+  const div = document.createElement("div");
+  add(div);
+  assert_equals(stored, 1);
+  assert_equals(div.added, "proto");
+  delete HTMLDivElement.prototype.added;
+}, "properties added to new nodes, and a setter that comes to the prototype after");
+test(() => {
+  const set = (el, v) => { el.className = v; };
+  const div = document.createElement("div"), o = {};
+  for (let i = 0; i < N; i++) { set(div, "a" + (i & 1)); set(o, i); }
+  assert_equals(div.getAttribute("class"), "a1");
+  assert_equals(o.className, N - 1);
+}, "the setter of the prototype is run for a node, and an object takes the property");
+</script>

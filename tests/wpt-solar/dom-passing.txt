@@ -1,4 +1,5 @@
 tests/wpt-solar/pages/csp-eval.html
+tests/wpt-solar/pages/dom-own-properties.html
 tests/wpt-solar/pages/csp-inline.html
 tests/wpt-solar/pages/shadow-retarget-window.html
 tests/wpt/console/console-count-logging.html
