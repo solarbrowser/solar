@@ -336,24 +336,21 @@ static void NoteAttributeName(const Attr* attribute, Element* element = nullptr)
 // Whether linking or unlinking the node can change what an id or a name finds, or the base.
 static void NoteSubtreeLinked(const Node* node) {
   if (!node->IsElement()) return;
-  const Element* element = static_cast<const Element*>(node);
-  if (node->firstChild) {
-    ++g_nameVersion;
-    for (Node* n = const_cast<Node*>(node); n; n = n->NextInTree(node)) {
-      if (n->IsElement() && static_cast<const Element*>(n)->IsHtml("base")) {
-        ++g_baseVersion;
-        break;
+  bool named = false, base = false;
+  // (Only an id, a name or a <base> in what comes or goes changes anything: a version for every element with children made the index of names at the next document.x again.)
+  const Node* n = node;
+  do {
+    if (n->IsElement()) {
+      const Element* element = static_cast<const Element*>(n);
+      if (element->IsHtml("base")) base = true;
+      for (const Attr* attribute : element->attributes) {
+        if (attribute->namespaceUri.empty() && (attribute->localName == "id" || attribute->localName == "name")) named = true;
       }
     }
-    return;
-  }
-  if (element->IsHtml("base")) ++g_baseVersion;
-  for (const Attr* attribute : element->attributes) {
-    if (attribute->namespaceUri.empty() && (attribute->localName == "id" || attribute->localName == "name")) {
-      ++g_nameVersion;
-      return;
-    }
-  }
+    n = node->firstChild ? const_cast<Node*>(n)->NextInTree(node) : nullptr;
+  } while (n && !(named && base));
+  if (named) ++g_nameVersion;
+  if (base) ++g_baseVersion;
 }
 
 namespace {
