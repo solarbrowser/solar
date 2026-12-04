@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <functional>
 #include "solar/css/Style.h"
+#include "solar/style/Cascade.h"
 #include "solar/style/RuleSet.h"
 #include "solar/style/Selector.h"
 #include "solar/css/Presentational.h"
@@ -701,6 +702,13 @@ bool NoFlatRules() {
   static const bool off = std::getenv("SOLAR_NO_FLAT_RULES") != nullptr;
   return off;
 }
+// The compare mode of the new style engine: every declaration offered to the cascade of the element being gathered, for the new cascade to be given the same.
+struct Offered {
+  const DeclarationEntry* entry;
+  style::Precedence precedence;
+};
+std::vector<Offered>* g_offered = nullptr;
+
 struct Gatherer {
   dom::Element* element;
   MatchContext matchContext;
@@ -790,6 +798,7 @@ struct Gatherer {
     candidate.origin = entry.important ? (author ? 2 : 3) : (author ? 1 : 0);
     candidate.layer = entry.important ? (layer == kUnlayered ? -1 : 1000000 - layer) : layer;
     if (inlineStyle) candidate.layer = INT_MAX;  // element-attached styles come before the layers are looked at
+    if (g_offered) g_offered->push_back({&entry, {candidate.origin, candidate.context, candidate.layer, candidate.specificity, candidate.proximity, candidate.order}});
     Winner& slot = winners.Slot(entry.name);
     if (Beats(candidate, slot)) {
       candidate.rest = std::move(slot.rest);
@@ -3044,6 +3053,37 @@ void VerifyRules(const FlatList& flat, size_t, dom::Element* element, const Matc
   if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY rule lists checked %ld, differ %ld\n", checked, differ);
 }
 
+// The new cascade given what the old one was given: for each property the same declaration has to win. (What the old one took out afterwards, as for revert, is not asked.)
+void VerifyCascade(const dom::Element* element, const std::vector<Offered>& offered, const Cascade& old) {
+  static style::Cascade cascade;
+  static long checked = 0, differ = 0;
+  cascade.Clear();
+  for (const Offered& o : offered) {
+    if (o.entry->name.starts_with("--")) {
+      cascade.AddCustom(o.entry->name, o.entry, o.precedence);
+      continue;
+    }
+    const style::PropertyId property = style::PropertyIdOf(o.entry->name);
+    if (property != style::kNoProperty) cascade.Add(property, o.entry, o.precedence);
+  }
+  ++checked;
+  for (const auto& [name, winner] : old) {
+    const std::string text(name);
+    const void* now = text.starts_with("--") ? cascade.CustomWinner(name) : nullptr;
+    if (!text.starts_with("--")) {
+      const style::PropertyId property = style::PropertyIdOf(name);
+      if (property == style::kNoProperty) continue;
+      now = cascade.Winner(property);
+    }
+    // (Two names of one property -- a legacy one and the one it is another name of, as "all" writes both -- are one here and two there: the same said twice.)
+    const DeclarationEntry* mine = static_cast<const DeclarationEntry*>(now);
+    if (winner.entry && (!mine || mine->value != winner.entry->value || mine->important != winner.entry->important || mine->pendingText.str() != winner.entry->pendingText.str()) && ++differ <= 20) {
+      std::fprintf(stderr, "STYLEVERIFY cascade <%s> %s: old \"%s\", new \"%s\"\n", element->localName.c_str(), text.c_str(), winner.entry->value.c_str(), mine ? mine->value.c_str() : "(none)");
+    }
+  }
+  if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY cascades checked %ld, differ %ld\n", checked, differ);
+}
+
 void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string& pseudo) {
   if (style.built) return;
   style.built = true;
@@ -3051,6 +3091,10 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
   if (pseudo.empty() && ShareFromSibling(element, style)) { ++g_shareCount; return; }
   const HasUse hasOfOuter = TakeHasUse();  // (another style may be under way, which asked for this one)
   const dom::Element* subjectOfOuter = SetHasSubject(element);
+  static const bool verifyCascade = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+  std::vector<Offered> offered;
+  std::vector<Offered>* const offeredOfOuter = g_offered;
+  g_offered = verifyCascade ? &offered : nullptr;
   dom::Node* root = dom::ShadowIncludingRoot(element);
   MatchContext matchContext;
   matchContext.pseudoElement = pseudo.empty() ? nullptr : &pseudo;
@@ -3418,6 +3462,8 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     ++gatherer.ruleSerial;
     for (const DeclarationEntry& entry : style.storage.back()) gatherer.Offer(entry, true, true, kUnlayered, Specificity{});
   }
+  g_offered = offeredOfOuter;
+  if (verifyCascade) VerifyCascade(element, offered, style.cascade);
   style.has = TakeHasUse();
   SetHasSubject(subjectOfOuter);
   MergeHasUse(hasOfOuter);
