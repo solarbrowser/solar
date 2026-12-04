@@ -133,9 +133,10 @@ PAGE = """<!doctype html>
     }}
   }};
 
-  const run = () => {{
-    const began = performance.now();
+  // Where the page had a frame, one is let go by: transitions run and end as they did, instead of piling up in one long task. What is timed is the operations alone.
+  const run = async () => {{
     for (const op of OPS) {{
+      if (op.o === "l" && op.c === "frame") await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       const from = performance.now();
       try {{
         if (op.o === "q") {{
@@ -153,7 +154,7 @@ PAGE = """<!doctype html>
       }}
       took[op.o === "q" || op.o === "l" ? op.o : "change"] += performance.now() - from;
     }}
-    const total = performance.now() - began;
+    const total = took.q + took.l + took.change;
     console.log("REPLAY total " + total.toFixed(0) + " reads " + counts.q + " " + took.q.toFixed(0) + " layouts " + counts.l + " " + took.l.toFixed(0) + " changes " + took.change.toFixed(0) +
                 " elements " + document.getElementsByTagName("*").length + " skipped " + counts.skipped + " errors " + counts.errors);
   }};
