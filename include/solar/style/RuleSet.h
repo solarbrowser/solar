@@ -44,8 +44,13 @@ class RuleSet {
   // around the host.
   RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, int unlayered = kUnlayered, int layerBase = 0);
 
-  // Whether a set made of the sheets now would be this one: told by going through them without compiling anything.
-  bool StillOf(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) const;
+  // Makes it the set of the sheets as they are now, where that is less than making another: the sheets are gone through without compiling anything, and only
+  // what comes after the first rule that is not as it was is compiled again. `Same`: it is that set as it stands. `Other`: another has to be made, as this one
+  // may not be changed (`own`: nothing else holds it) or none of it is left.
+  enum class Update : uint8_t { Same, Changed, Other };
+  Update Refresh(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, bool own);
+  // Whether it is being gone through just now (a container's question comes back to the rules).
+  bool InUse() const { return matching_ != 0; }
   // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it. `above`, where it is given,
   // has what the elements above the element have.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
@@ -114,6 +119,16 @@ class RuleSet {
 
   const css::MediaEnvironment* media_ = nullptr;  // (while the sheets are walked)
   bool signingOnly_ = false;
+  uint32_t keep_ = 0, seen_ = 0;  // (while the sheets are walked) the rules that are there already, and those come to
+  mutable int matching_ = 0;
+  struct Matching {
+    explicit Matching(const RuleSet& of) : set(of) { ++set.matching_; }
+    ~Matching() { --set.matching_; }
+    const RuleSet& set;
+  };
+  std::vector<uint32_t> signedBy_;  // the rule (in rules_) of each entry of the signature
+  bool Kept(const Place& place);
+  void Truncate(uint32_t rules);
   RuleSet(int unlayered, int layerBase) : unlayered_(unlayered), layerBase_(layerBase), signingOnly_(true) {}
   void Read(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media);
   std::vector<Group> groups_;

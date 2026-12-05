@@ -81,10 +81,57 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
   Read(sheets, media);
 }
 
-bool RuleSet::StillOf(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) const {
+RuleSet::Update RuleSet::Refresh(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, bool own) {
   RuleSet now(unlayered_, layerBase_);
   now.Read(sheets, media);
-  return std::equal(signature_->begin(), signature_->end(), now.signature_->begin(), now.signature_->end(), [](const Entry& a, const Entry& b) { return a.id == b.id; });
+  const std::vector<Entry>& was = *signature_;
+  const std::vector<Entry>& is = *now.signature_;
+  size_t same = 0;
+  while (same < was.size() && same < is.size() && was[same].id == is[same].id) ++same;
+  if (same == was.size() && same == is.size()) return Update::Same;
+  // (A rule is kept whole or not at all.)
+  const uint32_t keep = std::min(same < was.size() ? signedBy_[same] : static_cast<uint32_t>(rules_.size()), same < is.size() ? now.signedBy_[same] : static_cast<uint32_t>(now.rules_.size()));
+  if (!own || matching_ || !keep) return Update::Other;
+  Truncate(keep);
+  static uint64_t changed = 0;
+  serial_ = (1ull << 63) + ++changed;
+  keep_ = keep;
+  Read(sheets, media);
+  keep_ = 0;
+  return Update::Changed;
+}
+
+void RuleSet::Truncate(uint32_t rules) {
+  const auto selectors = static_cast<uint32_t>(std::partition_point(selectors_.begin(), selectors_.end(), [&](const Selector& s) { return s.rule < rules; }) - selectors_.begin());
+  selectors_.erase(selectors_.begin() + selectors, selectors_.end());
+  // (The numbers in each list go up.)
+  const auto cut = [](std::vector<uint32_t>& list, uint32_t end) {
+    while (!list.empty() && list.back() >= end) list.pop_back();
+  };
+  for (Index& index : index_) {
+    for (auto* map : {&index.byId, &index.byClass, &index.byName, &index.byAttribute}) {
+      for (auto& [key, list] : *map) cut(list, selectors);
+    }
+    cut(index.root, selectors);
+    cut(index.any, selectors);
+  }
+  std::erase_if(slotted_, [&](const Reaching& r) { return r.rule >= rules; });
+  std::erase_if(parts_, [&](const Reaching& r) { return r.rule >= rules; });
+  cut(bare_, rules);
+  const auto entries = static_cast<size_t>(std::partition_point(signedBy_.begin(), signedBy_.end(), [&](uint32_t rule) { return rule < rules; }) - signedBy_.begin());
+  // (The engine holds the one there was, to say what changed.)
+  signature_ = std::make_shared<std::vector<Entry>>(signature_->begin(), signature_->begin() + static_cast<std::ptrdiff_t>(entries));
+  signedBy_.resize(entries);
+  rules_.erase(rules_.begin() + rules, rules_.end());
+}
+
+// A rule that is there already: only its place among the groups is taken again.
+bool RuleSet::Kept(const Place& place) {
+  if (seen_ >= keep_) return false;
+  Rule& rule = rules_[seen_++];
+  rule.container = place.container;
+  rule.scope = place.scope;
+  return true;
 }
 
 void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) {
@@ -100,15 +147,20 @@ void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::Me
   walk();
   layers.Rank();
   groups_.clear();
-  rules_.clear();
-  selectors_.clear();
-  bare_.clear();
-  slotted_.clear();
-  parts_.clear();
-  features_ = Invalidation();
-  signature_ = std::make_shared<std::vector<Entry>>();
-  index_[0] = Index();
-  index_[1] = Index();
+  seen_ = 0;
+  // (What the selectors that went looked at stays among the features: a change is taken for more than it is, now and then.)
+  if (!keep_) {
+    rules_.clear();
+    selectors_.clear();
+    bare_.clear();
+    slotted_.clear();
+    parts_.clear();
+    features_ = Invalidation();
+    signature_ = std::make_shared<std::vector<Entry>>();
+    signedBy_.clear();
+    index_[0] = Index();
+    index_[1] = Index();
+  }
   walk();
   media_ = nullptr;
 }
@@ -198,6 +250,7 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
 }
 
 void RuleSet::AddBare(const css::CssRule& rule, const Place& place) {
+  if (Kept(place)) return;
   bare_.push_back(static_cast<uint32_t>(rules_.size()));
   rules_.push_back({&rule, place.container, place.scope, place.layer, place.starting});
   Sign(rules_.back(), rule, 0);
@@ -218,9 +271,13 @@ void RuleSet::Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key
     mix(1);
   }
   signature_->push_back({id, key});
+  signedBy_.push_back(static_cast<uint32_t>(rules_.size() - 1));
 }
 
 void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const Place& place) {
+  // (One with nothing to match is not among the rules: each of those has an entry in the signature.)
+  if (std::all_of(selectors.selectors->begin(), selectors.selectors->end(), [](const css::ComplexSelector& s) { return s.compounds.empty(); })) return;
+  if (Kept(place)) return;
   const auto number = static_cast<uint32_t>(rules_.size());
   rules_.push_back({&rule, place.container, place.scope, place.layer, place.starting});
   for (const css::ComplexSelector& selector : *selectors.selectors) {
@@ -366,6 +423,7 @@ bool RuleSet::MayGiveContent(const dom::Element* element) const {
 
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
                     const AncestorFilter* above, bool starting) const {
+  const Matching matching(*this);
   const Index& index = index_[context.pseudoElement != nullptr];
   std::vector<uint32_t> candidates = index.any;
   if (!index.root.empty() && IsRootElement(element)) candidates.insert(candidates.end(), index.root.begin(), index.root.end());
@@ -449,6 +507,7 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
 
 void RuleSet::MatchSlotted(const dom::Element* element, const dom::Element* slot, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container,
                            std::vector<MatchedRule>& out) const {
+  const Matching matching(*this);
   // (The arguments of ::slotted() are the same few texts: each is parsed once.)
   static std::unordered_map<std::string, std::optional<css::SelectorList>> arguments;
   uint32_t last = UINT32_MAX;
@@ -477,6 +536,7 @@ void RuleSet::MatchSlotted(const dom::Element* element, const dom::Element* slot
 
 void RuleSet::MatchPart(const dom::Element* host, const std::vector<std::string>& names, const css::MatchContext& context, int distance, const std::function<bool(const css::CssRule&)>& container,
                         std::vector<MatchedRule>& out) const {
+  const Matching matching(*this);
   uint32_t last = UINT32_MAX;
   for (const Reaching& reaching : parts_) {
     bool named = true;

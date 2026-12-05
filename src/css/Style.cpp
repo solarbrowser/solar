@@ -3054,24 +3054,43 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
   }
   if (sheets.empty()) return nullptr;
   // (The set is made again when the rules may be others.)
-  static std::map<std::pair<std::vector<CssStyleSheet*>, bool>, std::pair<uint64_t, std::shared_ptr<style::RuleSet>>> sets;
-  static std::map<std::pair<dom::Node*, bool>, std::shared_ptr<style::RuleSet>> latest;
+  using Key = std::pair<std::vector<CssStyleSheet*>, bool>;
+  static std::map<Key, std::pair<uint64_t, std::shared_ptr<style::RuleSet>>> sets;
+  // The set a tree had last, and where it is kept among the sets.
+  struct Last {
+    Key key;
+    std::shared_ptr<style::RuleSet> set;
+  };
+  static std::map<std::pair<dom::Node*, bool>, Last> latest;
+  // (The set is brought up to date when the rules may be others.)
   const uint64_t version = dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
-  // (Kept while a match goes on: the sets are let go of between elements, not between the trees of one.)
-  auto& entry = sets[{sheets, host}];
-  // (Most of the times the version moves, or a sheet comes to a tree, the rules are the ones they were: a sheet may have only fonts and keyframes.)
-  if (entry.first != version || !entry.second) {
-    const std::shared_ptr<style::RuleSet>& last = entry.second ? entry.second : latest[{tree, host}];
-    if (last && last->StillOf(sheets, media)) entry = {version, last};
+  // (Kept while a match goes on: one that is replaced may be in the middle of being matched against, as the question of a container brings layout about, which asks
+  // for styles. Those are let go of later.)
+  static std::deque<std::shared_ptr<style::RuleSet>> retired;
+  while (!retired.empty() && !retired.front()->InUse()) retired.pop_front();
+  const Key key{sheets, host};
+  auto& entry = sets[key];
+  Last& last = latest[{tree, host}];
+  if (entry.second && entry.first == version) {
+    if (last.set != entry.second) last = {key, entry.second};
+    return entry.second.get();
   }
-  if (!entry.second || entry.first != version) {
-    // (One that is replaced may be in the middle of being matched against: the question of a container brings layout about, which asks for styles. It is let go of later.)
-    static std::deque<std::shared_ptr<style::RuleSet>> retired;
-    if (entry.second) retired.push_back(std::move(entry.second));
-    if (retired.size() > 32) retired.pop_front();
-    entry = {version, std::make_shared<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
+  // (Most of the times the version moves, or a sheet comes to a tree, the rules are the ones there were, and some more.)
+  const std::shared_ptr<style::RuleSet> had = entry.second ? entry.second : last.set;
+  std::shared_ptr<style::RuleSet> set;
+  if (had) {
+    const auto old = last.set == had && last.key != key ? sets.find(last.key) : sets.end();
+    const bool there = old != sets.end() && old->second.second == had;
+    const long held = 1 + (entry.second == had) + (last.set == had) + there;
+    const bool own = had.use_count() == held;
+    if (had->Refresh(sheets, media, own) != style::RuleSet::Update::Other) set = had;
+    else if (had->InUse()) retired.push_back(had);
+    // (The tree has another list of sheets now: what was kept for the one before goes, if no other tree has it.)
+    if (own && there) sets.erase(old);
   }
-  latest[{tree, host}] = entry.second;
+  if (!set) set = std::make_shared<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0);
+  entry = {version, set};
+  last = {key, std::move(set)};
   return entry.second.get();
 }
 
