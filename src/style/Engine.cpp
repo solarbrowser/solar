@@ -232,14 +232,41 @@ const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
   return set;
 }
 
+const AncestorFilter& Engine::FilterAbove(const dom::Element* element) {
+  static const AncestorFilter nothing;
+  if (filtersAt_ != clock_ || filtersView_ != dom::InCommittedView()) {
+    filters_.clear();
+    filtersAt_ = clock_;
+    filtersView_ = dom::InCommittedView();
+  }
+  std::vector<const dom::Element*> missing;
+  size_t known = 0;
+  for (const dom::Element* up = Above(const_cast<dom::Element*>(element)); up; up = Above(const_cast<dom::Element*>(up))) {
+    size_t at = filters_.size();
+    while (at > 0 && filters_[at - 1].first != up) --at;
+    if (at > 0) {
+      known = at;
+      break;
+    }
+    missing.push_back(up);
+  }
+  filters_.erase(filters_.begin() + static_cast<std::ptrdiff_t>(known), filters_.end());
+  for (size_t i = missing.size(); i-- > 0;) {
+    AncestorFilter filter = filters_.empty() ? nothing : filters_.back().second;
+    filter.AddElement(missing[i]);
+    filters_.emplace_back(missing[i], filter);
+  }
+  return filters_.empty() ? nothing : filters_.back().second;
+}
+
 std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
   ++matches;
   css::MatchContext matching = context;
   matchedInView_ = matchedInView_ || dom::InCommittedView();
   matching.quirks = sources_.quirks;
   std::vector<MatchedRule> rules;
-  AncestorFilter above;
-  above.AddAbove(element);
+  // (A copy: a container's question can come back here while the rules are gone through.)
+  const AncestorFilter above = FilterAbove(element);
   MatchTrees(
       element, matching, [&](dom::Node* tree, bool host) { return Rules(tree, host); },
       [&](const css::CssRule& rule) {

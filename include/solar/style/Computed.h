@@ -111,6 +111,7 @@ class ComputedStyle {
   std::optional<css::WritingContext> Writing() const;
 
   mutable std::vector<std::pair<PropertyId, std::optional<Value>>> computed_;  // by property
+  mutable std::vector<std::pair<std::string, std::optional<css::ComponentValues>>> substituted_;  // the custom properties declared here that were asked for
   std::vector<Animated> animated_;
   mutable int8_t shareable_ = -1;
   mutable std::shared_ptr<const ComputedStyle> still_;

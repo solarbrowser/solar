@@ -135,6 +135,11 @@ class Engine {
   const RuleSet* Rules(dom::Node* tree, bool host);
 
   Sources sources_;
+  // The filters of an element and those above it, one for each step of the way last gone down; good while nothing has changed.
+  const AncestorFilter& FilterAbove(const dom::Element* element);
+  std::vector<std::pair<const dom::Element*, AncestorFilter>> filters_;
+  uint64_t filtersAt_ = 0;
+  bool filtersView_ = false;
   const RuleSet* documentRules_ = nullptr;
   const dom::Node* documentRulesTree_ = nullptr;
   uint64_t documentRulesAt_ = 0;  // the version they were asked for in; 0: not asked

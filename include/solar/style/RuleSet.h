@@ -124,9 +124,10 @@ class RuleSet {
   struct Index {
     std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;
     std::unordered_map<std::string_view, std::vector<uint32_t>> byAttribute;  // for what names no id, class or type: the name of an attribute it asks for
-    std::vector<uint32_t> any;
+    std::vector<uint32_t> root, any;  // `root`: for what only the root element can be
   };
   Index index_[2];
+  static bool PutByKey(Index& index, const css::CompoundSelector& compound, uint32_t at);
   std::vector<uint32_t> bare_;  // into rules_: declarations straight in an @scope, which are for its root and have no selector
 };
 

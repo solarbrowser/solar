@@ -317,6 +317,13 @@ std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& nam
     unknown = true;  // (revert and its kind: not yet)
     return std::nullopt;
   }
+  // (Kept for the next var() that names it: only what was asked for from outside, as one asked for on the way round a cycle is not what it is by itself.)
+  const bool whole = visiting.empty();
+  if (whole) {
+    for (const auto& [kept, value] : substituted_) {
+      if (kept == name) return value;
+    }
+  }
   // (One that comes to itself has no value.)
   if (std::find(visiting.begin(), visiting.end(), name) != visiting.end()) return std::nullopt;
   if (visiting.size() > 32) {
@@ -335,6 +342,7 @@ std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& nam
     out = inherits ? above() : initial();
   }
   visiting.pop_back();
+  if (whole && !unknown) substituted_.emplace_back(name, out);
   return out;
 }
 

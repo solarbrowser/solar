@@ -233,49 +233,73 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     Sign(rules_.back(), selectors, Invalidation::KeyOf(selector.compounds.back()));
     const auto at = static_cast<uint32_t>(selectors_.size());
     selectors_.push_back({number, CompiledSelector(selector), css::SpecificityOf(selector)});
-    // (By the rightmost compound: an id before a class before a name, as the rarer it is the fewer elements look at the selector.)
-    const SimpleSelector* id = nullptr;
-    const SimpleSelector* klass = nullptr;
-    const SimpleSelector* name = nullptr;
     bool pseudo = false;
-    const SimpleSelector* attribute = nullptr;
-    for (const SimpleSelector& simple : selector.compounds.back().simples) {
-      if (simple.kind == SimpleSelector::Kind::Attribute) attribute = &simple;
-      pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
-      if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
-      else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
-      else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
-    }
+    for (const SimpleSelector& simple : selector.compounds.back().simples) pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
     Index& index = index_[pseudo];
     if (pseudo && rule.style) {
       // (Looked at without the declarations being made: a rule left as text has none of these.)
       selectors_.back().content = !rule.style->items.Lazy() && std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
       if (rule.style->items.Lazy()) selectors_.back().content = true;
     }
-    if (id) {
-      index.byId[id->name.str()].push_back(at);
-    } else if (klass) {
-      index.byClass[klass->name.str()].push_back(at);
-    } else if (name) {
-      // (As written and in lower case: an HTML element has its name in lower case, another as it was written.)
-      std::string lowered = name->name.str();
-      for (char& c : lowered) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-      }
-      index.byName[dom::Name(lowered).str()].push_back(at);
-      if (lowered != name->name.str()) index.byName[name->name.str()].push_back(at);
-    } else if (attribute) {
-      // (An HTML element has its attributes' names in lower case.)
-      std::string lowered = attribute->name.str();
-      for (char& c : lowered) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-      }
-      index.byAttribute[dom::Name(lowered).str()].push_back(at);
-      if (lowered != attribute->name.str()) index.byAttribute[attribute->name.str()].push_back(at);
-    } else {
-      index.any.push_back(at);
-    }
+    if (!PutByKey(index, selector.compounds.back(), at)) index.any.push_back(at);
   }
+}
+
+// (By the rightmost compound: an id before a class before a name, as the rarer it is the fewer elements look at the selector. False where nothing in it is asked of
+// every element the selector can be for.)
+bool RuleSet::PutByKey(Index& index, const css::CompoundSelector& compound, uint32_t at) {
+  const SimpleSelector* id = nullptr;
+  const SimpleSelector* klass = nullptr;
+  const SimpleSelector* name = nullptr;
+  const SimpleSelector* attribute = nullptr;
+  const SimpleSelector* choice = nullptr;
+  bool root = false;
+  for (const SimpleSelector& simple : compound.simples) {
+    if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
+    else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
+    else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
+    else if (simple.kind == SimpleSelector::Kind::Attribute) attribute = &simple;
+    else if (simple.kind == SimpleSelector::Kind::Pseudo && simple.pseudo == css::PseudoClass::Root) root = true;
+    else if ((simple.kind == SimpleSelector::Kind::Is || simple.kind == SimpleSelector::Kind::Where) && simple.list && !simple.list->empty()) choice = &simple;
+  }
+  // (An HTML element has its name and its attributes' names in lower case, another as it was written.)
+  const auto both = [&](std::unordered_map<std::string_view, std::vector<uint32_t>>& map, const dom::Name& written) {
+    std::string lowered = written.str();
+    for (char& c : lowered) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    }
+    map[dom::Name(lowered).str()].push_back(at);
+    if (lowered != written.str()) map[written.str()].push_back(at);
+  };
+  if (id) index.byId[id->name.str()].push_back(at);
+  else if (klass) index.byClass[klass->name.str()].push_back(at);
+  else if (root) index.root.push_back(at);
+  else if (name) both(index.byName, name->name);
+  else if (attribute) both(index.byAttribute, attribute->name);
+  else if (choice) {
+    // (One of these: the selector is looked at by whatever any of them asks for, if each asks for something.)
+    Index tried;
+    for (const css::ComplexSelector& each : *choice->list) {
+      if (each.compounds.empty() || !PutByKey(tried, each.compounds.back(), at)) return false;
+    }
+    const auto take = [](std::unordered_map<std::string_view, std::vector<uint32_t>>& into, const std::unordered_map<std::string_view, std::vector<uint32_t>>& from) {
+      for (const auto& [key, list] : from) into[key].push_back(list.front());
+    };
+    take(index.byId, tried.byId);
+    take(index.byClass, tried.byClass);
+    take(index.byName, tried.byName);
+    take(index.byAttribute, tried.byAttribute);
+    if (!tried.root.empty()) index.root.push_back(at);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+// Whether the element is the one :root is.
+static bool IsRootElement(const dom::Element* element) {
+  const dom::Node* up = dom::ParentOf(element);
+  return up && up->IsDocument();
 }
 
 // The scoping roots of the element for the @scope: the elements it is inside of (or is) that <scope-start> matches, or the implicit one; those with no <scope-end>
@@ -317,7 +341,7 @@ bool RuleSet::MayGiveContent(const dom::Element* element) const {
     return found != map.end() && any(found->second);
   };
   const ElementAtoms& atoms = AtomsOf(element);
-  if (any(index.any) || (atoms.hasId && at(index.byId, atoms.id)) || at(index.byName, element->localName.str())) return true;
+  if (any(index.any) || (IsRootElement(element) && any(index.root)) || (atoms.hasId && at(index.byId, atoms.id)) || at(index.byName, element->localName.str())) return true;
   if (!index.byAttribute.empty()) {
     for (const dom::Attr* attr : element->AttributesInView()) {
       if (at(index.byAttribute, attr->localName.str())) return true;
@@ -330,6 +354,7 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
                     const AncestorFilter* above, bool starting) const {
   const Index& index = index_[context.pseudoElement != nullptr];
   std::vector<uint32_t> candidates = index.any;
+  if (!index.root.empty() && IsRootElement(element)) candidates.insert(candidates.end(), index.root.begin(), index.root.end());
   const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
     const auto found = map.find(key);
     if (found != map.end()) candidates.insert(candidates.end(), found->second.begin(), found->second.end());
