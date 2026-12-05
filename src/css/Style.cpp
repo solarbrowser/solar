@@ -3120,7 +3120,7 @@ style::Engine& VerifiedEngine(dom::Element* element) {
   sources.version = [document] {
     const MediaEnvironment media = EnvironmentFor(document);
     return (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
-           std::hash<std::string>()(media.type);
+           std::hash<std::string>()(media.type) + std::hash<std::string>()(document->url) * 31;
   };
   engine = std::make_unique<style::Engine>(std::move(sources));
   return *engine;
@@ -3133,7 +3133,22 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, const Cas
   // (A document that is not drawn has no one to tell its engine of what the rules are: nothing is kept for it.)
   std::shared_ptr<const style::ComputedStyle> computed;
   if (!context.pseudoElement && InDocumentTree(element)) {
+    static long asks = 0;
     computed = engine.StyleOf(element);
+    // (SOLAR_STYLE_SWEEP) Every so often the whole document is asked for: how much of it the changes since the last time left stale.
+    static const bool sweeping = std::getenv("SOLAR_STYLE_SWEEP") != nullptr;
+    if (sweeping && ++asks % 500 == 0) {
+      static unsigned long long swept = 0, rematched = 0, sweeps = 0;
+      const unsigned long long before = engine.matches;
+      for (dom::Node* node = element->nodeDocument; node; node = node->NextInTree(element->nodeDocument)) {
+        if (dom::Element* each = dom::AsElement(node)) {
+          engine.StyleOf(each);
+          ++swept;
+        }
+      }
+      rematched += engine.matches - before;
+      if (++sweeps % 10 == 0) std::fprintf(stderr, "STYLEVERIFY engine swept %llu elements, matched again %llu, everything %llu\n", swept, rematched, static_cast<unsigned long long>(engine.everything));
+    }
     g_newStyles[element] = {element->serial, computed};
   } else {
     computed = engine.Match(element, context, nullptr);

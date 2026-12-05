@@ -52,11 +52,43 @@ bool Same(const ComputedStyle& a, const ComputedStyle& b) {
                     [](const CustomDeclared& x, const CustomDeclared& y) { return x.name == y.name && x.important == y.important && x.tokens == y.tokens; });
 }
 
+// Whether the element has one of the keys (those AncestorFilter::HashOf makes of its id, classes and name).
+template <class F>
+void ForEachKey(const dom::Element* element, F&& f) {
+  const ElementAtoms& atoms = AtomsOf(element);
+  if (atoms.hasId) f(AncestorFilter::HashOf(AncestorFilter::Key::Id, atoms.id));
+  for (const ElementAtoms::Class& c : atoms.list) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, std::string_view(atoms.classes).substr(c.start, c.length)));
+  f(AncestorFilter::HashOf(AncestorFilter::Key::Name, element->localName.str()));
+  for (const dom::Attr* attribute : element->AttributesInView()) f(AncestorFilter::HashOf(AncestorFilter::Key::Attribute, attribute->localName.str()));
+}
+
+// The attributes a pseudo-class is answered from.
+bool SaysAState(std::string_view name) {
+  static const std::string_view names[] = {"autocomplete", "checked", "contenteditable", "dir", "disabled", "form", "href", "inert", "lang", "list", "max", "maxlength", "min", "minlength",
+                                           "multiple", "name", "open", "pattern", "placeholder", "popover", "readonly", "required", "selected", "step", "type", "value"};
+  // (:fullscreen, :popover-open and the like are kept in attributes of the browser's own.)
+  return name.starts_with("data-solar-") || std::find(std::begin(names), std::end(names), name) != std::end(names);
+}
+
+bool OfAGroup(const dom::Element* element) {
+  static const std::string_view names[] = {"input", "option", "optgroup", "select", "button", "textarea", "form", "fieldset"};
+  return element->IsHtml() && std::find(std::begin(names), std::end(names), std::string_view(element->localName.str())) != std::end(names);
+}
+
+// The element and all that is under it.
+const Invalidation::Effect& Subtree() {
+  static const Invalidation::Effect effect{Invalidation::kSelf | Invalidation::kBelow, std::make_shared<Invalidation::Keys>(Invalidation::Keys{true, {}}), {}, {}, {}};
+  return effect;
+}
+
 }  // namespace
 
 const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
   const RuleSet* set = sources_.rules(tree, host);
-  if (set) features_.Merge(set->Features());
+  if (set && std::find(merged_.begin(), merged_.end(), set) == merged_.end()) {
+    merged_.push_back(set);
+    features_.Merge(set->Features());
+  }
   return set;
 }
 
@@ -123,9 +155,34 @@ uint64_t Engine::Ensure(dom::Element* element) {
     Ensure(from);
     parent = SlotOf(from)->computed;
   }
-  if (!slot->computed || slot->always || slot->matched < std::max(reached, slot->self)) {
+  uint64_t keyed = 0;
+  std::vector<uint32_t> keys, others;
+  const auto has = [&](const dom::Element* of, std::vector<uint32_t>& known, const Invalidation::Keys& wanted) {
+    if (known.empty()) ForEachKey(of, [&](uint32_t k) { known.push_back(k); });
+    return std::any_of(known.begin(), known.end(), [&](uint32_t k) { return wanted.set.count(k) != 0; });
+  };
+  const auto ask = [&](const dom::Element* of, std::vector<uint32_t>& known, const std::vector<ElementStyleSlot::Stamped>& stamps) {
+    for (const ElementStyleSlot::Stamped& stamp : stamps) {
+      if (stamp.at > slot->matched && stamp.at > keyed && has(of, known, *stamp.keys)) keyed = stamp.at;
+    }
+  };
+  if (const ElementStyleSlot* parentSlot = up ? SlotOf(up) : nullptr) {
+    keyed = parentSlot->children;
+    ask(element, keys, parentSlot->childrenOf);
+  }
+  for (const dom::Element* child = element; const dom::Element* parentElement = Above(child); child = parentElement) {
+    const ElementStyleSlot* parentSlot = SlotOf(parentElement);
+    if (!parentSlot) continue;
+    ask(element, keys, parentSlot->belowOf);
+    // (What a parent says of the trees of its children is asked of the child the element is, or is under.)
+    keyed = std::max(keyed, parentSlot->childTrees);
+    others.clear();
+    ask(child, others, parentSlot->childTreesOf);
+  }
+  if (!slot->computed || slot->always || slot->matched < std::max({reached, keyed, slot->self})) {
     bool asked = false;
     std::shared_ptr<const ComputedStyle> made = Match(element, css::MatchContext(), parent, &asked);
+    ++matches;
     if (!slot->computed || !Same(*slot->computed, *made)) slot->computed = std::move(made);
     slot->always = asked;
     slot->matched = clock_;
@@ -144,42 +201,98 @@ std::shared_ptr<const ComputedStyle> Engine::StyleOf(dom::Element* element) {
   if (version != version_) {
     version_ = version;
     features_ = Invalidation();
+    merged_.clear();
     all_ = ++clock_;
+    ++everything;
   }
   Ensure(element);
   return SlotOf(element)->computed;
 }
 
-void Engine::Stamp(const dom::Element* element, uint64_t ElementStyleSlot::*which, uint64_t now) {
+void Engine::Put(ElementStyleSlot& slot, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now) {
+  if (which == Which::Self) {
+    slot.self = now;
+    return;
+  }
+  if (keys->any) {
+    (which == Which::Below ? slot.below : which == Which::Children ? slot.children : slot.childTrees) = now;
+    return;
+  }
+  auto& stamps = which == Which::Below ? slot.belowOf : which == Which::Children ? slot.childrenOf : slot.childTreesOf;
+  for (ElementStyleSlot::Stamped& stamp : stamps) {
+    if (stamp.keys == keys) {
+      stamp.at = now;
+      return;
+    }
+  }
+  stamps.push_back({keys, now});
+}
+
+void Engine::Stamp(const dom::Element* element, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now) {
+  if (which != Which::Self && !keys) return;
   // (One with no style yet gets its place too: what is made for it from a committed view has to be known to be stale.)
   AtomsOf(element);
   std::shared_ptr<ElementStyleSlot>& slot = element->styleAtoms->style;
   if (!slot) slot = std::make_shared<ElementStyleSlot>();
-  (*slot).*which = now;
-  if (uncommitted_.size() < 65536) uncommitted_.push_back({slot, which});
+  Put(*slot, which, keys, now);
+  if (uncommitted_.size() < 65536) uncommitted_.push_back({slot, which, keys});
   else allUncommitted_ = true;
 }
 
-void Engine::Apply(dom::Element* element, uint8_t reach) {
-  if (!reach) return;
+void Engine::Everything() {
+  all_ = ++clock_;
+  allUncommitted_ = true;
+  ++everything;
+}
+
+void Engine::Apply(dom::Element* element, const Invalidation::Effect& effect) {
+  if (!effect.reach) return;
   const uint64_t now = ++clock_;
-  dom::Element* up = element ? Above(element) : nullptr;
-  // (The siblings after it are among what is under its parent.)
-  if ((reach & Invalidation::kAll) || ((reach & Invalidation::kSiblings) && !up)) {
-    all_ = now;
-    allUncommitted_ = true;
+  dom::Element* up = Above(element);
+  if ((effect.reach & Invalidation::kAll) || ((effect.reach & Invalidation::kGroup) && OfAGroup(element))) {
+    Everything();
     return;
   }
-  if (reach & Invalidation::kSelf) Stamp(element, &ElementStyleSlot::self, now);
-  if (reach & Invalidation::kBelow) Stamp(element, &ElementStyleSlot::below, now);
-  if (reach & Invalidation::kSiblings) Stamp(up, &ElementStyleSlot::below, now);
+  if (effect.reach & Invalidation::kSelf) Stamp(element, Which::Self, nullptr, now);
+  if (effect.reach & Invalidation::kBelow) Stamp(element, Which::Below, effect.below, now);
+  if (effect.reach & Invalidation::kChildren) Stamp(element, Which::Children, effect.child, now);
+  // (One with nothing above it has no siblings. Those after an element are among the children of its parent.)
+  if ((effect.reach & Invalidation::kSiblings) && up) Stamp(up, Which::Children, effect.beside, now);
+  if ((effect.reach & Invalidation::kUnder) && up) Stamp(up, Which::ChildTrees, effect.under, now);
+}
+
+void Engine::ApplyHas(dom::Element* element, bool inside) {
+  const auto& anchors = features_.Anchors();
+  if (anchors.empty()) return;
+  const auto at = [&](dom::Element* candidate, bool before) {
+    const auto look = [&](uint32_t key) {
+      const auto found = anchors.find(key);
+      if (found != anchors.end() && (!before || found->second.beside)) Apply(candidate, found->second.from);
+    };
+    look(0);
+    ForEachKey(candidate, look);
+  };
+  const bool beside = std::any_of(anchors.begin(), anchors.end(), [](const auto& entry) { return entry.second.beside; });
+  const auto elements = [&](dom::Node* from, auto next) {
+    for (dom::Node* node = from; node; node = next(node)) {
+      if (node->IsElement()) at(static_cast<dom::Element*>(node), true);
+    }
+  };
+  if (inside) {
+    at(element, false);
+    if (beside) elements(dom::FirstChildOf(element), [](dom::Node* n) { return dom::NextSiblingOf(n); });
+  }
+  for (dom::Element* here = element; here; here = Above(here)) {
+    if (here != element) at(here, false);
+    if (beside) elements(dom::PreviousSiblingOf(here), [](dom::Node* n) { return dom::PreviousSiblingOf(n); });
+  }
 }
 
 void Engine::Committed() {
   if (uncommitted_.empty() && !allUncommitted_) return;
   const uint64_t now = ++clock_;
-  for (const auto& [weak, which] : uncommitted_) {
-    if (const std::shared_ptr<ElementStyleSlot> slot = weak.lock()) (*slot).*which = now;
+  for (const Uncommitted& entry : uncommitted_) {
+    if (const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock()) Put(*slot, entry.which, entry.keys, now);
   }
   if (allUncommitted_) all_ = now;
   uncommitted_.clear();
@@ -189,57 +302,85 @@ void Engine::Committed() {
 void Engine::Changed(dom::Node* node, uint8_t flags) {
   // (Something asked for a style may have changed since: what was found good is looked at again.)
   ++clock_;
-  if (flags & dom::kDamageStyleSheets) Apply(nullptr, Invalidation::kAll);
+  if (flags & dom::kDamageStyleSheets) Everything();
+  const Invalidation::Effect self{Invalidation::kSelf, {}, {}, {}, {}};
+  const Invalidation::Effect subtree = Subtree();
   if (flags & dom::kDamageText) {
     if (dom::Element* up = Above(node)) Apply(up, features_.OfEmpty());
   }
   if (!node->IsElement()) {
     // (A shadow root's children are its host's as far as :host and the slots go.)
-    if ((flags & dom::kDamageChildren) && features_.OfChildren()) Apply(nullptr, Invalidation::kAll);
+    if (flags & dom::kDamageChildren) {
+      if (dom::Element* host = node->IsFragment() && static_cast<dom::DocumentFragment*>(node)->isShadowRoot ? static_cast<dom::DocumentFragment*>(node)->host : nullptr) {
+        if (features_.OfChildren().reach) Apply(host, subtree);
+      }
+    }
     return;
   }
   dom::Element* element = static_cast<dom::Element*>(node);
   if (flags & dom::kDamageChildren) {
-    const uint8_t children = features_.OfChildren();
-    if (children & Invalidation::kAll) Apply(element, Invalidation::kAll);
-    else if (children) Apply(element, Invalidation::kBelow);
-    if (const uint8_t empty = features_.OfEmpty()) Apply(element, static_cast<uint8_t>(empty | Invalidation::kSelf));
-    // (Which slot a child is assigned to, and what a slot's name gives it, may be another.)
-    if (element->shadowRoot || element->IsHtml("slot")) Apply(element, Invalidation::kBelow);
-  }
-  if (flags & dom::kDamageState) Apply(element, static_cast<uint8_t>(features_.OfState() | Invalidation::kSelf));
-  if (!(flags & dom::kDamageAttributes)) return;
-  const auto& log = element->AttrLog();
-  if (log.empty() || log.back().version != element->attrVersion) {
-    // (A state, or an attribute there is no record of.)
-    Apply(element, static_cast<uint8_t>(features_.OfState() | Invalidation::kSelf | Invalidation::kBelow));
-    return;
-  }
-  const auto& change = log.back();
-  uint8_t reach = Invalidation::kSelf;
-  const std::string_view name = change.name;
-  if (name == "class") {
-    const std::vector<std::string_view> before = Words(change.oldValue), after = Words(change.newValue);
-    for (const auto* list : {&before, &after}) {
-      const auto& other = list == &before ? after : before;
-      for (const std::string_view word : *list) {
-        if (std::find(other.begin(), other.end(), word) == other.end()) reach |= features_.OfClass(word);
-      }
+    const Invalidation::Effect& children = features_.OfChildren();
+    if (children.reach & Invalidation::kAll) Everything();
+    // (What its children are of each other: those of them, and those under them, that a selector can mean.)
+    if (children.reach & (Invalidation::kSiblings | Invalidation::kUnder)) {
+      const uint64_t now = ++clock_;
+      Stamp(element, Which::Children, children.beside, now);
+      Stamp(element, Which::ChildTrees, children.under, now);
     }
-  } else if (name == "id") {
-    reach |= static_cast<uint8_t>(features_.OfId(change.oldValue) | features_.OfId(change.newValue));
-  } else if (name == "slot" || name == "name" || name == "part" || name == "exportparts") {
-    reach |= Invalidation::kBelow;
+    if (features_.OfEmpty().reach) {
+      Apply(element, features_.OfEmpty());
+      Apply(element, self);
+    }
+    ApplyHas(element, true);
+    // (Which slot a child is assigned to, and what a slot's name gives it, may be another.)
+    if (element->shadowRoot || element->IsHtml("slot")) Apply(element, subtree);
   }
-  reach |= features_.OfAttribute(name);
-  if (name != "class" && name != "style" && name != "id") reach |= features_.OfState();
-  Apply(element, reach);
+  bool has = false;
+  const auto apply = [&](const Invalidation::Effect* effect) {
+    if (!effect) return;
+    has = has || (effect->reach & Invalidation::kHas);
+    Apply(element, *effect);
+  };
+  if (flags & dom::kDamageState) {
+    Apply(element, self);
+    apply(&features_.OfState());
+  }
+  if (flags & dom::kDamageAttributes) {
+    const auto& log = element->AttrLog();
+    if (log.empty() || log.back().version != element->attrVersion) {
+      // (A state, or an attribute there is no record of.)
+      Apply(element, subtree);
+      apply(&features_.OfState());
+      has = true;
+    } else {
+      const auto& change = log.back();
+      const std::string_view name = change.name;
+      Apply(element, self);
+      if (name == "class") {
+        const std::vector<std::string_view> before = Words(change.oldValue), after = Words(change.newValue);
+        for (const auto* list : {&before, &after}) {
+          const auto& other = list == &before ? after : before;
+          for (const std::string_view word : *list) {
+            if (std::find(other.begin(), other.end(), word) == other.end()) apply(features_.OfClass(word));
+          }
+        }
+      } else if (name == "id") {
+        apply(features_.OfId(change.oldValue));
+        apply(features_.OfId(change.newValue));
+      } else if (name == "slot" || name == "name" || name == "part" || name == "exportparts") {
+        Apply(element, subtree);
+      }
+      apply(features_.OfAttribute(name));
+      if (SaysAState(name)) apply(&features_.OfState());
+    }
+  }
+  if (has) ApplyHas(element, false);
 }
 
 void Engine::Inserted(dom::Node* node) {
   ++clock_;
   if (!node->IsElement()) return;
-  Apply(static_cast<dom::Element*>(node), Invalidation::kSelf | Invalidation::kBelow);
+  Apply(static_cast<dom::Element*>(node), Subtree());
 }
 
 }  // namespace solar::style

@@ -21,6 +21,14 @@ namespace solar::style {
 struct ElementStyleSlot {
   uint64_t self = 0;     // when what the element matches may last have changed
   uint64_t below = 0;    // ... and what those under it match
+  uint64_t children = 0;    // ... its children
+  uint64_t childTrees = 0;  // ... its children and what is under them
+  // The last three again for those only that have one of some keys (for the trees: those children that do, with what is under them).
+  struct Stamped {
+    std::shared_ptr<const Invalidation::Keys> keys;
+    uint64_t at;
+  };
+  std::vector<Stamped> belowOf, childrenOf, childTreesOf;
   uint64_t matched = 0;  // when it was matched
   uint64_t checked = 0;  // when it was last found to be good
   bool always = false;   // a rule asked something that changes without a word (a container's size)
@@ -55,20 +63,35 @@ class Engine {
   void Inserted(dom::Node* node);
   // What changed is now what a committed view reads too: what was made from the view since the change is stale.
   void Committed();
+  // How many times an element was matched, and how many times everything was made stale: how much the changes cost, for the compare mode to say.
+  uint64_t matches = 0, everything = 0;
 
  private:
   uint64_t Ensure(dom::Element* element);
-  void Apply(dom::Element* element, uint8_t reach);
-  void Stamp(const dom::Element* element, uint64_t ElementStyleSlot::*which, uint64_t now);
+  // The stamps of a slot: of itself, of what is under it, of its children; the last two for all of them (key 0) or for those with a key.
+  enum class Which : uint8_t { Self, Below, Children, ChildTrees };
+  struct Uncommitted {
+    std::weak_ptr<ElementStyleSlot> slot;
+    Which which;
+    std::shared_ptr<const Invalidation::Keys> keys;
+  };
+  void Apply(dom::Element* element, const Invalidation::Effect& effect);
+  // The :has() that may have changed their answer for a change at `element` (`inside`: among its children).
+  void ApplyHas(dom::Element* element, bool inside);
+  void Everything();
+  // (`keys`: null for the element itself, whose stamp asks for none.)
+  void Stamp(const dom::Element* element, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now);
+  static void Put(ElementStyleSlot& slot, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now);
   const RuleSet* Rules(dom::Node* tree, bool host);
 
   Sources sources_;
   Invalidation features_;  // of all the rule sets asked for since they last changed
+  std::vector<const RuleSet*> merged_;  // those already in it
   uint64_t version_ = 0;
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed
   // Stamped since the last commit.
-  std::vector<std::pair<std::weak_ptr<ElementStyleSlot>, uint64_t ElementStyleSlot::*>> uncommitted_;
+  std::vector<Uncommitted> uncommitted_;
   bool allUncommitted_ = false;
 };
 

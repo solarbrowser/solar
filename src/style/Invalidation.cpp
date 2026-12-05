@@ -6,6 +6,10 @@
 
 #include "solar/style/Invalidation.h"
 
+#include <algorithm>
+
+#include "solar/style/Selector.h"
+
 namespace solar::style {
 
 namespace {
@@ -18,76 +22,156 @@ std::string Lowered(std::string_view text) {
   return out;
 }
 
-}  // namespace
-
-uint8_t Invalidation::Of(const Names& names, std::string_view name) {
-  if (names.empty()) return 0;
-  const auto found = names.find(Lowered(name));
-  return found == names.end() ? 0 : found->second;
+std::shared_ptr<Invalidation::Keys>& Made(std::shared_ptr<Invalidation::Keys>& keys) {
+  if (!keys) keys = std::make_shared<Invalidation::Keys>();
+  return keys;
 }
 
-void Invalidation::Note(Names& names, std::string_view name, uint8_t reach) { names[Lowered(name)] |= reach; }
+void AddKey(std::shared_ptr<Invalidation::Keys>& keys, uint32_t key) {
+  if (key) Made(keys)->set.insert(key);
+  else Made(keys)->any = true;
+}
 
-void Invalidation::Add(const css::ComplexSelector& selector) { Walk(selector, kSelf); }
+void AddKeys(std::shared_ptr<Invalidation::Keys>& keys, const std::shared_ptr<Invalidation::Keys>& other) {
+  if (!other) return;
+  Made(keys);
+  keys->any = keys->any || other->any;
+  keys->set.insert(other->set.begin(), other->set.end());
+}
 
-void Invalidation::AddReaching(const css::ComplexSelector& head) { Walk(head, kAll); }
+}  // namespace
 
-// `outer` is how far the subject can be from the element the last compound is matched against.
-void Invalidation::Walk(const css::ComplexSelector& selector, uint8_t outer) {
+void Invalidation::Effect::Add(uint8_t bits, uint32_t subject, uint32_t sibling) {
+  reach |= bits;
+  if (bits & kBelow) AddKey(below, subject);
+  if (bits & kSiblings) AddKey(beside, sibling);
+  if (bits & kUnder) AddKey(under, sibling);
+  if (bits & kChildren) AddKey(child, subject);
+}
+
+void Invalidation::Effect::Merge(const Effect& other) {
+  reach |= other.reach;
+  AddKeys(below, other.below);
+  AddKeys(beside, other.beside);
+  AddKeys(under, other.under);
+  AddKeys(child, other.child);
+}
+
+const Invalidation::Effect* Invalidation::Of(const Names& names, std::string_view name) {
+  if (names.empty()) return nullptr;
+  const auto found = names.find(Lowered(name));
+  return found == names.end() ? nullptr : &found->second;
+}
+
+// A key the elements the compound is for must have: an id before a class before a name before an attribute; 0 where it names none.
+uint32_t Invalidation::KeyOf(const css::CompoundSelector& compound) {
+  uint32_t key = 0;
+  int rank = 0;
+  for (const css::SimpleSelector& simple : compound.simples) {
+    using Kind = css::SimpleSelector::Kind;
+    const int mine = simple.kind == Kind::Id ? 4 : simple.kind == Kind::Class ? 3 : simple.kind == Kind::Type ? 2 : simple.kind == Kind::Attribute ? 1 : 0;
+    if (mine <= rank) continue;
+    rank = mine;
+    key = AncestorFilter::HashOf(mine == 4 ? AncestorFilter::Key::Id : mine == 3 ? AncestorFilter::Key::Class : mine == 2 ? AncestorFilter::Key::Name : AncestorFilter::Key::Attribute, simple.name.str());
+  }
+  return key;
+}
+
+void Invalidation::Add(const css::ComplexSelector& selector) {
+  if (selector.compounds.empty()) return;
+  const uint32_t key = KeyOf(selector.compounds.back());
+  Walk(selector, At{kSelf, key, key, key, false});
+}
+
+void Invalidation::AddReaching(const css::ComplexSelector& head) { Walk(head, At{kAll, 0}); }
+
+// `at.reach` is how far the subject can be from the element the last compound is matched against.
+void Invalidation::Walk(const css::ComplexSelector& selector, At at) {
   for (size_t i = 0; i < selector.compounds.size(); ++i) {
-    uint8_t reach = outer;
+    At here = at;
+    here.compound = KeyOf(selector.compounds[i]);
     if (i + 1 < selector.compounds.size()) {
-      const css::Combinator after = selector.combinators[i];
-      const bool sibling = after == css::Combinator::NextSibling || after == css::Combinator::SubsequentSibling;
-      reach = static_cast<uint8_t>((sibling ? kSiblings : kBelow) | (outer & kAll));
-      if (sibling) children_ |= kSiblings;
+      const auto sibling = [&](size_t j) { return selector.combinators[j] == css::Combinator::NextSibling || selector.combinators[j] == css::Combinator::SubsequentSibling; };
+      // (A last step to a child, from the element itself, reaches its children and no further.)
+      uint8_t reach = at.reach == kSelf && i + 2 == selector.compounds.size() && selector.combinators[i] == css::Combinator::Child ? kChildren : kBelow;
+      if (sibling(i)) {
+        // (The way goes on from the last of the run of siblings: the subject is it, or is under it.)
+        size_t last = i + 1;
+        while (last + 1 < selector.compounds.size() && sibling(last)) ++last;
+        const bool down = last + 1 < selector.compounds.size() || (at.reach & (kBelow | kUnder | kChildren)) != 0;
+        reach = down ? kUnder : kSiblings;
+        here.sibling = KeyOf(selector.compounds[last]);
+        children_.Add(reach, at.subject, here.sibling);
+      }
+      here.reach = static_cast<uint8_t>(reach | (at.reach & kAll));
     }
-    for (const css::SimpleSelector& simple : selector.compounds[i].simples) Simple(simple, reach);
+    for (const css::SimpleSelector& simple : selector.compounds[i].simples) Simple(simple, here);
   }
 }
 
-void Invalidation::Simple(const css::SimpleSelector& simple, uint8_t reach) {
+void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
   using Kind = css::SimpleSelector::Kind;
   using Pseudo = css::PseudoClass;
-  const auto inside = [&](uint8_t outer) {
+  const auto note = [&](Effect& effect, uint8_t reach) { effect.Add(at.has ? static_cast<uint8_t>(kHas) : reach, at.subject, at.sibling); };
+  // A matter of the place among the siblings: it is the compound's element that is the sibling, the subject itself or what the subject is under.
+  const auto placed = [&](Effect& effect) {
+    const uint8_t reach = (at.reach & (kBelow | kUnder | kChildren)) ? kUnder : kSiblings;
+    effect.Add(at.has ? static_cast<uint8_t>(kHas) : static_cast<uint8_t>(reach | (at.reach & kAll)), at.subject, at.compound);
+  };
+  const auto inside = [&](At in) {
     if (!simple.list) return;
-    for (const css::ComplexSelector& selector : *simple.list) Walk(selector, outer);
+    for (const css::ComplexSelector& selector : *simple.list) {
+      // (In a :has() a selector of its own with a combinator can look above what the :has() is on: from there a change can be anywhere.)
+      if (in.has && at.has && selector.compounds.size() > 1) {
+        Walk(selector, At{kAll, 0});
+        continue;
+      }
+      Walk(selector, in);
+    }
   };
   switch (simple.kind) {
-    case Kind::Class: Note(classes_, simple.name.str(), reach); break;
-    case Kind::Id: Note(ids_, simple.name.str(), reach); break;
-    case Kind::Attribute: Note(attributes_, simple.name.str(), reach); break;
-    case Kind::Not: case Kind::Is: case Kind::Where: case Kind::Nesting: inside(reach); break;
-    // (What is under an element, or after it, is asked of it: from there a change can be anywhere.)
-    case Kind::Has:
-      children_ |= kAll;
-      inside(kAll);
+    case Kind::Class: note(classes_[Lowered(simple.name.str())], at.reach); break;
+    case Kind::Id: note(ids_[Lowered(simple.name.str())], at.reach); break;
+    case Kind::Attribute: note(attributes_[Lowered(simple.name.str())], at.reach); break;
+    case Kind::Not: case Kind::Is: case Kind::Where: case Kind::Nesting: inside(at); break;
+    case Kind::Has: {
+      Anchor& anchor = anchors_[at.compound];
+      anchor.from.Add(at.reach, at.subject, at.sibling);
+      children_.Add(kHas, at.subject, at.sibling);
+      if (!simple.list) break;
+      At in{at.reach, at.subject, 0, at.sibling, true};
+      for (const css::ComplexSelector& selector : *simple.list) {
+        const auto sibling = [](css::Combinator c) { return c == css::Combinator::NextSibling || c == css::Combinator::SubsequentSibling; };
+        anchor.beside = anchor.beside || sibling(selector.leading) || std::any_of(selector.combinators.begin(), selector.combinators.end(), sibling);
+        Walk(selector, in);
+      }
       break;
+    }
     case Kind::Nth:
-      children_ |= static_cast<uint8_t>(reach | kSiblings);
-      inside(static_cast<uint8_t>(reach | kSiblings));
+      placed(children_);
+      // ("of S": the siblings' own classes count.)
+      inside(At{static_cast<uint8_t>((at.reach & (kBelow | kUnder | kChildren)) ? kUnder : (at.reach | kSiblings)), at.subject, at.compound, at.compound, at.has});
       break;
-    case Kind::Host: inside(static_cast<uint8_t>(reach | kSelf | kBelow)); break;
-    case Kind::Lang: case Kind::Dir:
-      state_ |= static_cast<uint8_t>(reach | kBelow);
-      Note(attributes_, "lang", static_cast<uint8_t>(reach | kBelow));
-      Note(attributes_, "dir", static_cast<uint8_t>(reach | kBelow));
+    case Kind::Host: inside(At{static_cast<uint8_t>(at.reach | kSelf | kBelow), at.subject, at.compound, at.sibling, at.has}); break;
+    case Kind::Lang: case Kind::Dir: {
+      note(state_, static_cast<uint8_t>(at.reach | kBelow));
+      note(attributes_["lang"], static_cast<uint8_t>(at.reach | kBelow));
+      note(attributes_["dir"], static_cast<uint8_t>(at.reach | kBelow));
       break;
+    }
     case Kind::Pseudo:
       switch (simple.pseudo) {
-        case Pseudo::Empty: empty_ |= reach; break;
+        case Pseudo::Empty: note(empty_, at.reach); break;
         case Pseudo::FirstChild: case Pseudo::LastChild: case Pseudo::OnlyChild: case Pseudo::FirstOfType: case Pseudo::LastOfType: case Pseudo::OnlyOfType:
-          children_ |= static_cast<uint8_t>(reach | kSiblings);
+          placed(children_);
           break;
         case Pseudo::Root: case Pseudo::Scope: break;
         // (What is above says these of what is under it: a disabled fieldset, an editing host.)
-        case Pseudo::Disabled: case Pseudo::Enabled: case Pseudo::ReadOnly: case Pseudo::ReadWrite: state_ |= static_cast<uint8_t>(reach | kBelow); break;
-        // (One of a group of radio buttons, or a form, is another's.)
+        case Pseudo::Disabled: case Pseudo::Enabled: case Pseudo::ReadOnly: case Pseudo::ReadWrite: note(state_, static_cast<uint8_t>(at.reach | kBelow)); break;
         case Pseudo::Checked: case Pseudo::Indeterminate: case Pseudo::Default: case Pseudo::Valid: case Pseudo::Invalid: case Pseudo::UserValid: case Pseudo::UserInvalid:
-        case Pseudo::Target: case Pseudo::TargetWithin:
-          state_ |= kAll;
+          note(state_, static_cast<uint8_t>(at.reach | kGroup));
           break;
-        default: state_ |= reach; break;
+        default: note(state_, at.reach); break;
       }
       break;
     default: break;
@@ -95,12 +179,17 @@ void Invalidation::Simple(const css::SimpleSelector& simple, uint8_t reach) {
 }
 
 void Invalidation::Merge(const Invalidation& other) {
-  for (const auto& [name, reach] : other.classes_) classes_[name] |= reach;
-  for (const auto& [name, reach] : other.ids_) ids_[name] |= reach;
-  for (const auto& [name, reach] : other.attributes_) attributes_[name] |= reach;
-  state_ |= other.state_;
-  children_ |= other.children_;
-  empty_ |= other.empty_;
+  for (const auto& [name, effect] : other.classes_) classes_[name].Merge(effect);
+  for (const auto& [name, effect] : other.ids_) ids_[name].Merge(effect);
+  for (const auto& [name, effect] : other.attributes_) attributes_[name].Merge(effect);
+  state_.Merge(other.state_);
+  children_.Merge(other.children_);
+  empty_.Merge(other.empty_);
+  for (const auto& [key, anchor] : other.anchors_) {
+    Anchor& mine = anchors_[key];
+    mine.from.Merge(anchor.from);
+    mine.beside = mine.beside || anchor.beside;
+  }
 }
 
 }  // namespace solar::style

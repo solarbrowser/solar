@@ -37,7 +37,7 @@ const ElementAtoms& AtomsOf(const dom::Element* element);
 // hashes are of the text in lower case, which is a match more now and then and never one less.
 class AncestorFilter {
  public:
-  enum class Key : uint8_t { Id, Class, Name };
+  enum class Key : uint8_t { Id, Class, Name, Attribute };  // (of the elements above, the filter has no attributes)
   static uint32_t HashOf(Key kind, std::string_view text);
   void Add(uint32_t hash) {
     Set(hash);
