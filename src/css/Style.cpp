@@ -3054,17 +3054,24 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
   }
   if (sheets.empty()) return nullptr;
   // (The set is made again when the rules may be others.)
-  static std::map<std::pair<std::vector<CssStyleSheet*>, bool>, std::pair<uint64_t, std::unique_ptr<style::RuleSet>>> sets;
+  static std::map<std::pair<std::vector<CssStyleSheet*>, bool>, std::pair<uint64_t, std::shared_ptr<style::RuleSet>>> sets;
+  static std::map<std::pair<dom::Node*, bool>, std::shared_ptr<style::RuleSet>> latest;
   const uint64_t version = dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
   // (Kept while a match goes on: the sets are let go of between elements, not between the trees of one.)
   auto& entry = sets[{sheets, host}];
+  // (Most of the times the version moves, or a sheet comes to a tree, the rules are the ones they were: a sheet may have only fonts and keyframes.)
+  if (entry.first != version || !entry.second) {
+    const std::shared_ptr<style::RuleSet>& last = entry.second ? entry.second : latest[{tree, host}];
+    if (last && last->StillOf(sheets, media)) entry = {version, last};
+  }
   if (!entry.second || entry.first != version) {
     // (One that is replaced may be in the middle of being matched against: the question of a container brings layout about, which asks for styles. It is let go of later.)
-    static std::deque<std::unique_ptr<style::RuleSet>> retired;
+    static std::deque<std::shared_ptr<style::RuleSet>> retired;
     if (entry.second) retired.push_back(std::move(entry.second));
     if (retired.size() > 32) retired.pop_front();
-    entry = {version, std::make_unique<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
+    entry = {version, std::make_shared<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
   }
+  latest[{tree, host}] = entry.second;
   return entry.second.get();
 }
 

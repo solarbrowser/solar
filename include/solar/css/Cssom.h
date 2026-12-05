@@ -248,6 +248,12 @@ struct CssRule : Quanta::DOMObject {
   // Scope rule: <scope-start> and <scope-end> (none: absent).
   bool isNested = false;  // a style rule inside another
   uint32_t selectorsChanged = 0;  // how many times script has given a style rule other selectors
+  // No other rule has had it: what is kept of a rule is not taken for one that came to the same address.
+  static uint32_t NextSerial() {
+    static uint32_t last = 0;
+    return ++last;
+  }
+  const uint32_t serial = NextSerial();
   // A property rule: what it registers, if it is a valid one.
   std::unique_ptr<RegisteredProperty> registered;  // (made for the rule that registers one: of a rule in a hundred it is a hundred and fifty bytes)
 

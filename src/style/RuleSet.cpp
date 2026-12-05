@@ -76,6 +76,18 @@ struct RuleSet::Layers {
 };
 
 RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, int unlayered, int layerBase) : unlayered_(unlayered), layerBase_(layerBase) {
+  static uint64_t made = 0;
+  serial_ = ++made;
+  Read(sheets, media);
+}
+
+bool RuleSet::StillOf(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) const {
+  RuleSet now(unlayered_, layerBase_);
+  now.Read(sheets, media);
+  return std::equal(signature_->begin(), signature_->end(), now.signature_->begin(), now.signature_->end(), [](const Entry& a, const Entry& b) { return a.id == b.id; });
+}
+
+void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) {
   Layers layers;
   const auto walk = [&] {
     layers.anonymous = 0;
@@ -84,8 +96,6 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
       Walk(sheet->rules, Place{unlayered_}, layers);
     }
   };
-  static uint64_t made = 0;
-  serial_ = ++made;
   media_ = &media;
   walk();
   layers.Rank();
@@ -196,7 +206,7 @@ void RuleSet::AddBare(const css::CssRule& rule, const Place& place) {
 void RuleSet::Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key) {
   uint64_t id = 14695981039346656037ull;
   const auto mix = [&](uint64_t value) { id = (id ^ value) * 1099511628211ull; };
-  mix(reinterpret_cast<uintptr_t>(rule.rule));
+  mix(rule.rule->serial);
   mix(reinterpret_cast<uintptr_t>(selectors.selectors.get()));
   // (Its own, or those of a rule its & stands for.)
   for (const css::CssRule* up = rule.rule; up; up = up->parentRule) mix(up->selectorsChanged);
@@ -204,7 +214,7 @@ void RuleSet::Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key
   mix(static_cast<uint64_t>(rule.layer));
   mix(rule.starting);
   for (const int first : {rule.container, rule.scope}) {
-    for (int group = first; group >= 0; group = groups_[static_cast<size_t>(group)].outer) mix(reinterpret_cast<uintptr_t>(groups_[static_cast<size_t>(group)].rule));
+    for (int group = first; group >= 0; group = groups_[static_cast<size_t>(group)].outer) mix(groups_[static_cast<size_t>(group)].rule->serial);
     mix(1);
   }
   signature_->push_back({id, key});
@@ -215,6 +225,10 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
   rules_.push_back({&rule, place.container, place.scope, place.layer, place.starting});
   for (const css::ComplexSelector& selector : *selectors.selectors) {
     if (selector.compounds.empty()) continue;
+    if (signingOnly_) {
+      Sign(rules_.back(), selectors, 0);
+      continue;
+    }
     const std::vector<SimpleSelector>& last = selector.compounds.back().simples;
     if (!last.empty() && last.back().kind == SimpleSelector::Kind::PseudoElement && (last.back().name == "slotted" || last.back().name == "part")) {
       Reaching reaching{number, selector, last.back().value, css::SpecificityOf(selector)};

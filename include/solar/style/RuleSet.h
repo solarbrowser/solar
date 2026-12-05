@@ -44,6 +44,8 @@ class RuleSet {
   // around the host.
   RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, int unlayered = kUnlayered, int layerBase = 0);
 
+  // Whether a set made of the sheets now would be this one: told by going through them without compiling anything.
+  bool StillOf(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media) const;
   // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it. `above`, where it is given,
   // has what the elements above the element have.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
@@ -111,6 +113,9 @@ class RuleSet {
   Roots ScopeRoots(int group, const dom::Element* element, const css::MatchContext& context) const;
 
   const css::MediaEnvironment* media_ = nullptr;  // (while the sheets are walked)
+  bool signingOnly_ = false;
+  RuleSet(int unlayered, int layerBase) : unlayered_(unlayered), layerBase_(layerBase), signingOnly_(true) {}
+  void Read(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media);
   std::vector<Group> groups_;
   std::vector<Reaching> slotted_, parts_;
   Invalidation features_;
