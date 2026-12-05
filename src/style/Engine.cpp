@@ -111,6 +111,45 @@ void ReadAnimated(const dom::Element* element, std::vector<Animated>& out, std::
   std::sort(out.begin(), out.end(), [](const Animated& a, const Animated& b) { return a.property < b.property; });
 }
 
+// 1 for revert (the declarations of the same origin are left out), 2 for revert-layer (those of the same layer of it), 0 for another word.
+// (revert-rule is not yet taken: it stays what won.)
+int Reverts(std::string_view word) {
+  std::string lowered(word);
+  for (char& c : lowered) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+  }
+  return lowered == "revert" ? 1 : lowered == "revert-layer" ? 2 : 0;
+}
+
+bool OfAuthor(const Precedence& p) { return p.origin == 1 || p.origin == 2; }
+
+// What applies when what the winner says to leave out is left out, as often as what is then found says so again; null where nothing is left.
+template <class D, class Mine, class Says>
+const D* RollBack(const std::vector<std::pair<const D*, Precedence>>& offered, const D* winner, Precedence& precedence, Mine mine, Says says) {
+  int how = says(*winner);
+  if (!how) return winner;
+  std::vector<std::pair<const D*, Precedence>> left;
+  for (const auto& entry : offered) {
+    if (mine(*entry.first) && entry.first != winner) left.push_back(entry);
+  }
+  while (how) {
+    std::erase_if(left, [&](const auto& entry) {
+      if (how == 1) return OfAuthor(entry.second) == OfAuthor(precedence);
+      return OfAuthor(entry.second) == OfAuthor(precedence) && entry.second.layer == precedence.layer && entry.second.origin == precedence.origin;
+    });
+    if (left.empty()) return nullptr;
+    size_t top = 0;
+    for (size_t i = 1; i < left.size(); ++i) {
+      if (left[i].second.Beats(left[top].second)) top = i;
+    }
+    winner = left[top].first;
+    precedence = left[top].second;
+    left.erase(left.begin() + static_cast<std::ptrdiff_t>(top));
+    how = says(*winner);
+  }
+  return winner;
+}
+
 }  // namespace
 
 const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
@@ -140,14 +179,25 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   static Cascade cascade;
   cascade.Clear();
   uint32_t order = 0;
+  // What was offered, for revert to find what applies when what says it is left out.
+  static std::vector<std::pair<const Declared*, Precedence>> offered;
+  static std::vector<std::pair<const CustomDeclared*, Precedence>> offeredCustom;
+  offered.clear();
+  offeredCustom.clear();
   const auto add = [&](const Block& block, bool author, bool attached, int layer, css::Specificity specificity, uint32_t proximity = UINT32_MAX, int treeContext = 0) {
     const auto precedence = [&](bool important) {
       Precedence p = PrecedenceOf(author, important, attached, layer, specificity, ++order, proximity);
       p.context = treeContext;
       return p;
     };
-    for (const Declared& declared : block.longhands) cascade.Add(declared.property, &declared, precedence(declared.important));
-    for (const CustomDeclared& custom : block.custom) cascade.AddCustom(custom.name, &custom, precedence(custom.important));
+    for (const Declared& declared : block.longhands) {
+      offered.push_back({&declared, precedence(declared.important)});
+      cascade.Add(declared.property, &declared, offered.back().second);
+    }
+    for (const CustomDeclared& custom : block.custom) {
+      offeredCustom.push_back({&custom, precedence(custom.important)});
+      cascade.AddCustom(custom.name, &custom, offeredCustom.back().second);
+    }
   };
   sources_.agent(element, matching, [&](const Block& block, css::Specificity specificity) { add(block, false, false, kUnlayered, specificity); });
   // (The blocks of the element itself are held until the winners are taken out of them.)
@@ -160,10 +210,27 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   std::vector<Won> winners;
   for (size_t i = 0; i < css::kPropertyDefinitionCount; ++i) {
     const auto property = static_cast<PropertyId>(i);
-    if (const void* winner = cascade.Winner(property)) winners.push_back({property, *static_cast<const Declared*>(winner), cascade.PrecedenceOfWinner(property)});
+    const void* winner = cascade.Winner(property);
+    if (!winner) continue;
+    const Declared* declared = static_cast<const Declared*>(winner);
+    Precedence precedence = cascade.PrecedenceOfWinner(property);
+    declared = RollBack(
+        offered, declared, precedence, [property](const Declared& d) { return d.property == property; },
+        [](const Declared& d) { return d.value.kind == Value::Kind::Wide ? Reverts(KeywordText(d.value.keyword)) : 0; });
+    if (declared) winners.push_back({property, *declared, precedence});
   }
   std::vector<CustomDeclared> custom;
-  cascade.ForEachCustom([&](const void* declaration) { custom.push_back(*static_cast<const CustomDeclared*>(declaration)); });
+  cascade.ForEachCustom([&](const void* winner) {
+    const CustomDeclared* declared = static_cast<const CustomDeclared*>(winner);
+    Precedence precedence;
+    for (const auto& [each, p] : offeredCustom) {
+      if (each == declared) precedence = p;
+    }
+    declared = RollBack(
+        offeredCustom, declared, precedence, [&](const CustomDeclared& d) { return d.name == static_cast<const CustomDeclared*>(winner)->name; },
+        [](const CustomDeclared& d) { return css::IsCssWideKeyword(*d.tokens) ? Reverts(css::Serialize(css::Trimmed(*d.tokens))) : 0; });
+    if (declared) custom.push_back(*declared);
+  });
   std::sort(custom.begin(), custom.end(), [](const CustomDeclared& a, const CustomDeclared& b) { return a.name < b.name; });
   return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement != nullptr);
 }
@@ -236,7 +303,8 @@ uint64_t Engine::Ensure(dom::Element* element) {
     Environment environment;
     sources_.environment(environment);
     const Environment& before = slot->computed->MadeIn();
-    if (slot->animations != animations || slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight) {
+    if (slot->animations != animations || slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight ||
+        before.registered != environment.registered || before.prefersDark != environment.prefersDark || before.metaScheme != environment.metaScheme) {
       slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, false);
     }
   }

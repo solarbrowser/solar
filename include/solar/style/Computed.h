@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,6 +16,8 @@
 #include "solar/style/Block.h"
 #include "solar/style/Cascade.h"
 #include "solar/css/Logical.h"
+#include "solar/css/Registry.h"
+#include "solar/css/Values.h"
 
 namespace solar::style {
 
@@ -40,6 +43,10 @@ std::string NormalizeShadows(const std::string& text, size_t lengths, const std:
 // What values come from outside the document.
 struct Environment {
   double viewportWidth = 800, viewportHeight = 600;
+  bool prefersDark = false;
+  std::string metaScheme;  // what <meta name=color-scheme> says
+  // The registered custom properties of the document (@property, CSS.registerProperty), by name; null where there are none. One list until they change.
+  std::shared_ptr<const std::map<std::string, css::RegisteredProperty>> registered;
 };
 
 class ComputedStyle {
@@ -68,9 +75,15 @@ class ComputedStyle {
   // The value of a custom property with its own var()s put in; none where there is none, `unknown` set where it is not worked out yet.
   std::optional<css::ComponentValues> Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const;
   // `tokens` with every var() put in; none where one has no value and no fallback.
+  // The value `tokens` has as one of the registered property's syntax; none where it is not one.
+  std::optional<css::ComponentValues> Typed(const css::RegisteredProperty& registration, const css::ComponentValues& tokens, bool& unknown) const;
+  // What lengths and colors in a value are worked out against; false where something it uses is not known (`fontSize`: in font-size itself).
+  bool ContextFor(const css::ComponentValues& values, bool fontSize, bool color, css::ComputeContext& out) const;
   std::optional<css::ComponentValues> Substitute(const css::ComponentValues& tokens, std::vector<std::string>& visiting, bool& unknown) const;
   std::optional<Value> Computed(PropertyId property, const Value& specified, const std::string& base) const;
   std::optional<Value> ColorValue(PropertyId property, const Value& specified) const;
+  // "light" or "dark": which of them system colors and light-dark() are here; none where color-scheme is not known.
+  std::optional<std::string> UsedScheme() const;
   // A value read by the grammar of its property, with the relative units and the colors in it worked out.
   std::optional<Value> Matched(PropertyId property, const Value& specified, const std::string& base) const;
 
@@ -79,6 +92,8 @@ class ComputedStyle {
   mutable std::vector<std::pair<PropertyId, std::optional<Value>>> computed_;  // by property
   std::vector<Animated> animated_;
   bool hasLogical_ = false;
+  mutable bool sizing_ = false;    // font-size is being worked out: what stands on it can not be asked for
+  mutable bool coloring_ = false;  // color is: currentcolor in it is the color above
   Environment environment_;
   std::vector<Won> winners_;
   std::vector<CustomDeclared> custom_;

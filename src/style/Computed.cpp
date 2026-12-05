@@ -130,6 +130,53 @@ std::string NormalizeShadows(const std::string& text, size_t lengths, const std:
   return out;
 }
 
+bool ComputedStyle::ContextFor(const css::ComponentValues& values, bool fontSize, bool color, css::ComputeContext& context) const {
+  Uses uses;
+  FindUses(values, uses);
+  if (uses.other) return false;
+  context.viewportWidth = environment_.viewportWidth;
+  context.viewportHeight = environment_.viewportHeight;
+  // (In font-size itself an em, and a percentage, are of the size above.)
+  if (uses.em || fontSize) {
+    if (!fontSize && sizing_) return false;
+    const std::optional<double> size = fontSize ? (parent_ ? parent_->FontSize() : std::optional<double>(16)) : FontSize();
+    if (!size) return false;
+    context.fontSize = *size;
+  } else if (!sizing_) {
+    if (const std::optional<double> size = FontSize()) context.fontSize = *size;
+  }
+  if (uses.rem) {
+    if (!parent_ && sizing_) {
+      context.rootFontSize = 16;
+    } else {
+      const std::optional<double> root = Root().FontSize();
+      if (!root) return false;
+      context.rootFontSize = *root;
+    }
+  }
+  // (Looked for only for a value that may say one of them.)
+  static const PropertyId schemeProperty = PropertyIdOf("color-scheme");
+  if (const std::string text = Lowered(css::SerializeValue(values)); schemeProperty != kNoProperty) {
+    for (const char* word : {"canvas", "text", "field", "button", "mark", "highlight", "accentcolor", "selecteditem", "light-dark"}) {
+      if (!Contains(text, word)) continue;
+      const std::optional<std::string> scheme = UsedScheme();
+      if (!scheme) return false;
+      context.colorScheme = *scheme;
+      break;
+    }
+  }
+  if (uses.currentColor || color) {
+    static const PropertyId property = PropertyIdOf("color");
+    const std::optional<Value> current = !coloring_ ? Get(property) : parent_ ? parent_->Get(property) : std::optional<Value>();
+    if (!current) {
+      if (!coloring_ || parent_) return false;
+    } else {
+      context.currentColor = current->Text();
+    }
+  }
+  return true;
+}
+
 std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& specified, const std::string& base) const {
   const css::PropertyDefinition& definition = Definition(property);
   const std::string_view name = definition.name;
@@ -137,26 +184,9 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
   const css::ComponentValues values = specified.tokens ? *specified.tokens : css::ParseComponentValues(specified.Text());
   Uses uses;
   FindUses(values, uses);
-  if (uses.other) return std::nullopt;
   const bool shadow = name == "box-shadow" || name == "-webkit-box-shadow" || name == "text-shadow";
   css::ComputeContext context;
-  context.viewportWidth = environment_.viewportWidth;
-  context.viewportHeight = environment_.viewportHeight;
-  // (In font-size itself an em, and a percentage, are of the size above.)
-  const std::optional<double> size = fontSize ? (parent_ ? parent_->FontSize() : std::optional<double>(16)) : FontSize();
-  if (size) context.fontSize = *size;
-  else if (uses.em || fontSize) return std::nullopt;
-  if (uses.rem) {
-    const std::optional<double> root = fontSize && !parent_ ? std::optional<double>(16) : Root().FontSize();
-    if (!root) return std::nullopt;
-    context.rootFontSize = *root;
-  }
-  if (uses.currentColor || shadow) {
-    static const PropertyId color = PropertyIdOf("color");
-    const std::optional<Value> current = Get(color);
-    if (!current) return std::nullopt;
-    context.currentColor = current->Text();
-  }
+  if (!ContextFor(values, fontSize, shadow, context)) return std::nullopt;
   css::ValueMatch match;
   css::SetValueBaseUrl(uses.url ? base : std::string());
   const bool matched = css::MatchPropertyValue(definition, values, match, &context);
@@ -184,18 +214,30 @@ ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclare
 }
 
 std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const {
+  const css::RegisteredProperty* registration = nullptr;
+  if (environment_.registered) {
+    const auto found = environment_.registered->find(name);
+    if (found != environment_.registered->end()) registration = &found->second;
+  }
+  const bool inherits = !registration || registration->inherits;  // (one that is not registered always does)
+  const auto initial = [&]() -> std::optional<css::ComponentValues> {
+    if (!registration || !registration->initialValue) return std::nullopt;
+    const css::ComponentValues tokens = css::ParseComponentValues(*registration->initialValue);
+    return registration->universal() ? std::optional<css::ComponentValues>(tokens) : Typed(*registration, tokens, unknown);
+  };
   // (What is above was worked out there, with a way of its own.)
   const auto above = [&]() -> std::optional<css::ComponentValues> {
     std::vector<std::string> theirs;
-    return parent_ ? parent_->Custom(name, theirs, unknown) : std::nullopt;
+    return parent_ ? parent_->Custom(name, theirs, unknown) : initial();
   };
   const auto at = std::lower_bound(custom_.begin(), custom_.end(), name, [](const CustomDeclared& c, const std::string& n) { return c.name < n; });
-  if (at == custom_.end() || at->name != name) return above();
+  if (at == custom_.end() || at->name != name) return inherits ? above() : initial();
   const css::ComponentValues& tokens = *at->tokens;
   if (css::IsCssWideKeyword(tokens)) {
     const std::string word = Lowered(css::Serialize(css::Trimmed(tokens)));
-    if (word == "initial") return std::nullopt;
-    if (word == "inherit" || word == "unset") return above();
+    if (word == "initial") return initial();
+    if (word == "inherit") return above();
+    if (word == "unset") return inherits ? above() : initial();
     unknown = true;  // (revert and its kind: not yet)
     return std::nullopt;
   }
@@ -207,8 +249,28 @@ std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& nam
   }
   visiting.push_back(name);
   std::optional<css::ComponentValues> out = Substitute(tokens, visiting, unknown);
+  if (out && registration && !registration->universal()) {
+    out = Typed(*registration, *out, unknown);
+    // (Not a value of its syntax once the variables are in: as unset.)
+    if (!out && !unknown) out = inherits ? above() : initial();
+  } else if (out) {
+    out = css::Trimmed(*out);
+  } else if (!unknown && registration) {
+    out = inherits ? above() : initial();
+  }
   visiting.pop_back();
   return out;
+}
+
+std::optional<css::ComponentValues> ComputedStyle::Typed(const css::RegisteredProperty& registration, const css::ComponentValues& tokens, bool& unknown) const {
+  css::ComputeContext context;
+  if (!ContextFor(tokens, false, false, context)) {
+    unknown = true;
+    return std::nullopt;
+  }
+  css::ValueMatch match;
+  if (!css::MatchSyntax(registration.matcherSyntax, css::Trimmed(tokens), match, &context)) return std::nullopt;
+  return std::move(match.normalized);
 }
 
 std::optional<css::ComponentValues> ComputedStyle::Substitute(const css::ComponentValues& tokens, std::vector<std::string>& visiting, bool& unknown) const {
@@ -223,7 +285,23 @@ std::optional<css::ComponentValues> ComputedStyle::Substitute(const css::Compone
     for (char& c : function) {
       if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
     }
-    if (function == "env" || function == "attr" || function == "if" || function.starts_with("--")) {
+    if (function == "env") {
+      // (The areas a screen keeps for itself are none here; another name has only its fallback.)
+      size_t i = 0;
+      while (i < value.children.size() && value.children[i].IsWhitespace()) ++i;
+      if (i < value.children.size() && value.children[i].IsIdent() && value.children[i].token.value.starts_with("safe-area-inset-")) {
+        const css::ComponentValues zero = css::ParseComponentValues("0px");
+        out.insert(out.end(), zero.begin(), zero.end());
+        continue;
+      }
+      while (i < value.children.size() && !value.children[i].IsToken(css::Token::Type::Comma)) ++i;
+      if (i == value.children.size()) return std::nullopt;
+      std::optional<css::ComponentValues> fallback = Substitute(css::ComponentValues(value.children.begin() + static_cast<std::ptrdiff_t>(i) + 1, value.children.end()), visiting, unknown);
+      if (!fallback) return std::nullopt;
+      out.insert(out.end(), fallback->begin(), fallback->end());
+      continue;
+    }
+    if (function == "attr" || function == "if" || function.starts_with("--")) {
       unknown = true;
       return std::nullopt;
     }
@@ -317,7 +395,13 @@ std::optional<Value> ComputedStyle::Get(PropertyId property) const {
   const auto below = [](const std::pair<PropertyId, std::optional<Value>>& entry, PropertyId p) { return entry.first < p; };
   const auto at = std::lower_bound(computed_.begin(), computed_.end(), property, below);
   if (at != computed_.end() && at->first == property) return at->second;
+  static const PropertyId color = PropertyIdOf("color");
+  const bool outer = sizing_, outerColor = coloring_;
+  sizing_ = sizing_ || property == FontSizeProperty();
+  coloring_ = coloring_ || property == color;
   const std::optional<Value> value = Work(property);
+  sizing_ = outer;
+  coloring_ = outerColor;
   // (Working it out may have asked for others, and put them in.)
   computed_.insert(std::lower_bound(computed_.begin(), computed_.end(), property, below), {property, value});
   return value;
@@ -370,12 +454,25 @@ std::optional<Value> ComputedStyle::Work(PropertyId property) const {
   return Computed(property, specified, declared->base.str());
 }
 
+// Dark only for what says it can be dark (the color-scheme property, and where that says nothing the document's meta) when the user asks for dark, or can only be dark.
+std::optional<std::string> ComputedStyle::UsedScheme() const {
+  static const PropertyId property = PropertyIdOf("color-scheme");
+  const std::optional<Value> value = Get(property);
+  if (!value) return std::nullopt;
+  std::string supported = value->Text();
+  if (supported.empty() || supported == "normal") supported = environment_.metaScheme;
+  const std::string words = " " + supported + " ";
+  const bool dark = Contains(words, " dark "), light = Contains(words, " light ");
+  return std::string(dark && (!light || environment_.prefersDark) ? "dark" : "light");
+}
+
 std::optional<Value> ComputedStyle::ColorValue(PropertyId property, const Value& specified) const {
   if (specified.kind != Value::Kind::Color && specified.kind != Value::Kind::Keyword) return std::nullopt;
   const std::string text = specified.Text();
   if (text == "none" || text == "auto" || text.starts_with("context-")) return specified;
-  static const PropertyId color = PropertyIdOf("color"), scheme = PropertyIdOf("color-scheme");
-  if (const std::optional<Value> used = Get(scheme); !used || used->Text() != "normal") return std::nullopt;  // (dark schemes: not yet)
+  static const PropertyId color = PropertyIdOf("color");
+  const std::optional<std::string> scheme = UsedScheme();
+  if (!scheme) return std::nullopt;
   std::string current = "rgb(0, 0, 0)";
   if (text == "currentcolor") {
     // (For color itself it is the color above.)
@@ -386,7 +483,7 @@ std::optional<Value> ComputedStyle::ColorValue(PropertyId property, const Value&
   }
   const css::ComponentValues values = css::ParseComponentValues(text);
   if (values.empty()) return std::nullopt;
-  const std::optional<css::ComponentValue> computed = css::ComputeColor(values[0], current, "light");
+  const std::optional<css::ComponentValue> computed = css::ComputeColor(values[0], current, *scheme);
   if (!computed) return std::nullopt;
   Value out;
   out.kind = Value::Kind::Other;

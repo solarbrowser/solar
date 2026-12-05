@@ -3114,6 +3114,32 @@ style::Engine& VerifiedEngine(dom::Element* element) {
     const MediaEnvironment media = EnvironmentFor(document);
     out.viewportWidth = media.width;
     out.viewportHeight = media.height;
+    // (The list is made once for each change of the rules: it walks every sheet.)
+    static std::map<const dom::Document*, std::pair<uint64_t, std::shared_ptr<const std::map<std::string, RegisteredProperty>>>> lists;
+    auto& entry = lists[document];
+    const uint64_t version = static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion;
+    if (entry.first != version) {
+      const std::map<std::string, RegisteredProperty> fromSheets = RegisteredFromSheets(document);
+      auto made = std::make_shared<std::map<std::string, RegisteredProperty>>();
+      for (const std::string& name : RegisteredNames(document)) {
+        if (std::optional<RegisteredProperty> property = LookupRegistered(document, name, &fromSheets)) made->emplace(name, std::move(*property));
+      }
+      for (const auto& [name, property] : fromSheets) made->emplace(name, property);
+      entry = {version, made->empty() ? nullptr : std::move(made)};
+    }
+    out.registered = entry.second;
+    out.prefersDark = CurrentMediaEnvironment().colorScheme == "dark";
+    out.metaScheme.clear();
+    dom::Element* root = document->DocumentElement();
+    for (dom::Node* head = root ? root->firstChild : nullptr; head && out.metaScheme.empty(); head = head->nextSibling) {
+      if (!head->IsElement() || !static_cast<dom::Element*>(head)->IsHtml("head")) continue;
+      for (dom::Node* child = head->firstChild; child && out.metaScheme.empty(); child = child->nextSibling) {
+        if (!child->IsElement() || !static_cast<dom::Element*>(child)->IsHtml("meta")) continue;
+        std::string name = dom::GetAttribute(static_cast<const dom::Element*>(child), "name").value_or("");
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (name == "color-scheme") out.metaScheme = dom::GetAttribute(static_cast<const dom::Element*>(child), "content").value_or("");
+      }
+    }
   };
   sources.version = [document] {
     const MediaEnvironment media = EnvironmentFor(document);
@@ -3558,11 +3584,11 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     ++gatherer.ruleSerial;
     for (const DeclarationEntry& entry : style.storage.back()) gatherer.Offer(entry, true, true, kUnlayered, Specificity{});
   }
-  if (verifyCascade) VerifyCascade(const_cast<dom::Element*>(element), gatherer.matchContext, gatherer.startingMode, style.cascade);
   style.has = TakeHasUse();
   SetHasSubject(subjectOfOuter);
   MergeHasUse(hasOfOuter);
   RollBack(style.cascade);
+  if (verifyCascade) VerifyCascade(const_cast<dom::Element*>(element), gatherer.matchContext, gatherer.startingMode, style.cascade);
   style.cascade.Compact();
   for (const auto& [name, winner] : style.cascade) {
     (void)winner;
