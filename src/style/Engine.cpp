@@ -183,6 +183,7 @@ const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
 std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
   ++matches;
   css::MatchContext matching = context;
+  matchedInView_ = matchedInView_ || dom::InCommittedView();
   matching.quirks = sources_.quirks;
   std::vector<MatchedRule> rules;
   AncestorFilter above;
@@ -340,6 +341,13 @@ uint64_t Engine::Ensure(dom::Element* element) {
     slot->always = asked;
     slot->matched = clock_;
     // (A class can change what is made for a pseudo-element and nothing of the element: those that were made are made again, to be told.)
+    static const PropertyId content = PropertyIdOf("content");
+    std::erase_if(slot->pseudos, [&](const ElementStyleSlot::Pseudo& kept) {
+      if (kept.name != "before" && kept.name != "after") return false;
+      const auto& winners = kept.computed->Winners();
+      if (std::any_of(winners.begin(), winners.end(), [](const Won& w) { return w.property == content; })) return false;
+      return !AnyContentRule(element);
+    });
     for (ElementStyleSlot::Pseudo& kept : slot->pseudos) {
       css::MatchContext context;
       context.pseudoElement = &kept.name;
@@ -486,6 +494,20 @@ uint64_t Engine::EpochOf(dom::Element* element) {
   }
   StyleOf(element);
   return SlotOf(element)->epoch;
+}
+
+bool Engine::MayGiveContent(dom::Element* element) {
+  StyleOf(element);
+  return AnyContentRule(element);
+}
+
+bool Engine::AnyContentRule(dom::Element* element) {
+  if (sources_.agentGivesContent(element)) return true;
+  dom::Node* tree = element;
+  while (dom::ParentOf(tree)) tree = dom::ParentOf(tree);
+  if (const RuleSet* set = Rules(tree, false); set && set->MayGiveContent(element)) return true;
+  // (A host and a slotted element take rules from other trees: not looked into.)
+  return element->ShadowRootInView() || dom::AssignedSlotOf(element) || (tree->IsFragment() && element->FindAttribute("part"));
 }
 
 std::shared_ptr<const ComputedStyle> Engine::PseudoStyleOf(dom::Element* element, const std::string& pseudo) {
@@ -654,6 +676,17 @@ void Engine::Committed() {
   // (What animations give is read from the view too.)
   const uint64_t now = ++clock_;
   if (uncommitted_.empty() && !allUncommitted_) return;
+  // (Only what was matched from the older copy since a stamp is stale by it: where nothing was, the stamps stand as they are.)
+  if (!matchedInView_) {
+    for (const Uncommitted& entry : uncommitted_) {
+      if (const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock()) slot->uncommitted = false;
+    }
+    uncommitted_.clear();
+    allUncommitted_ = false;
+    committed_ = now;
+    return;
+  }
+  matchedInView_ = false;
   ++stamps_;
   if (allUncommitted_) everything_ = stamps_;
   // (Every stamp made since the last commit is made again: what was matched from the view meanwhile saw the tree as it was before.)
@@ -705,12 +738,36 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
     // (What its children are of each other: those of them, and those under them, that a selector can mean. Selectors that say what the parent is are asked of
     // the parents that are it.)
     const auto& byParent = features_.OfChildren();
+    // (A child put at the end changes nothing for those before it, but that the last of them is the last no more: unless something counts from the end.)
+    dom::Element* last = nullptr;
+    const bool appended = dom::g_appending && !features_.CountsFromEnd();
+    if (appended) {
+      for (dom::Node* child = element->lastChild; child && !last; child = child->previousSibling) {
+        if (child->IsElement()) last = static_cast<dom::Element*>(child);
+      }
+    }
     const auto apply = [&](uint32_t key) {
       const auto found = byParent.find(key);
       if (found == byParent.end()) return;
       const Invalidation::Effect& children = found->second;
       if (children.reach & Invalidation::kAll) Everything();
       const uint64_t now = ++clock_;
+      if (appended) {
+        if (!last || !SlotOf(last)) return;
+        const auto has = [&](const std::shared_ptr<Invalidation::Keys>& keys) {
+          if (!keys) return false;
+          bool found = keys->any;
+          ForEachKey(last, [&](uint32_t k) { found = found || keys->set.count(k) != 0; });
+          return found;
+        };
+        if (has(children.beside)) Stamp(last, Which::Self, nullptr, now);
+        if (has(children.under)) {
+          Stamp(last, Which::Self, nullptr, now);
+          Stamp(last, Which::Below, Subtree().below, now);
+        }
+        if (children.reach & Invalidation::kBelow) Stamp(element, Which::Below, children.below, now);
+        return;
+      }
       Stamp(element, Which::Children, children.beside, now);
       Stamp(element, Which::ChildTrees, children.under, now);
       if (children.reach & Invalidation::kBelow) Stamp(element, Which::Below, children.below, now);
@@ -777,6 +834,9 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
 void Engine::Inserted(dom::Node* node) {
   ++clock_;
   if (!node->IsElement()) return;
+  // (One that never had a style has none to be stale: it is matched when it is asked for. What was moved into it was stamped as it was moved.)
+  const ElementStyleSlot* slot = SlotOf(static_cast<dom::Element*>(node));
+  if (!slot || !slot->computed) return;
   Apply(static_cast<dom::Element*>(node), Subtree());
 }
 

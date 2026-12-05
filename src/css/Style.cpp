@@ -3185,6 +3185,15 @@ style::Engine& DocumentEngine(dom::Element* element) {
     return asking && ContainerRuleMatches(*asking, element, pseudoElement, rule.prelude());
   };
   sources.styleParent = [](dom::Element* element) { return StyleParentOf(element); };
+  sources.agentGivesContent = [](const dom::Element* element) {
+    static const UserAgentKeys keys;
+    for (const uint32_t at : keys.Candidates(element, true)) {
+      for (const DeclarationEntry& entry : UserAgentRules()[at >> 8].declarations) {
+        if (entry.name == "content") return true;
+      }
+    }
+    return false;
+  };
   sources.containerSize = [document](dom::Element* element, bool pseudoElement, double& width, double& height, bool& vertical) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
     document->containerQueriesSeen = true;
@@ -4213,8 +4222,20 @@ bool EngineValue(dom::Element* element, const std::string& property, const std::
   static const bool count = std::getenv("SOLAR_STYLE_COUNT") != nullptr;
   if (g_engineAsking || !element->nodeDocument || !InDocumentTree(element)) return false;
   const bool custom = property.starts_with("--");
-  const style::PropertyId id = custom ? style::kNoProperty : style::PropertyIdOf(property);
-  if (!custom && (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name)) return false;
+  const style::PropertyId id = custom ? style::kNoProperty : style::PropertyIdOf(property);  // (an old name gives the property it is another name of)
+  if (!custom && id == style::kNoProperty) return false;
+  if (!custom && IsShorthandProperty(style::Definition(id))) {
+    // A shorthand is written from what its longhands come to.
+    ShorthandInput input;
+    for (const std::string& leaf : LeavesOf(style::Definition(id))) {
+      std::string one;
+      if (!EngineValue(element, leaf, pseudo, one)) return false;
+      input.values.push_back(std::move(one));
+      input.pending.push_back(false);
+    }
+    out = SerializeShorthand(style::Definition(id), input).value_or("");
+    return true;
+  }
   g_engineAsking = true;
   style::Engine& engine = DocumentEngine(element);
   std::shared_ptr<const style::ComputedStyle> mine;
@@ -5630,6 +5651,7 @@ bool PseudoNameMayHaveRules(dom::Element* element, const std::string& pseudo) {
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   if (!PseudoNameMayHaveRules(element, pseudo)) return false;
   if (NewEngine() && InDocumentTree(element) && (pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
+    if (pseudo != "marker" && !DocumentEngine(element).MayGiveContent(element)) return false;
     const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).PseudoStyleOf(element, pseudo);
     if (mine->Winners().empty() && mine->CustomWinners().empty()) return false;
     static const style::PropertyId content = style::PropertyIdOf("content");
@@ -5872,6 +5894,7 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
 bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {
   if (NewEngine() && InDocumentTree(element) && (pseudo.empty() || pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
     style::Engine& engine = DocumentEngine(element);
+    if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element)) return false;  // (no box, nothing to animate)
     const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
     for (const style::Won& won : mine->Winners()) {
       const std::string_view name = style::Definition(won.property).name;

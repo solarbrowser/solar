@@ -949,7 +949,9 @@ void Link(Node* node, Node* parent, Node* child) {
   NoteSubtreeLinked(node);
   NoteNamedSubtree(node, DocumentOfTree(parent), true);
   NoteTreeChangeAt(parent);
+  g_appending = child == nullptr;
   NoteDamage(parent, kDamageChildren);
+  g_appending = false;
   MarkLinks(node);
   MarkLinks(parent);
   MarkLinks(child ? child->previousSibling : parent->lastChild);

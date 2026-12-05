@@ -67,6 +67,7 @@ class Invalidation {
   // Children put in or taken out: what the siblings are of each other, by a key of the parent the selector asks to be its parent (0: any parent).
   const std::unordered_map<uint32_t, Effect>& OfChildren() const { return children_; }
   const Effect& OfEmpty() const { return empty_; }
+  bool CountsFromEnd() const { return fromEnd_; }  // :nth-last-child() and its kind: a child at the end counts for all before it
   // The :has() by the key of what they are on (0: on anything).
   const std::unordered_map<uint32_t, Anchor>& Anchors() const { return anchors_; }
 
@@ -87,6 +88,7 @@ class Invalidation {
 
   Names classes_, ids_, attributes_;
   Effect state_, empty_;
+  bool fromEnd_ = false;
   std::unordered_map<uint32_t, Effect> children_;
   // The siblings that are the subject, or are above it, under a parent with the key `parent`.
   void AddChildren(uint32_t parent, uint8_t reach, uint32_t subject, uint32_t sibling);

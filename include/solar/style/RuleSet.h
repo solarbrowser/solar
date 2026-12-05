@@ -48,6 +48,8 @@ class RuleSet {
   // has what the elements above the element have.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
              const AncestorFilter* above = nullptr, bool starting = false) const;
+  // Whether a rule that can be for a pseudo-element of the element, going by its id, classes and name, declares `content`.
+  bool MayGiveContent(const dom::Element* element) const;
   // What the set is made of, one entry for each selector of each rule, in order: a number that is another when the rule, its declarations, its layer or what it is
   // in are, and the key its subject must have (0: any element, or one that is not found by a key).
   struct Entry {
@@ -81,6 +83,7 @@ class RuleSet {
     uint32_t rule;  // in rules_
     CompiledSelector compiled;
     css::Specificity specificity;
+    bool content = false;  // (of a pseudo-element's rule) it declares content
   };
   // A selector that ends in ::slotted() or ::part(): what is before it, and its argument.
   struct Reaching {
@@ -120,6 +123,7 @@ class RuleSet {
   // The selectors (into selectors_) by what an element must have: those for elements, and apart from them those for a pseudo-element.
   struct Index {
     std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;
+    std::unordered_map<std::string_view, std::vector<uint32_t>> byAttribute;  // for what names no id, class or type: the name of an attribute it asks for
     std::vector<uint32_t> any;
   };
   Index index_[2];

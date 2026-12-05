@@ -63,6 +63,8 @@ struct Sources {
   // The element an element inherits from.
   std::function<dom::Element*(dom::Element*)> styleParent;
   std::function<void(Environment&)> environment;
+  // Whether one of the user agent's rules for a pseudo-element of the element declares content.
+  std::function<bool(const dom::Element*)> agentGivesContent;
   // The size of the nearest size container of the element (or of the pseudo-element of it); false where there is none.
   std::function<bool(dom::Element*, bool pseudoElement, double& width, double& height, bool& vertical)> containerSize;
   // Another number whenever the rules, or what their conditions ask, may be others.
@@ -81,6 +83,8 @@ class Engine {
   uint64_t EpochOf(dom::Element* element);
   // Brings every style there is up to date: what layout looks at before it goes by the numbers, as it does not go where nothing says to.
   void Recalc(dom::Element* root);
+  // False where no rule can give ::before or ::after of the element a content: it has no box, and nothing is matched to find that out.
+  bool MayGiveContent(dom::Element* element);
   // The style of a pseudo-element of the element ("before"), on the element's.
   std::shared_ptr<const ComputedStyle> PseudoStyleOf(dom::Element* element, const std::string& pseudo);
   // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`. `starting`: the style it comes from (@starting-style counts).
@@ -120,6 +124,7 @@ class Engine {
   // The :has() that may have changed their answer for a change at `element` (`inside`: among its children).
   void ApplyHas(dom::Element* element, bool inside);
   void Everything();
+  bool AnyContentRule(dom::Element* element);
   // Stamps what the rules of a tree that came, went or changed since last time can be for. `of` is the root, or the host of the tree.
   void CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree);
   // (`keys`: null for the element itself, whose stamp asks for none.)
@@ -150,6 +155,7 @@ class Engine {
   std::vector<Uncommitted> uncommitted_;
   bool allUncommitted_ = false;
   uint64_t committed_ = 0;  // the clock at the last commit
+  bool matchedInView_ = false;  // something was matched from a committed view since then
 };
 
 }  // namespace solar::style

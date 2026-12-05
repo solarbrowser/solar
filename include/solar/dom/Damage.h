@@ -37,6 +37,8 @@ struct DamageEntry {
 // animations give the element is another.
 extern void (*g_changeHook)(Node* node, uint8_t flags);
 extern void (*g_insertHook)(Node* node);
+// Set while the change of a node's children being told is one put at their end.
+extern bool g_appending;
 // What was changed is now what is read in a committed view too (CommitPending).
 extern void (*g_commitHook)();
 

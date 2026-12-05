@@ -164,6 +164,7 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
       break;
     }
     case Kind::Nth:
+      fromEnd_ = fromEnd_ || simple.fromEnd;
       placed();
       // ("of S": the siblings' own classes count.)
       inside(At{static_cast<uint8_t>((at.reach & (kBelow | kUnder | kChildren)) ? kUnder : (at.reach | kSiblings)), at.subject, at.compound, at.compound, at.has});
@@ -199,6 +200,7 @@ void Invalidation::Merge(const Invalidation& other) {
   for (const auto& [name, effect] : other.ids_) ids_[name].Merge(effect);
   for (const auto& [name, effect] : other.attributes_) attributes_[name].Merge(effect);
   state_.Merge(other.state_);
+  fromEnd_ = fromEnd_ || other.fromEnd_;
   for (const auto& [key, effect] : other.children_) children_[key].Merge(effect);
   empty_.Merge(other.empty_);
   for (const auto& [key, anchor] : other.anchors_) {

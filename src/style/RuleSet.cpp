@@ -238,13 +238,20 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     const SimpleSelector* klass = nullptr;
     const SimpleSelector* name = nullptr;
     bool pseudo = false;
+    const SimpleSelector* attribute = nullptr;
     for (const SimpleSelector& simple : selector.compounds.back().simples) {
+      if (simple.kind == SimpleSelector::Kind::Attribute) attribute = &simple;
       pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
       if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
       else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
       else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
     }
     Index& index = index_[pseudo];
+    if (pseudo && rule.style) {
+      // (Looked at without the declarations being made: a rule left as text has none of these.)
+      selectors_.back().content = !rule.style->items.Lazy() && std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
+      if (rule.style->items.Lazy()) selectors_.back().content = true;
+    }
     if (id) {
       index.byId[id->name.str()].push_back(at);
     } else if (klass) {
@@ -257,6 +264,14 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
       }
       index.byName[dom::Name(lowered).str()].push_back(at);
       if (lowered != name->name.str()) index.byName[name->name.str()].push_back(at);
+    } else if (attribute) {
+      // (An HTML element has its attributes' names in lower case.)
+      std::string lowered = attribute->name.str();
+      for (char& c : lowered) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+      }
+      index.byAttribute[dom::Name(lowered).str()].push_back(at);
+      if (lowered != attribute->name.str()) index.byAttribute[attribute->name.str()].push_back(at);
     } else {
       index.any.push_back(at);
     }
@@ -294,6 +309,23 @@ RuleSet::Roots RuleSet::ScopeRoots(int group, const dom::Element* element, const
   return roots;
 }
 
+bool RuleSet::MayGiveContent(const dom::Element* element) const {
+  const Index& index = index_[1];
+  const auto any = [&](const std::vector<uint32_t>& list) { return std::any_of(list.begin(), list.end(), [&](uint32_t at) { return selectors_[at].content; }); };
+  const auto at = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
+    const auto found = map.find(key);
+    return found != map.end() && any(found->second);
+  };
+  const ElementAtoms& atoms = AtomsOf(element);
+  if (any(index.any) || (atoms.hasId && at(index.byId, atoms.id)) || at(index.byName, element->localName.str())) return true;
+  if (!index.byAttribute.empty()) {
+    for (const dom::Attr* attr : element->AttributesInView()) {
+      if (at(index.byAttribute, attr->localName.str())) return true;
+    }
+  }
+  return std::any_of(atoms.list.begin(), atoms.list.end(), [&](const ElementAtoms::Class& c) { return at(index.byClass, std::string_view(atoms.classes).substr(c.start, c.length)); });
+}
+
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
                     const AncestorFilter* above, bool starting) const {
   const Index& index = index_[context.pseudoElement != nullptr];
@@ -306,6 +338,9 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   if (atoms.hasId) take(index.byId, atoms.id);
   for (const ElementAtoms::Class& c : atoms.list) take(index.byClass, std::string_view(atoms.classes).substr(c.start, c.length));
   take(index.byName, element->localName.str());
+  if (!index.byAttribute.empty()) {
+    for (const dom::Attr* attr : element->AttributesInView()) take(index.byAttribute, attr->localName.str());
+  }
   // (The selectors are numbered in the order of the rules: sorted, they are in cascade order, and a class twice on the element is one.)
   std::sort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
