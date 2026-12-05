@@ -89,6 +89,9 @@ class StyleReader {
   StyleReader(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo = "");
   ~StyleReader();
   std::string Get(const char* property);
+  // (SOLAR_STYLE_NEW) The element's computed style itself, for what is made from the whole of it: null where there is none to be had. What has to be done before
+  // a first value is read is done.
+  std::shared_ptr<const style::ComputedStyle> Whole();
   std::string Get(const std::string& property) { return Get(property.c_str()); }
   // Whether a style can be made from the style of the element above and what is declared for this element: no animation, nothing that makes the values other than the declarations.
   bool CanDelta();

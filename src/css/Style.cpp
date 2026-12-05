@@ -6104,6 +6104,12 @@ void StyleReader::Hold() {
   typed_ = pseudo_.empty() ? engine.StyleOf(element_) : engine.PseudoStyleOf(element_, pseudo_);
 }
 
+std::shared_ptr<const style::ComputedStyle> StyleReader::Whole() {
+  if (!NewEngine()) return nullptr;
+  if (!typedTried_) (void)Get("display");
+  return typed_;
+}
+
 std::string StyleReader::Get(const char* property) {
   if (NewEngine()) {
     if (typed_) {

@@ -5,6 +5,8 @@
  */
 
 #include "solar/layout/Style.h"
+#include "solar/layout/BoxFromStyle.h"
+#include "solar/style/Computed.h"
 
 #include <array>
 #include <cmath>
@@ -289,6 +291,24 @@ std::shared_ptr<const BoxStyle> ReadStyle(Quanta::Context& ctx, dom::Element* el
   auto style = std::make_shared<BoxStyle>();
   BoxStyle& s = *style;
   solar::css::StyleReader reader(ctx, element, pseudo);
+  // The new engine's style is made into this one whole. (SOLAR_BOX_VERIFY: and read the other way too, and what they differ in is told.)
+  static const bool boxVerify = std::getenv("SOLAR_BOX_VERIFY") != nullptr;
+  static bool verifying = false;
+  std::shared_ptr<const BoxStyle> whole;
+  if (!verifying && pseudo.empty()) {
+    if (const std::shared_ptr<const solar::style::ComputedStyle> computed = reader.Whole()) whole = BoxFromStyle(*computed, element, parent);
+    if (whole && !boxVerify) return whole;
+  }
+  if (whole) {
+    verifying = true;
+    const std::shared_ptr<const BoxStyle> read = ReadStyle(ctx, element, pseudo, nullptr);
+    verifying = false;
+    static int told = 0;
+    if (const char* field = read->display == Display::None ? nullptr : FirstDifference(*read, *whole); field && ++told <= 40) {
+      std::fprintf(stderr, "BOXVERIFY <%s>: %s\n", element->localName.c_str(), field);
+    }
+    return read;
+  }
   // A style made from the style of the element above and what is declared for the element: what nothing declares is what the element above has (inherited) or the initial value (the members
   // of a style that is made are the initial ones), and is not read property by property.
   static const bool noDelta = std::getenv("SOLAR_NO_DELTA_STYLE") != nullptr;

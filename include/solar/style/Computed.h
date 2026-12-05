@@ -69,6 +69,7 @@ class ComputedStyle {
   const std::vector<CustomDeclared>& CustomWinners() const { return custom_; }
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
   const Environment& MadeIn() const { return environment_; }
+  const std::vector<Animated>& FromAnimations() const { return animated_; }
   bool Moving() const { return !animated_.empty(); }  // an animation gives it values
   // The style as it is without what animations give, to it or to those above: `self` where none does.
   static std::shared_ptr<const ComputedStyle> Still(const std::shared_ptr<const ComputedStyle>& self);
