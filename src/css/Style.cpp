@@ -22,6 +22,7 @@
 #include "solar/css/Logical.h"
 
 #include <algorithm>
+#include <deque>
 #include <climits>
 #include <cstdio>
 #include <cmath>
@@ -3057,11 +3058,24 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
   const uint64_t version = dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
   // (Kept while a match goes on: the sets are let go of between elements, not between the trees of one.)
   auto& entry = sets[{sheets, host}];
-  if (!entry.second || entry.first != version) entry = {version, std::make_unique<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
+  if (!entry.second || entry.first != version) {
+    // (One that is replaced may be in the middle of being matched against: the question of a container brings layout about, which asks for styles. It is let go of later.)
+    static std::deque<std::unique_ptr<style::RuleSet>> retired;
+    if (entry.second) retired.push_back(std::move(entry.second));
+    if (retired.size() > 32) retired.pop_front();
+    entry = {version, std::make_unique<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
+  }
   return entry.second.get();
 }
 
 // The engine of each document that has asked for one (the compare mode, and SOLAR_STYLE_NEW).
+// (SOLAR_STYLE_NEW) The new engine answers for the old one.
+bool NewEngine() {
+  static const bool on = std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  return on;
+}
+bool g_engineAsking = false;  // (the engine's own questions of the containers come back to it)
+
 std::map<const dom::Document*, std::unique_ptr<style::Engine>>& DocumentEngines() {
   static std::map<const dom::Document*, std::unique_ptr<style::Engine>> engines;
   return engines;
@@ -3107,6 +3121,11 @@ style::Engine& DocumentEngine(dom::Element* element) {
   };
   sources.container = [document](dom::Element* element, const CssRule& rule, bool pseudoElement) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
+    // (What the old engine notes where it meets a query: layout is brought up to date for the documents that have them, and again for those that asked.)
+    document->containerQueriesSeen = true;
+    g_anyContainerQueries = true;
+    if (!g_styleContainerQueries && rule.prelude().find("tyle(") != std::string::npos) g_styleContainerQueries = true;
+    NoteUsesContainer(element, asking != nullptr);
     return asking && ContainerRuleMatches(*asking, element, pseudoElement, rule.prelude());
   };
   sources.styleParent = [](dom::Element* element) { return StyleParentOf(element); };
@@ -4126,33 +4145,42 @@ void NoteInitial(const PropertyDefinition& definition, const std::string& comput
 }
 
 // (SOLAR_STYLE_NEW) The value from the new engine, where it has one: false, and the old engine is asked, for what it does not work out yet.
-bool EngineValue(dom::Element* element, const std::string& property, std::string& out) {
-  static bool asking = false;  // (the engine's own questions of the containers come back here)
+bool EngineValue(dom::Element* element, const std::string& property, const std::string& pseudo, std::string& out) {
   static long long answered = 0, left = 0;
   static const bool count = std::getenv("SOLAR_STYLE_COUNT") != nullptr;
-  if (asking || !element->nodeDocument || !InDocumentTree(element)) return false;
-  const style::PropertyId id = style::PropertyIdOf(property);
-  if (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name) return false;
-  asking = true;
-  const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
-  const std::optional<style::Value> value = mine->Get(id);
-  asking = false;
+  if (g_engineAsking || !element->nodeDocument || !InDocumentTree(element)) return false;
+  if (!pseudo.empty() && pseudo != "before" && pseudo != "after" && pseudo != "marker") return false;
+  const bool custom = property.starts_with("--");
+  const style::PropertyId id = custom ? style::kNoProperty : style::PropertyIdOf(property);
+  if (!custom && (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name)) return false;
+  g_engineAsking = true;
+  style::Engine& engine = DocumentEngine(element);
+  std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+  std::optional<std::string> value;
+  if (custom) {
+    value = mine->CustomText(property);
+  } else if (const std::optional<style::Value> typed = mine->Get(id)) {
+    value = typed->Text();
+  }
+  g_engineAsking = false;
   (value ? answered : left) += 1;
   if (count && (answered + left) % 100000 == 0) std::fprintf(stderr, "STYLENEW answered %lld, left to the old engine %lld\n", answered, left);
   if (!value) return false;
-  out = value->Text();
+  out = std::move(*value);
   return true;
 }
 
 std::string Resolver::Compute(dom::Element* element, const std::string& property, const std::string& pseudo) {
   static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
   static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
-  if (useNew && element && pseudo.empty() && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo) && InDocumentTree(element)) {
-    // (The animations and the containers are brought up to date as before, and the old engine's style with them: layout and the animations still go by its versions.)
-    Prepare(element);
-    StyleOf(element, pseudo);
+  if (useNew && element && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo)) {
+    // (Container units and the layouts a query brings about still go by the old engine's styles: where there are queries they are made too.)
+    if (element->nodeDocument && element->nodeDocument->containerQueriesSeen && InDocumentTree(element)) {
+      Prepare(element);
+      StyleOf(element, pseudo);
+    }
     std::string out;
-    if (EngineValue(element, property, out)) {
+    if (EngineValue(element, property, pseudo, out)) {
       lastKind_ = "other";
       return out;
     }
@@ -5210,16 +5238,19 @@ uint64_t LayoutSheetsVersion() { return g_layoutSheetsVersion; }
 uint64_t StyleCacheVersion() { return g_cacheVersion; }
 
 uint64_t StyleEpochOf(dom::Element* element) {
+  if (NewEngine() && InDocumentTree(element)) return DocumentEngine(element).EpochOf(element);
   StyleOf(element);
   return EntryOf(element).epoch;
 }
 
 uint64_t StructEpochOf(dom::Element* element) {
+  if (NewEngine() && InDocumentTree(element)) return DocumentEngine(element).EpochOf(element);
   StyleOf(element);
   return EntryOf(element).structEpoch;
 }
 
 std::shared_ptr<void> SharedStyleToken(Quanta::Context&, dom::Element* element, const std::string& pseudo) {
+  if (NewEngine()) return nullptr;  // (what is the same for many is not told of yet)
   if (AnimatedValuesSuppressed() || StartingStyleFor(element, pseudo)) return nullptr;
   dom::Node* tree = dom::ShadowIncludingRoot(element);
   if (!tree || !tree->IsDocument()) return nullptr;
@@ -5238,6 +5269,8 @@ bool& StateUnknown() {
 }
 
 StyleReuse StyleReuseFor(dom::Document* document) {
+  // (The new engine's numbers change with whatever the element's style is made from: nothing else is to be asked.)
+  if (NewEngine()) return StyleReuse{true, false, false, dom::HasShadowTrees(), false, false};
   struct Entry {
     dom::Document* document = nullptr;
     uint64_t author = 0;
@@ -5504,6 +5537,12 @@ bool PseudoNameMayHaveRules(dom::Element* element, const std::string& pseudo) {
 
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   if (!PseudoNameMayHaveRules(element, pseudo)) return false;
+  if (NewEngine() && InDocumentTree(element) && (pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
+    const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).PseudoStyleOf(element, pseudo);
+    if (mine->Winners().empty() && mine->CustomWinners().empty()) return false;
+    static const style::PropertyId content = style::PropertyIdOf("content");
+    return pseudo == "marker" || std::any_of(mine->Winners().begin(), mine->Winners().end(), [](const style::Won& w) { return w.property == content; });
+  }
   ElementStyle& style = StyleOf(element, pseudo);
   if (!style.built) {
     Build(element, style, pseudo);
@@ -5739,6 +5778,15 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
 }
 
 bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {
+  if (NewEngine() && InDocumentTree(element) && (pseudo.empty() || pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
+    style::Engine& engine = DocumentEngine(element);
+    const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+    for (const style::Won& won : mine->Winners()) {
+      const std::string_view name = style::Definition(won.property).name;
+      if (name.starts_with("animation") || name.starts_with("transition")) return true;
+    }
+    return false;
+  }
   // (What a container's size makes of the rules is not in the styles yet: all are looked at.)
   if (element->nodeDocument && element->nodeDocument->containerQueriesSeen) return true;
   if (!MayDeclareAnimation(element, pseudo)) return false;

@@ -45,9 +45,14 @@ bool SameDeclaration(const Declared& a, const Declared& b) {
          a.value.rgba == b.value.rgba && a.value.number == b.value.number && a.value.tokens == b.value.tokens && a.base == b.base;
 }
 
+bool SameOutside(const Environment& a, const Environment& b) {
+  return a.viewportWidth == b.viewportWidth && a.viewportHeight == b.viewportHeight && a.registered == b.registered && a.prefersDark == b.prefersDark && a.metaScheme == b.metaScheme &&
+         a.legend == b.legend;
+}
+
 // Whether a style made of these is the one there is.
 bool Same(const ComputedStyle& a, const ComputedStyle& b) {
-  return a.Parent() == b.Parent() &&
+  return a.Parent() == b.Parent() && SameOutside(a.MadeIn(), b.MadeIn()) &&
          std::equal(a.Winners().begin(), a.Winners().end(), b.Winners().begin(), b.Winners().end(),
                     [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared) && !x.precedence.Beats(y.precedence) && !y.precedence.Beats(x.precedence); }) &&
          std::equal(a.CustomWinners().begin(), a.CustomWinners().end(), b.CustomWinners().begin(), b.CustomWinners().end(),
@@ -83,10 +88,10 @@ const Invalidation::Effect& Subtree() {
   return effect;
 }
 
-// What animations give the element (those of its pseudo-elements are not kept here).
-void ReadAnimated(const dom::Element* element, std::vector<Animated>& out, std::vector<CustomDeclared>& custom) {
+// What animations give the element, or the pseudo-element of it.
+void ReadAnimated(const dom::Element* element, const std::string& pseudo, std::vector<Animated>& out, std::vector<CustomDeclared>& custom) {
   const auto& all = element->AnimatedValuesInView();
-  const auto own = all.find("");
+  const auto own = all.find(pseudo);
   if (own == all.end()) return;
   for (const auto& [name, text] : own->second) {
     auto tokens = std::make_shared<const css::ComponentValues>(css::ParseComponentValues(text));
@@ -232,15 +237,15 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
     if (declared) custom.push_back(*declared);
   });
   std::sort(custom.begin(), custom.end(), [](const CustomDeclared& a, const CustomDeclared& b) { return a.name < b.name; });
-  return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement != nullptr);
+  return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string());
 }
 
-std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, bool pseudoElement) {
+std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo) {
   Environment environment = Outside();
-  environment.legend = !pseudoElement && element->IsHtml("legend");
+  environment.legend = pseudo.empty() && element->IsHtml("legend");
   std::vector<Animated> animated;
   // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
-  if (!pseudoElement) ReadAnimated(element, animated, custom);
+  ReadAnimated(element, pseudo, animated, custom);
   return std::make_shared<const ComputedStyle>(std::move(winners), std::move(custom), std::move(parent), environment, std::move(animated));
 }
 
@@ -299,13 +304,14 @@ uint64_t Engine::Ensure(dom::Element* element) {
     if (!slot->computed || slot->animations != animations || !Same(*slot->computed, *made)) slot->computed = std::move(made);
     slot->always = asked;
     slot->matched = clock_;
+    slot->epoch = ++epochs_;
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
-    const Environment& environment = Outside();
-    const Environment& before = slot->computed->MadeIn();
-    if (slot->animations != animations || slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight ||
-        before.registered != environment.registered || before.prefersDark != environment.prefersDark || before.metaScheme != environment.metaScheme) {
-      slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, false);
+    Environment environment = Outside();
+    environment.legend = element->IsHtml("legend");
+    if (slot->animations != animations || slot->computed->Parent() != parent || !SameOutside(slot->computed->MadeIn(), environment)) {
+      slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string());
+      slot->epoch = ++epochs_;
     }
   }
   slot->animations = animations;
@@ -336,6 +342,25 @@ const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* elemen
   }
   Ensure(element);
   return SlotOf(element)->computed;
+}
+
+uint64_t Engine::EpochOf(dom::Element* element) {
+  StyleOf(element);
+  return SlotOf(element)->epoch;
+}
+
+std::shared_ptr<const ComputedStyle> Engine::PseudoStyleOf(dom::Element* element, const std::string& pseudo) {
+  const std::shared_ptr<const ComputedStyle> own = StyleOf(element);
+  ElementStyleSlot& slot = *SlotOf(element);
+  for (const ElementStyleSlot::Pseudo& kept : slot.pseudos) {
+    if (kept.name == pseudo && kept.epoch == slot.epoch && !slot.always) return kept.computed;
+  }
+  css::MatchContext context;
+  context.pseudoElement = &pseudo;
+  std::shared_ptr<const ComputedStyle> made = Match(element, context, own);
+  std::erase_if(slot.pseudos, [&](const ElementStyleSlot::Pseudo& kept) { return kept.name == pseudo; });
+  slot.pseudos.push_back({pseudo, slot.epoch, made});
+  return made;
 }
 
 void Engine::CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree) {

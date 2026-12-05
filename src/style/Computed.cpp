@@ -417,6 +417,20 @@ std::optional<css::WritingContext> ComputedStyle::Writing() const {
 
 const ComputedStyle& ComputedStyle::Root() const { return parent_ ? parent_->Root() : *this; }
 
+std::optional<std::string> ComputedStyle::CustomText(const std::string& name) const {
+  std::vector<std::string> visiting;
+  bool unknown = false;
+  const std::optional<css::ComponentValues> value = Custom(name, visiting, unknown);
+  if (unknown) return std::nullopt;
+  if (!value) return std::string();
+  // (One of a registered syntax is written as a value is; another as its tokens were.)
+  if (environment_.registered) {
+    const auto found = environment_.registered->find(name);
+    if (found != environment_.registered->end() && !found->second.universal()) return css::SerializeValue(css::Trimmed(*value));
+  }
+  return css::Serialize(css::Trimmed(*value));
+}
+
 std::optional<double> ComputedStyle::FontSize() const {
   const std::optional<Value> size = Get(FontSizeProperty());
   if (!size || size->kind != Value::Kind::Dimension || size->unit != Unit::Px) return std::nullopt;

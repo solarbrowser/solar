@@ -63,6 +63,8 @@ class ComputedStyle {
   const std::vector<CustomDeclared>& CustomWinners() const { return custom_; }
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
   const Environment& MadeIn() const { return environment_; }
+  // The computed value of a custom property as text, "" where it has none; none where it is not worked out yet.
+  std::optional<std::string> CustomText(const std::string& name) const;
   // The size of the font in px, where it is known.
   std::optional<double> FontSize() const;
 

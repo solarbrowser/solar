@@ -35,6 +35,13 @@ struct ElementStyleSlot {
   bool always = false;   // a rule asked something that changes without a word (a container's size)
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
+  uint64_t epoch = 0;  // another number each time the element was matched or its style made again: what was made from the style is good while it is the same
+  struct Pseudo {
+    std::string name;
+    uint64_t epoch;  // of the element's style when it was made
+    std::shared_ptr<const ComputedStyle> computed;
+  };
+  std::vector<Pseudo> pseudos;
   // Of the root, and of a shadow host: the rules of the document, or of the shadow tree, as they last were.
   std::shared_ptr<const std::vector<RuleSet::Entry>> rules;
   uint64_t rulesAt = 0;  // the version they are of
@@ -62,6 +69,9 @@ class Engine {
 
   // (Good until the engine is told of a change, or asked again.)
   const std::shared_ptr<const ComputedStyle>& StyleOf(dom::Element* element);
+  uint64_t EpochOf(dom::Element* element);
+  // The style of a pseudo-element of the element ("before"), on the element's.
+  std::shared_ptr<const ComputedStyle> PseudoStyleOf(dom::Element* element, const std::string& pseudo);
   // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`. `starting`: the style it comes from (@starting-style counts).
   std::shared_ptr<const ComputedStyle> Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers = nullptr, bool starting = false);
 
@@ -78,7 +88,7 @@ class Engine {
   uint64_t Ensure(dom::Element* element);
   // What comes from outside the document, asked for once after each change.
   const Environment& Outside();
-  std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, bool pseudoElement);
+  std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo);
   // The stamps of a slot: of itself, of what is under it, of its children; the last two for all of them (key 0) or for those with a key.
   enum class Which : uint8_t { Self, Below, Children, ChildTrees };
   struct Uncommitted {
@@ -104,6 +114,7 @@ class Engine {
   std::string page_;
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed
+  uint64_t epochs_ = 0;
   Environment outside_;
   uint64_t outsideAt_ = 0;
   // Stamped since the last commit.
