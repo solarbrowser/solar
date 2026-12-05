@@ -35,6 +35,9 @@ struct Won {
   Precedence precedence;  // (what a logical property and the physical one it is here are told apart by)
 };
 
+// Whether a value has a container query unit in it.
+bool UsesContainerUnits(const Value& value);
+bool UsesContainerUnits(const css::ComponentValues& values);
 // The size of the font a keyword of font-size stands for; negative for another word.
 double FontSizeKeyword(const std::string& word);
 // A computed box-shadow or text-shadow in its one form: the color first (the current one where none is given), then `lengths` lengths.
@@ -44,6 +47,9 @@ std::string NormalizeShadows(const std::string& text, size_t lengths, const std:
 struct Environment {
   double viewportWidth = 800, viewportHeight = 600;
   bool prefersDark = false;
+  // Of the nearest size container of the element, for a style with container query units; -1 where there is none, or the style has no such unit.
+  double containerWidth = -1, containerHeight = -1;
+  bool containerVertical = false;
   bool legend = false;  // the element is a fieldset's legend, which is block-level whatever its display says
   std::string metaScheme;  // what <meta name=color-scheme> says
   // The registered custom properties of the document (@property, CSS.registerProperty), by name; null where there are none. One list until they change.
@@ -64,8 +70,14 @@ class ComputedStyle {
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
   const Environment& MadeIn() const { return environment_; }
   bool Moving() const { return !animated_.empty(); }  // an animation gives it values
+  // The style as it is without what animations give, to it or to those above: `self` where none does.
+  static std::shared_ptr<const ComputedStyle> Still(const std::shared_ptr<const ComputedStyle>& self);
   // Whether what is made of it is the same for every element that has it: false where a value asks the element (attr()), its font (ex, ch, lh) or its containers.
   bool Shareable() const;
+  // Whether a custom property here or above has a container query unit: a var() may bring one in.
+  bool CustomsAskContainer() const { return containerCustom_; }
+  // Whether it was made with the size of a container: found once, as it is made.
+  bool Contained() const { return contained_; }
   // The computed value of a custom property as text, "" where it has none; none where it is not worked out yet.
   std::optional<std::string> CustomText(const std::string& name) const;
   // The size of the font in px, where it is known.
@@ -98,6 +110,9 @@ class ComputedStyle {
   mutable std::vector<std::pair<PropertyId, std::optional<Value>>> computed_;  // by property
   std::vector<Animated> animated_;
   mutable int8_t shareable_ = -1;
+  mutable std::shared_ptr<const ComputedStyle> still_;
+  bool containerCustom_ = false;
+  bool contained_ = false;
   bool hasLogical_ = false;
   mutable bool sizing_ = false;    // font-size is being worked out: what stands on it can not be asked for
   mutable bool coloring_ = false;  // color is: currentcolor in it is the color above

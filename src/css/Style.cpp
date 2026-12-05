@@ -3185,6 +3185,13 @@ style::Engine& DocumentEngine(dom::Element* element) {
     return asking && ContainerRuleMatches(*asking, element, pseudoElement, rule.prelude());
   };
   sources.styleParent = [](dom::Element* element) { return StyleParentOf(element); };
+  sources.containerSize = [document](dom::Element* element, bool pseudoElement, double& width, double& height, bool& vertical) {
+    Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
+    document->containerQueriesSeen = true;
+    g_anyContainerQueries = true;
+    NoteUsesContainer(element, asking != nullptr);
+    return asking && NearestContainerSize(*asking, element, pseudoElement, width, height, vertical);
+  };
   sources.environment = [document](style::Environment& out) {
     const MediaEnvironment media = EnvironmentFor(document);
     out.viewportWidth = media.width;
@@ -4205,14 +4212,32 @@ bool EngineValue(dom::Element* element, const std::string& property, const std::
   static long long answered = 0, left = 0;
   static const bool count = std::getenv("SOLAR_STYLE_COUNT") != nullptr;
   if (g_engineAsking || !element->nodeDocument || !InDocumentTree(element)) return false;
-  if (!pseudo.empty() && pseudo != "before" && pseudo != "after" && pseudo != "marker") return false;
   const bool custom = property.starts_with("--");
   const style::PropertyId id = custom ? style::kNoProperty : style::PropertyIdOf(property);
   if (!custom && (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name)) return false;
   g_engineAsking = true;
   style::Engine& engine = DocumentEngine(element);
-  std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+  std::shared_ptr<const style::ComputedStyle> mine;
+  if (StartingStyleFor(element, pseudo)) {
+    css::MatchContext context;
+    if (!pseudo.empty()) context.pseudoElement = &pseudo;
+    dom::Element* up = pseudo.empty() ? FlatParent(element) : element;
+    mine = engine.Match(element, context, up ? engine.StyleOf(up) : nullptr, nullptr, true);
+  } else {
+    mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+  }
+  if (AnimatedValuesSuppressed()) mine = style::ComputedStyle::Still(mine);
+  // (::first-line and ::first-letter are inline, or a block when floated; what does not apply to them is not theirs.)
+  const bool first = pseudo == "first-letter" || pseudo == "first-line";
   std::optional<std::string> value;
+  if (first && property == "display") {
+    static const style::PropertyId floating = style::PropertyIdOf("float");
+    const std::optional<style::Value> side = mine->Get(floating);
+    value = pseudo == "first-letter" && side && side->Text() != "none" ? "block" : "inline";
+  } else if (first && !custom && !style::Definition(id).inherited && !AppliesToFirstPseudo(property, pseudo == "first-letter")) {
+    const std::string initial = InitialValueText(style::Definition(id));
+    value = initial;
+  } else
   if (custom) {
     value = mine->CustomText(property);
   } else if (const std::optional<style::Value> typed = mine->Get(id)) {
@@ -4239,12 +4264,7 @@ std::string Resolver::Compute(dom::Element* element, const std::string& property
   }
   static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
   static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
-  if (useNew && element && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo)) {
-    // (Container units and the layouts a query brings about still go by the old engine's styles: where there are queries they are made too.)
-    if (element->nodeDocument && element->nodeDocument->containerQueriesSeen && InDocumentTree(element)) {
-      Prepare(element);
-      StyleOf(element, pseudo);
-    }
+  if (useNew && element) {
     std::string out;
     if (EngineValue(element, property, pseudo, out)) {
       lastKind_ = "other";
@@ -5893,6 +5913,7 @@ namespace {
 // Whether the element or one above it is a container of a size. Looked at from the top down and left at the first one: the style of nothing under a container is made here, as that
 // would be made before layout has its size, and kept as it was made.
 bool UnderSizeContainer(dom::Element* element) {
+  if (NewEngine()) return element && InDocumentTree(element) && DocumentEngine(element).InSizeContainer(element);
   std::vector<dom::Element*> path;
   for (dom::Element* e = element; e; e = FlatParent(e)) path.push_back(e);
   for (size_t i = path.size(); i-- > 0;) {
@@ -5977,7 +5998,7 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
     // finds, and layout is not made for it. Not the first time: what the containers are is not known yet, and making styles before layout has looked is not the same as making them in
     // it. For what the animation engine reads (StyleFlushSuppressed) the element itself counts too: the layouts brought about for an animated container are what starts the transitions
     // its new size asks for. (The engine's scans forced 377 of the 379 layouts of fifty seconds of a video page, and not one found a container of another size.)
-    if (element && document->layoutTree && at != brought.end() && !EntryOf(element).usesContainer &&
+    if (element && document->layoutTree && at != brought.end() && !(NewEngine() ? InDocumentTree(element) && DocumentEngine(element).AsksContainers(element) : EntryOf(element).usesContainer) &&
         !UnderSizeContainer(pseudo.empty() && !StyleFlushSuppressed() ? FlatParent(element) : element)) return;
     // A page that is still loading and takes long to lay out (a layout at every step, for the sizes of containers, would be most of the time it takes to load) has its layout
     // brought up to date not more often than four times the time it took lets be: what is asked of its styles meanwhile is made from the sizes of the last layout.
@@ -6011,8 +6032,14 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
     }
   }
   if (depth == 1 && document && !document->animationStyleSeen && element) {
-    const ElementStyle& style = StyleOf(element, pseudo);
-    if (style.cascade.count("animation-name") || style.cascade.count("transition-property") || style.cascade.count("transition-duration")) {
+    bool declares = false;
+    if (NewEngine() && InDocumentTree(element)) {
+      declares = DeclaresAnimation(element, pseudo);
+    } else {
+      const ElementStyle& style = StyleOf(element, pseudo);
+      declares = style.cascade.count("animation-name") || style.cascade.count("transition-property") || style.cascade.count("transition-duration");
+    }
+    if (declares) {
       document->animationStyleSeen = true;
       document->styleFlushedVersion = 0;
       depth = 0;
@@ -6059,7 +6086,7 @@ std::string StyleReader::Get(const char* property) {
   }
   std::string value = ComputedValue(ctx_, element_, property, pseudo_);
   // After a first answer the style of the element is made, and what is asked next is found in it (unless the document asks for more: containers, animations).
-  if (!memo_ && element_->nodeDocument && !AnimatedValuesSuppressed() && !StartingStyleFor(element_, pseudo_)) {
+  if (!NewEngine() && !memo_ && element_->nodeDocument && !AnimatedValuesSuppressed() && !StartingStyleFor(element_, pseudo_)) {
     dom::Node* tree = dom::ShadowIncludingRoot(element_);
     if (tree && tree->IsDocument()) {
       memo_ = StyleOf(element_, pseudo_).memo;

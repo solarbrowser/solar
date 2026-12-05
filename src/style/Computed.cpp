@@ -75,8 +75,16 @@ Value Number(double number) {
 
 // What the lengths in a value are relative to.
 struct Uses {
-  bool em = false, rem = false, currentColor = false, url = false, other = false;  // (other: of the font's own measures, the line's height, a container: not yet)
+  bool em = false, rem = false, currentColor = false, url = false, container = false, other = false;  // (other: of the font's own measures, the line's height, a container: not yet)
 };
+
+bool Plain(const css::ComponentValues& values) {
+  return std::all_of(values.begin(), values.end(), [](const css::ComponentValue& value) {
+    if (value.kind != css::ComponentValue::Kind::Token) return false;
+    const css::Token::Type type = value.token.type;
+    return type == css::Token::Type::Percentage || type == css::Token::Type::Whitespace || type == css::Token::Type::Comma || (type == css::Token::Type::Dimension && value.token.value == "px");
+  });
+}
 
 void FindUses(const css::ComponentValues& values, Uses& uses) {
   for (const css::ComponentValue& value : values) {
@@ -89,7 +97,8 @@ void FindUses(const css::ComponentValues& values, Uses& uses) {
     if (value.IsIdent() && Lowered(value.token.value) == "currentcolor") uses.currentColor = true;
     if (value.token.type != css::Token::Type::Dimension) continue;
     const std::string unit = Lowered(value.token.value);
-    static const std::string_view elsewhere[] = {"ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"};
+    static const std::string_view elsewhere[] = {"ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh"};
+    if (unit.starts_with("cq")) uses.container = true;
     if (unit == "em") uses.em = true;
     else if (unit == "rem") uses.rem = true;
     else if (std::find(std::begin(elsewhere), std::end(elsewhere), unit) != std::end(elsewhere)) uses.other = true;
@@ -112,6 +121,23 @@ const Facts& FactsOf() {
 }
 
 }  // namespace
+
+bool UsesContainerUnits(const css::ComponentValues& values) {
+  for (const css::ComponentValue& value : values) {
+    if (value.kind != css::ComponentValue::Kind::Token) {
+      if (UsesContainerUnits(value.children)) return true;
+    } else if (value.token.type == css::Token::Type::Dimension && value.token.value.size() >= 3 && (value.token.value[0] == 'c' || value.token.value[0] == 'C') &&
+               (value.token.value[1] == 'q' || value.token.value[1] == 'Q')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool UsesContainerUnits(const Value& value) {
+  if (value.kind == Value::Kind::Dimension) return value.unit >= Unit::Cqw && value.unit <= Unit::Cqmax;
+  return value.tokens && UsesContainerUnits(*value.tokens);
+}
 
 double FontSizeKeyword(const std::string& word) {
   static const std::pair<std::string_view, double> sizes[] = {{"xx-small", 9}, {"x-small", 10}, {"small", 13}, {"medium", 16}, {"large", 18}, {"x-large", 24}, {"xx-large", 32}, {"xxx-large", 48}};
@@ -152,6 +178,10 @@ bool ComputedStyle::ContextFor(const css::ComponentValues& values, bool fontSize
   if (uses.other) return false;
   context.viewportWidth = environment_.viewportWidth;
   context.viewportHeight = environment_.viewportHeight;
+  // (Without a container the units are of the small viewport.)
+  context.containerWidth = environment_.containerWidth;
+  context.containerHeight = environment_.containerHeight;
+  context.containerVertical = environment_.containerVertical;
   // (In font-size itself an em, and a percentage, are of the size above.)
   if (uses.em || fontSize) {
     if (!fontSize && sizing_) return false;
@@ -207,7 +237,11 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
   css::SetValueBaseUrl(uses.url ? base : std::string());
   const bool matched = css::MatchPropertyValue(definition, values, match, &context);
   css::SetValueBaseUrl("");
-  if (!matched) return std::nullopt;
+  if (!matched) {
+    // (Percentages and lengths in px are computed as they are: the grammar does not take every such value a second time, a position given in percentages.)
+    if (!Plain(values)) return std::nullopt;
+    match.normalized = values;
+  }
   static const std::string_view opacities[] = {"opacity", "shape-image-threshold", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity"};
   if (std::find(std::begin(opacities), std::end(opacities), name) != std::end(opacities) && match.normalized.size() == 1 && match.normalized[0].kind == css::ComponentValue::Kind::Token &&
       match.normalized[0].token.type == css::Token::Type::Number) {
@@ -226,6 +260,11 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
 
 ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment, std::vector<Animated> animated)
     : animated_(std::move(animated)), environment_(environment), winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
+  containerCustom_ = (parent_ && parent_->containerCustom_) || std::any_of(custom_.begin(), custom_.end(), [](const CustomDeclared& each) { return UsesContainerUnits(*each.tokens); });
+  // (One own custom with such a unit, or a var() under one that may bring it in, or the unit written out.)
+  contained_ = std::any_of(winners_.begin(), winners_.end(), [&](const Won& won) {
+    return UsesContainerUnits(won.declared.value) || (containerCustom_ && won.declared.value.kind == Value::Kind::Pending);
+  });
   hasLogical_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& w) { return css::IsLogicalProperty(Definition(w.property).name); });
 }
 
@@ -418,6 +457,15 @@ std::optional<css::WritingContext> ComputedStyle::Writing() const {
 
 const ComputedStyle& ComputedStyle::Root() const { return parent_ ? parent_->Root() : *this; }
 
+std::shared_ptr<const ComputedStyle> ComputedStyle::Still(const std::shared_ptr<const ComputedStyle>& self) {
+  if (!self) return self;
+  if (self->still_) return self->still_;
+  const std::shared_ptr<const ComputedStyle> above = Still(self->parent_);
+  if (above == self->parent_ && self->animated_.empty()) return self;
+  self->still_ = std::make_shared<const ComputedStyle>(self->winners_, self->custom_, above, self->environment_);
+  return self->still_;
+}
+
 bool ComputedStyle::Shareable() const {
   if (shareable_ >= 0) return shareable_;
   const std::function<bool(const css::ComponentValues&)> asks = [&](const css::ComponentValues& values) {
@@ -437,6 +485,7 @@ bool ComputedStyle::Shareable() const {
     if (!good) break;
     if (value.kind == Value::Kind::Dimension) good = value.unit == Unit::Px || value.unit == Unit::Em || value.unit == Unit::Rem || value.unit == Unit::S || value.unit == Unit::Ms || value.unit == Unit::Deg;
     else if (value.tokens) good = !asks(*value.tokens);
+    if (good) good = !UsesContainerUnits(value);
   }
   for (const CustomDeclared& each : custom_) {
     if (good) good = !asks(*each.tokens);

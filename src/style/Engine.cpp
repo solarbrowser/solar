@@ -46,7 +46,8 @@ bool SameDeclaration(const Declared& a, const Declared& b) {
 }
 
 bool SameOutside(const Environment& a, const Environment& b) {
-  return a.viewportWidth == b.viewportWidth && a.viewportHeight == b.viewportHeight && a.registered == b.registered && a.prefersDark == b.prefersDark && a.metaScheme == b.metaScheme &&
+  return a.containerWidth == b.containerWidth && a.containerHeight == b.containerHeight && a.containerVertical == b.containerVertical && a.viewportWidth == b.viewportWidth &&
+         a.viewportHeight == b.viewportHeight && a.registered == b.registered && a.prefersDark == b.prefersDark && a.metaScheme == b.metaScheme &&
          a.legend == b.legend;
 }
 
@@ -249,12 +250,11 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
     if (declared) custom.push_back(*declared);
   });
   std::sort(custom.begin(), custom.end(), [](const CustomDeclared& a, const CustomDeclared& b) { return a.name < b.name; });
-  return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string());
+  return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string(), askedContainers);
 }
 
-std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo) {
-  Environment environment = Outside();
-  environment.legend = pseudo.empty() && element->IsHtml("legend");
+std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked) {
+  Environment environment = OutsideOf(const_cast<dom::Element*>(element), winners, custom, parent.get(), !pseudo.empty(), asked);
   std::vector<Animated> animated;
   // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
   ReadAnimated(element, pseudo, animated, custom);
@@ -353,23 +353,71 @@ uint64_t Engine::Ensure(dom::Element* element) {
     for (ElementStyleSlot::Pseudo& kept : slot->pseudos) kept.epoch = slot->epoch;
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
-    Environment environment = Outside();
-    environment.legend = element->IsHtml("legend");
-    if (slot->animations != animations || slot->computed->Parent() != parent || !SameOutside(slot->computed->MadeIn(), environment)) {
-      slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string());
+    Outside();
+    bool again = slot->animations != animations || slot->computed->Parent() != parent || slot->outside != outsideNumber_;
+    bool asked = false;
+    if (!again && slot->computed->Contained()) {
+      const Environment now = OutsideOf(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent.get(), false, &asked);
+      again = !SameOutside(slot->computed->MadeIn(), now);
+    }
+    if (again) {
+      slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string(), &asked);
+      slot->always = slot->always || asked;
       Changed(element, *slot);
     }
   }
   slot->animations = animations;
+  slot->outside = outsideNumber_;
+  static const PropertyId containerType = PropertyIdOf("container-type");
+  slot->inSizeContainer = from && SlotOf(from)->inSizeContainer;
+  if (!slot->inSizeContainer) {
+    const auto& winners = slot->computed->Winners();
+    const auto at = std::lower_bound(winners.begin(), winners.end(), containerType, [](const Won& w, PropertyId p) { return w.property < p; });
+    if (at != winners.end() && at->property == containerType) {
+      const std::optional<Value> type = slot->computed->Get(containerType);
+      slot->inSizeContainer = type && type->Text() != "normal";
+    }
+  }
   slot->checked = clock_;
   slot->reaches = std::max(reached, slot->below);
   return slot->reaches;
 }
 
+Environment Engine::OutsideOf(dom::Element* element, const std::vector<Won>& winners, const std::vector<CustomDeclared>& custom, const ComputedStyle* parent, bool pseudoElement, bool* asked) {
+  Environment environment = Outside();
+  environment.legend = !pseudoElement && element->IsHtml("legend");
+  bool units = std::any_of(winners.begin(), winners.end(), [](const Won& won) { return UsesContainerUnits(won.declared.value); }) ||
+               std::any_of(custom.begin(), custom.end(), [](const CustomDeclared& each) { return UsesContainerUnits(*each.tokens); });
+  // (A var() may bring one in from above.)
+  if (!units && parent && parent->CustomsAskContainer()) units = std::any_of(winners.begin(), winners.end(), [](const Won& won) { return won.declared.value.kind == Value::Kind::Pending; });
+  if (!units) return environment;
+  if (asked) *asked = true;
+  double width = -1, height = -1;
+  bool vertical = false;
+  if (sources_.containerSize(element, pseudoElement, width, height, vertical)) {
+    environment.containerWidth = width;
+    environment.containerHeight = height;
+    environment.containerVertical = vertical;
+  }
+  return environment;
+}
+
+bool Engine::AsksContainers(const dom::Element* element) const {
+  const ElementStyleSlot* slot = SlotOf(element);
+  return slot && slot->always;
+}
+
+bool Engine::InSizeContainer(dom::Element* element) {
+  StyleOf(element);
+  return SlotOf(element)->inSizeContainer;
+}
+
 const Environment& Engine::Outside() {
   if (outsideAt_ != clock_) {
     outsideAt_ = clock_;
+    const Environment before = outside_;
     sources_.environment(outside_);
+    if (!SameOutside(before, outside_)) ++outsideNumber_;
   }
   return outside_;
 }
@@ -444,13 +492,14 @@ std::shared_ptr<const ComputedStyle> Engine::PseudoStyleOf(dom::Element* element
   const std::shared_ptr<const ComputedStyle> own = StyleOf(element);
   ElementStyleSlot& slot = *SlotOf(element);
   for (const ElementStyleSlot::Pseudo& kept : slot.pseudos) {
-    if (kept.name == pseudo && kept.epoch == slot.epoch && !slot.always) return kept.computed;
+    if (kept.name == pseudo && kept.epoch == slot.epoch && !kept.always) return kept.computed;
   }
   css::MatchContext context;
   context.pseudoElement = &pseudo;
-  std::shared_ptr<const ComputedStyle> made = Match(element, context, own);
+  bool asked = false;
+  std::shared_ptr<const ComputedStyle> made = Match(element, context, own, &asked);
   std::erase_if(slot.pseudos, [&](const ElementStyleSlot::Pseudo& kept) { return kept.name == pseudo; });
-  slot.pseudos.push_back({pseudo, slot.epoch, made});
+  slot.pseudos.push_back({pseudo, slot.epoch, asked, made});
   return made;
 }
 

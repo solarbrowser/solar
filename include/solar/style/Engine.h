@@ -33,9 +33,11 @@ struct ElementStyleSlot {
   uint64_t matched = 0;  // when it was matched
   uint64_t checked = 0;  // when it was last found to be good
   uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
+  uint64_t outside = 0;  // which of what came from outside the style was made with
   uint64_t stamped = 0;  // when something under it, or its children, was last stamped
   uint64_t dirty = 0;    // when something in it was last stamped: where the pass before layout has to go
   bool uncommitted = false;  // stamped since the last commit, and on the engine's list of those
+  bool inSizeContainer = false;  // it, or one above it in the flat tree, is a size container
   bool always = false;   // a rule asked something that changes without a word (a container's size)
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
@@ -43,6 +45,7 @@ struct ElementStyleSlot {
   struct Pseudo {
     std::string name;
     uint64_t epoch;  // of the element's style when it was made
+    bool always;     // it asked a container: made again each time it is asked for
     std::shared_ptr<const ComputedStyle> computed;
   };
   std::vector<Pseudo> pseudos;
@@ -60,6 +63,8 @@ struct Sources {
   // The element an element inherits from.
   std::function<dom::Element*(dom::Element*)> styleParent;
   std::function<void(Environment&)> environment;
+  // The size of the nearest size container of the element (or of the pseudo-element of it); false where there is none.
+  std::function<bool(dom::Element*, bool pseudoElement, double& width, double& height, bool& vertical)> containerSize;
   // Another number whenever the rules, or what their conditions ask, may be others.
   std::function<uint64_t()> version;
   // What changes that no rule says and any element may hang on: the address, for :target.
@@ -96,7 +101,15 @@ class Engine {
   void Changed(dom::Element* element, ElementStyleSlot& slot);
   // What comes from outside the document, asked for once after each change.
   const Environment& Outside();
-  std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo);
+  // ... with the sizes of the element's container, for a style of these that has a unit of them; `asked` told when it has.
+  Environment OutsideOf(dom::Element* element, const std::vector<Won>& winners, const std::vector<CustomDeclared>& custom, const ComputedStyle* parent, bool pseudoElement, bool* asked);
+  // Whether the element's style was made from a size of a container, or a rule's question of one; and whether it or one above it is a size container.
+ public:
+  bool AsksContainers(const dom::Element* element) const;
+  bool InSizeContainer(dom::Element* element);
+
+ private:
+  std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked = nullptr);
   // The stamps of a slot: of itself, of what is under it, of its children; the last two for all of them (key 0) or for those with a key.
   enum class Which : uint8_t { Self, Below, Children, ChildTrees };
   struct Uncommitted {
@@ -132,6 +145,7 @@ class Engine {
   size_t sweepAt_ = 4096;
   Environment outside_;
   uint64_t outsideAt_ = 0;
+  uint64_t outsideNumber_ = 1;  // another when what comes from outside is
   // Stamped since the last commit, each once: no longer than the elements are many.
   std::vector<Uncommitted> uncommitted_;
   bool allUncommitted_ = false;
