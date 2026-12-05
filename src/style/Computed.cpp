@@ -260,6 +260,23 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
   return out;
 }
 
+namespace {
+
+bool SaysInherit(const css::ComponentValues& values) {
+  for (const css::ComponentValue& value : values) {
+    if (value.kind != css::ComponentValue::Kind::Token ? SaysInherit(value.children) : Lowered(css::Serialize(css::ComponentValues{value})) == "inherit") return true;
+  }
+  return false;
+}
+
+bool TakesFromParent(PropertyId property, const Value& value) {
+  static const Keyword inherit = KeywordOf("inherit");
+  if (value.kind == Value::Kind::Wide) return value.keyword == inherit && !Definition(property).inherited;
+  return value.kind == Value::Kind::Pending && value.tokens && SaysInherit(*value.tokens);
+}
+
+}  // namespace
+
 ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment, std::vector<Animated> animated)
     : animated_(std::move(animated)), environment_(environment), winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
   containerCustom_ = (parent_ && parent_->containerCustom_) || std::any_of(custom_.begin(), custom_.end(), [](const CustomDeclared& each) { return UsesContainerUnits(*each.tokens); });
@@ -267,7 +284,9 @@ ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclare
   contained_ = std::any_of(winners_.begin(), winners_.end(), [&](const Won& won) {
     return UsesContainerUnits(won.declared.value) || (containerCustom_ && won.declared.value.kind == Value::Kind::Pending);
   });
-  hasLogical_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& w) { return css::IsLogicalProperty(Definition(w.property).name); });
+  asksParent_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& won) { return TakesFromParent(won.property, won.declared.value); }) ||
+                std::any_of(animated_.begin(), animated_.end(), [](const Animated& each) { return TakesFromParent(each.property, each.value); });
+  hasLogical_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& w) { return FactsOf().logical[w.property] != 0; });
 }
 
 std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const {
@@ -400,7 +419,7 @@ std::optional<Value> ComputedStyle::Initial(PropertyId property) const {
   if (property == FontSizeProperty()) return Pixels(16);
   // (A keyword that is no color, a number, a percentage or a length in px says the same everywhere; but a line's width is by its style, and a legend's display its own.)
   struct Kept {
-    int8_t state = 0;  // 0: not looked at; 1: `value` is it everywhere; 2: it is not
+    int8_t state = 0;  // 0: not looked at; 1: `value` is it everywhere; 2: it is not, `value` is as declared; 3: it is the word
     Value value;
   };
   static std::vector<Kept> kept(css::kPropertyDefinitionCount);
@@ -412,6 +431,8 @@ std::optional<Value> ComputedStyle::Initial(PropertyId property) const {
     known.state = 2;
     const std::string initialText = css::InitialValueText(definition);
     const Value initial = initialText == "initial" ? Word("initial") : ParseValue(property, css::ParseComponentValues(initialText));
+    known.value = initial;
+    if (initialText == "initial") known.state = 3;
     const bool plain = initial.kind == Value::Kind::Keyword || initial.kind == Value::Kind::Number || initial.kind == Value::Kind::Percentage ||
                        (initial.kind == Value::Kind::Dimension && initial.unit == Unit::Px);
     if (plain && !IsColorProperty(definition) && !IsLineWidth(name) && name != "display" && name != "font-weight" && name != "font-width" && name != "line-height" &&
@@ -424,10 +445,8 @@ std::optional<Value> ComputedStyle::Initial(PropertyId property) const {
     }
   }
   // (An initial value given in words only stays the word.)
-  const std::string text = css::InitialValueText(Definition(property));
-  if (text == "initial") return Word("initial");
-  const Value initial = ParseValue(property, css::ParseComponentValues(text));
-  return initial.Valid() ? Computed(property, initial, std::string()) : std::nullopt;
+  if (known.state == 3) return known.value;
+  return known.value.Valid() ? Computed(property, known.value, std::string()) : std::nullopt;
 }
 
 const Won* ComputedStyle::Find(PropertyId property) const {

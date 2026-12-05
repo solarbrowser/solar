@@ -51,14 +51,56 @@ bool SameOutside(const Environment& a, const Environment& b) {
          a.legend == b.legend;
 }
 
-// Whether a style made of these is the one there is.
-bool Same(const ComputedStyle& a, const ComputedStyle& b) {
-  return a.Parent() == b.Parent() && SameOutside(a.MadeIn(), b.MadeIn()) &&
-         std::equal(a.Winners().begin(), a.Winners().end(), b.Winners().begin(), b.Winners().end(),
-                    [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared) && !x.precedence.Beats(y.precedence) && !y.precedence.Beats(x.precedence); }) &&
-         std::equal(a.CustomWinners().begin(), a.CustomWinners().end(), b.CustomWinners().begin(), b.CustomWinners().end(),
+bool SameValue(const Value& a, const Value& b) {
+  return a.kind == b.kind && a.unit == b.unit && a.keyword == b.keyword && a.rgba == b.rgba && a.number == b.number && a.tokens == b.tokens;
+}
+
+// Whether a child can tell that the property is another here: it inherits it, or its own computing looks at it.
+bool ChildrenRead(PropertyId property) {
+  static const PropertyId looked[] = {PropertyIdOf("display"), PropertyIdOf("grid-lanes-direction"), PropertyIdOf("grid-template-columns"), PropertyIdOf("grid-template-rows")};
+  return Definition(property).inherited || std::find(std::begin(looked), std::end(looked), property) != std::end(looked);
+}
+
+// Whether two lists sorted by property differ only in what children do not read.
+template <class T, class Alike>
+bool AlikeForChildren(const std::vector<T>& a, const std::vector<T>& b, Alike&& alike) {
+  size_t i = 0, j = 0;
+  while (i < a.size() || j < b.size()) {
+    if (j == b.size() || (i < a.size() && a[i].property < b[j].property)) {
+      if (ChildrenRead(a[i++].property)) return false;
+    } else if (i == a.size() || b[j].property < a[i].property) {
+      if (ChildrenRead(b[j++].property)) return false;
+    } else {
+      if (!alike(a[i], b[j]) && ChildrenRead(a[i].property)) return false;
+      ++i;
+      ++j;
+    }
+  }
+  return true;
+}
+
+bool SameCustoms(const ComputedStyle& a, const ComputedStyle& b) {
+  return std::equal(a.CustomWinners().begin(), a.CustomWinners().end(), b.CustomWinners().begin(), b.CustomWinners().end(),
                     [](const CustomDeclared& x, const CustomDeclared& y) { return x.name == y.name && x.important == y.important && x.tokens == y.tokens; });
 }
+
+// Whether what inherits from the one would be the same on the other (their own parents being alike).
+bool SameForChildren(const ComputedStyle& a, const ComputedStyle& b) {
+  return SameOutside(a.MadeIn(), b.MadeIn()) && SameCustoms(a, b) &&
+         AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared); }) &&
+         AlikeForChildren(a.FromAnimations(), b.FromAnimations(), [](const Animated& x, const Animated& y) { return SameValue(x.value, y.value); });
+}
+
+// Whether the two are made of the same, but for the parent.
+bool SameMaking(const ComputedStyle& a, const ComputedStyle& b) {
+  return SameOutside(a.MadeIn(), b.MadeIn()) &&
+         std::equal(a.Winners().begin(), a.Winners().end(), b.Winners().begin(), b.Winners().end(),
+                    [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared) && !x.precedence.Beats(y.precedence) && !y.precedence.Beats(x.precedence); }) &&
+         SameCustoms(a, b);
+}
+
+// Whether a style made of these is the one there is.
+bool Same(const ComputedStyle& a, const ComputedStyle& b) { return a.Parent() == b.Parent() && SameMaking(a, b); }
 
 // Whether the element has one of the keys (those AncestorFilter::HashOf makes of its id, classes and name).
 template <class F>
@@ -172,7 +214,17 @@ const D* RollBack(const std::vector<std::pair<const D*, Precedence>>& offered, c
 }  // namespace
 
 const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
+  // (The document's own are asked for by every match: found once for a version. A shadow tree's are asked each time, as another may come to its address.)
+  const bool document = !host && tree->IsDocument();
+  const bool view = dom::InCommittedView();
+  if (document && documentRulesAt_ == version_ && documentRulesTree_ == tree && documentRulesView_ == view) return documentRules_;
   const RuleSet* set = sources_.rules(tree, host);
+  if (document) {
+    documentRules_ = set;
+    documentRulesTree_ = tree;
+    documentRulesView_ = view;
+    documentRulesAt_ = version_;
+  }
   if (set && std::find(merged_.begin(), merged_.end(), set->Serial()) == merged_.end()) {
     merged_.push_back(set->Serial());
     features_.Merge(set->Features());
@@ -332,12 +384,18 @@ uint64_t Engine::Ensure(dom::Element* element) {
     ask(child, others, parentSlot->childTreesOf);
   }
   const uint32_t animations = element->VersionsInView().anim;
+  // (Another style above is nothing to this one while what it takes from there is as it was.)
+  const uint64_t above = from ? SlotOf(from)->forChildren : 0;
+  const bool parentCounts = !slot->computed || slot->taken != above || (slot->computed->Parent() != parent && (slot->computed->AsksParent() || !parent || !slot->computed->Parent()));
+  bool forChildren = !slot->computed || parentCounts;
   // (An animation that gave a custom property and no longer does leaves it in the style: the cascade is asked again.)
   if (!slot->computed || slot->always || slot->matched < std::max({reached, keyed, slot->self}) || (slot->animations != animations && !slot->computed->CustomWinners().empty())) {
     bool asked = false;
     std::shared_ptr<const ComputedStyle> made = Match(element, css::MatchContext(), parent, &asked);
-    bool changed = !slot->computed || slot->animations != animations || !Same(*slot->computed, *made);
-    if (changed) slot->computed = std::move(made);
+    const bool differs = !slot->computed || slot->animations != animations || !SameMaking(*slot->computed, *made);
+    bool changed = differs || parentCounts;
+    forChildren = forChildren || (differs && !SameForChildren(*slot->computed, *made));
+    if (changed || slot->computed->Parent() != parent) slot->computed = std::move(made);
     slot->always = asked;
     slot->matched = clock_;
     // (A class can change what is made for a pseudo-element and nothing of the element: those that were made are made again, to be told.)
@@ -352,30 +410,33 @@ uint64_t Engine::Ensure(dom::Element* element) {
       css::MatchContext context;
       context.pseudoElement = &kept.name;
       std::shared_ptr<const ComputedStyle> now = Match(element, context, slot->computed);
-      if (!Same(*kept.computed, *now)) {
-        kept.computed = std::move(now);
-        changed = true;
-      }
+      const bool other = forChildren || !SameMaking(*kept.computed, *now);
+      if (other || kept.computed->Parent() != slot->computed) kept.computed = std::move(now);
+      changed = changed || other;
     }
     if (changed) Changed(element, *slot);
     for (ElementStyleSlot::Pseudo& kept : slot->pseudos) kept.epoch = slot->epoch;
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
     Outside();
-    bool again = slot->animations != animations || slot->computed->Parent() != parent || slot->outside != outsideNumber_;
+    bool again = slot->animations != animations || parentCounts || slot->outside != outsideNumber_;
     bool asked = false;
     if (!again && slot->computed->Contained()) {
       const Environment now = OutsideOf(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent.get(), false, &asked);
       again = !SameOutside(slot->computed->MadeIn(), now);
     }
     if (again) {
-      slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string(), &asked);
+      std::shared_ptr<const ComputedStyle> made = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string(), &asked);
+      forChildren = forChildren || !SameForChildren(*slot->computed, *made);
+      slot->computed = std::move(made);
       slot->always = slot->always || asked;
       Changed(element, *slot);
     }
   }
   slot->animations = animations;
   slot->outside = outsideNumber_;
+  slot->taken = above;
+  if (forChildren) slot->forChildren = ++epochs_;
   static const PropertyId containerType = PropertyIdOf("container-type");
   slot->inSizeContainer = from && SlotOf(from)->inSizeContainer;
   if (!slot->inSizeContainer) {
@@ -676,6 +737,7 @@ void Engine::ApplyHas(dom::Element* element, bool inside) {
 }
 
 void Engine::Committed() {
+  documentRulesAt_ = 0;
   // (What animations give is read from the view too.)
   const uint64_t now = ++clock_;
   if (uncommitted_.empty() && !allUncommitted_) return;
@@ -722,7 +784,10 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
   // (Something asked for a style may have changed since: what was found good is looked at again.)
   ++clock_;
   if (node->IsElement() && static_cast<dom::Element*>(node)->IsHtml("meta")) outsideStale_ = true;
-  if (flags & dom::kDamageStyleSheets) Everything();
+  if (flags & dom::kDamageStyleSheets) {
+    documentRulesAt_ = 0;
+    Everything();
+  }
   const Invalidation::Effect self{Invalidation::kSelf, {}, {}, {}, {}};
   const Invalidation::Effect subtree = Subtree();
   if (flags & dom::kDamageText) {

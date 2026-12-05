@@ -77,6 +77,8 @@ class ComputedStyle {
   bool Shareable() const;
   // Whether a custom property here or above has a container query unit: a var() may bring one in.
   bool CustomsAskContainer() const { return containerCustom_; }
+  // Whether it takes from the parent what is not inherited (`inherit`): another parent style is then another style, whatever changed.
+  bool AsksParent() const { return asksParent_; }
   // Whether it was made with the size of a container: found once, as it is made.
   bool Contained() const { return contained_; }
   // The computed value of a custom property as text, "" where it has none; none where it is not worked out yet.
@@ -113,6 +115,7 @@ class ComputedStyle {
   mutable int8_t shareable_ = -1;
   mutable std::shared_ptr<const ComputedStyle> still_;
   bool containerCustom_ = false;
+  bool asksParent_ = false;
   bool contained_ = false;
   bool hasLogical_ = false;
   mutable bool sizing_ = false;    // font-size is being worked out: what stands on it can not be asked for

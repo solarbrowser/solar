@@ -34,6 +34,8 @@ struct ElementStyleSlot {
   uint64_t checked = 0;  // when it was last found to be good
   uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
   uint64_t outside = 0;  // which of what came from outside the style was made with
+  uint64_t forChildren = 0;  // another number each time what children take from the style is another
+  uint64_t taken = 0;        // the parent's, as the style was made
   uint64_t stamped = 0;  // when something under it, or its children, was last stamped
   uint64_t dirty = 0;    // when something in it was last stamped: where the pass before layout has to go
   bool uncommitted = false;  // stamped since the last commit, and on the engine's list of those
@@ -133,6 +135,10 @@ class Engine {
   const RuleSet* Rules(dom::Node* tree, bool host);
 
   Sources sources_;
+  const RuleSet* documentRules_ = nullptr;
+  const dom::Node* documentRulesTree_ = nullptr;
+  uint64_t documentRulesAt_ = 0;  // the version they were asked for in; 0: not asked
+  bool documentRulesView_ = false;
   Invalidation features_;  // of all the rule sets asked for since they last changed
   std::vector<uint64_t> merged_;  // the serials of those already in it
   uint64_t version_ = 0;
