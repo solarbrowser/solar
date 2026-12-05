@@ -77,6 +77,19 @@ bool SaysAState(std::string_view name) {
   return name.starts_with("data-solar-") || std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
+// In a document: what is not has no group yet.
+bool Connected(const dom::Element* element) {
+  const dom::Element* top = element;
+  while (dom::Element* up = Above(top)) top = up;
+  return dom::ParentOf(top) && dom::ParentOf(top)->IsDocument();
+}
+
+// The attributes that say of one control what is so of others too.
+bool SaysAGroup(std::string_view name) {
+  static const std::string_view names[] = {"checked", "disabled", "form", "max", "min", "multiple", "name", "pattern", "required", "selected", "step", "type", "value"};
+  return std::find(std::begin(names), std::end(names), name) != std::end(names);
+}
+
 bool OfAGroup(const dom::Element* element) {
   static const std::string_view names[] = {"input", "option", "optgroup", "select", "button", "textarea", "form", "fieldset"};
   return element->IsHtml() && std::find(std::begin(names), std::end(names), std::string_view(element->localName.str())) != std::end(names);
@@ -167,6 +180,7 @@ const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
 }
 
 std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
+  ++matches;
   css::MatchContext matching = context;
   matching.quirks = sources_.quirks;
   std::vector<MatchedRule> rules;
@@ -321,7 +335,6 @@ uint64_t Engine::Ensure(dom::Element* element) {
   if (!slot->computed || slot->always || slot->matched < std::max({reached, keyed, slot->self}) || (slot->animations != animations && !slot->computed->CustomWinners().empty())) {
     bool asked = false;
     std::shared_ptr<const ComputedStyle> made = Match(element, css::MatchContext(), parent, &asked);
-    ++matches;
     bool changed = !slot->computed || slot->animations != animations || !Same(*slot->computed, *made);
     if (changed) slot->computed = std::move(made);
     slot->always = asked;
@@ -520,8 +533,10 @@ void Engine::Stamp(const dom::Element* element, Which which, const std::shared_p
   Put(*slot, which, keys, now);
   ++stamps_;
   MarkDirty(element, which != Which::Self);
-  if (uncommitted_.size() < 65536) uncommitted_.push_back({slot, element, which, keys});
-  else allUncommitted_ = true;
+  if (!slot->uncommitted) {
+    slot->uncommitted = true;
+    uncommitted_.push_back({slot, element});
+  }
 }
 
 void Engine::MarkDirty(const dom::Element* element, bool underneath) {
@@ -547,7 +562,7 @@ void Engine::Apply(dom::Element* element, const Invalidation::Effect& effect) {
   if (!effect.reach) return;
   const uint64_t now = ++clock_;
   dom::Element* up = Above(element);
-  if ((effect.reach & Invalidation::kAll) || ((effect.reach & Invalidation::kGroup) && OfAGroup(element))) {
+  if ((effect.reach & Invalidation::kAll) || ((effect.reach & Invalidation::kGroup) && OfAGroup(element) && Connected(element))) {
     Everything();
     return;
   }
@@ -592,15 +607,30 @@ void Engine::Committed() {
   if (uncommitted_.empty() && !allUncommitted_) return;
   ++stamps_;
   if (allUncommitted_) everything_ = stamps_;
+  // (Every stamp made since the last commit is made again: what was matched from the view meanwhile saw the tree as it was before.)
   for (const Uncommitted& entry : uncommitted_) {
-    if (const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock()) {
-      Put(*slot, entry.which, entry.keys, now);
-      MarkDirty(entry.element, entry.which != Which::Self);
+    const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock();
+    if (!slot) continue;
+    slot->uncommitted = false;
+    bool underneath = false;
+    const auto again = [&](uint64_t& at, bool under) {
+      if (at <= committed_) return;
+      at = now;
+      underneath = underneath || under;
+    };
+    again(slot->self, false);
+    again(slot->below, true);
+    again(slot->children, true);
+    again(slot->childTrees, true);
+    for (auto* stamps : {&slot->belowOf, &slot->childrenOf, &slot->childTreesOf}) {
+      for (ElementStyleSlot::Stamped& stamp : *stamps) again(stamp.at, true);
     }
+    MarkDirty(entry.element, underneath);
   }
   if (allUncommitted_) all_ = now;
   uncommitted_.clear();
   allUncommitted_ = false;
+  committed_ = now;
 }
 
 void Engine::Changed(dom::Node* node, uint8_t flags) {
@@ -616,20 +646,29 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
     // (A shadow root's children are its host's as far as :host and the slots go.)
     if (flags & dom::kDamageChildren) {
       if (dom::Element* host = node->IsFragment() && static_cast<dom::DocumentFragment*>(node)->isShadowRoot ? static_cast<dom::DocumentFragment*>(node)->host : nullptr) {
-        if (features_.OfChildren().reach) Apply(host, subtree);
+        if (!features_.OfChildren().empty()) Apply(host, subtree);
       }
     }
     return;
   }
   dom::Element* element = static_cast<dom::Element*>(node);
   if (flags & dom::kDamageChildren) {
-    const Invalidation::Effect& children = features_.OfChildren();
-    if (children.reach & Invalidation::kAll) Everything();
-    // (What its children are of each other: those of them, and those under them, that a selector can mean.)
-    if (children.reach & (Invalidation::kSiblings | Invalidation::kUnder)) {
+    // (What its children are of each other: those of them, and those under them, that a selector can mean. Selectors that say what the parent is are asked of
+    // the parents that are it.)
+    const auto& byParent = features_.OfChildren();
+    const auto apply = [&](uint32_t key) {
+      const auto found = byParent.find(key);
+      if (found == byParent.end()) return;
+      const Invalidation::Effect& children = found->second;
+      if (children.reach & Invalidation::kAll) Everything();
       const uint64_t now = ++clock_;
       Stamp(element, Which::Children, children.beside, now);
       Stamp(element, Which::ChildTrees, children.under, now);
+      if (children.reach & Invalidation::kBelow) Stamp(element, Which::Below, children.below, now);
+    };
+    if (!byParent.empty()) {
+      apply(0);
+      ForEachKey(element, apply);
     }
     if (features_.OfEmpty().reach) {
       Apply(element, features_.OfEmpty());
@@ -675,7 +714,12 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
         Apply(element, subtree);
       }
       apply(features_.OfAttribute(name));
-      if (SaysAState(name)) apply(&features_.OfState());
+      if (SaysAState(name)) {
+        Invalidation::Effect state = features_.OfState();
+        if (!SaysAGroup(name)) state.reach &= static_cast<uint8_t>(~Invalidation::kGroup);
+        has = has || (state.reach & Invalidation::kHas);
+        Apply(element, state);
+      }
     }
   }
   if (has) ApplyHas(element, false);

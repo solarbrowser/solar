@@ -77,6 +77,16 @@ uint32_t Invalidation::KeyOf(const css::CompoundSelector& compound) {
   return key;
 }
 
+// (Where the sibling the way goes through has no key, what is under the parent is told by the subject's.)
+void Invalidation::AddChildren(uint32_t parent, uint8_t reach, uint32_t subject, uint32_t sibling) {
+  Effect& effect = children_[parent];
+  if ((reach & kUnder) && !sibling && subject) {
+    effect.Add(kBelow, subject, 0);
+    return;
+  }
+  effect.Add(reach, subject, sibling);
+}
+
 void Invalidation::Add(const css::ComplexSelector& selector) {
   if (selector.compounds.empty()) return;
   const uint32_t key = KeyOf(selector.compounds.back());
@@ -90,6 +100,11 @@ void Invalidation::Walk(const css::ComplexSelector& selector, At at) {
   for (size_t i = 0; i < selector.compounds.size(); ++i) {
     At here = at;
     here.compound = KeyOf(selector.compounds[i]);
+    {
+      size_t first = i;
+      while (first > 0 && (selector.combinators[first - 1] == css::Combinator::NextSibling || selector.combinators[first - 1] == css::Combinator::SubsequentSibling)) --first;
+      if (first > 0) here.parent = selector.combinators[first - 1] == css::Combinator::Child ? KeyOf(selector.compounds[first - 1]) : 0;
+    }
     if (i + 1 < selector.compounds.size()) {
       const auto sibling = [&](size_t j) { return selector.combinators[j] == css::Combinator::NextSibling || selector.combinators[j] == css::Combinator::SubsequentSibling; };
       // (A last step to a child, from the element itself, reaches its children and no further.)
@@ -101,7 +116,7 @@ void Invalidation::Walk(const css::ComplexSelector& selector, At at) {
         const bool down = last + 1 < selector.compounds.size() || (at.reach & (kBelow | kUnder | kChildren)) != 0;
         reach = down ? kUnder : kSiblings;
         here.sibling = KeyOf(selector.compounds[last]);
-        children_.Add(reach, at.subject, here.sibling);
+        AddChildren(here.parent, reach, at.subject, here.sibling);
       }
       here.reach = static_cast<uint8_t>(reach | (at.reach & kAll));
     }
@@ -114,9 +129,10 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
   using Pseudo = css::PseudoClass;
   const auto note = [&](Effect& effect, uint8_t reach) { effect.Add(at.has ? static_cast<uint8_t>(kHas) : reach, at.subject, at.sibling); };
   // A matter of the place among the siblings: it is the compound's element that is the sibling, the subject itself or what the subject is under.
-  const auto placed = [&](Effect& effect) {
+  const auto placed = [&]() {
     const uint8_t reach = (at.reach & (kBelow | kUnder | kChildren)) ? kUnder : kSiblings;
-    effect.Add(at.has ? static_cast<uint8_t>(kHas) : static_cast<uint8_t>(reach | (at.reach & kAll)), at.subject, at.compound);
+    if (at.has) children_[0].Add(kHas, at.subject, at.compound);
+    else AddChildren(at.parent, static_cast<uint8_t>(reach | (at.reach & kAll)), at.subject, at.compound);
   };
   const auto inside = [&](At in) {
     if (!simple.list) return;
@@ -137,7 +153,7 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
     case Kind::Has: {
       Anchor& anchor = anchors_[at.compound];
       anchor.from.Add(at.reach, at.subject, at.sibling);
-      children_.Add(kHas, at.subject, at.sibling);
+      children_[0].Add(kHas, at.subject, at.sibling);
       if (!simple.list) break;
       At in{at.reach, at.subject, 0, at.sibling, true};
       for (const css::ComplexSelector& selector : *simple.list) {
@@ -148,7 +164,7 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
       break;
     }
     case Kind::Nth:
-      placed(children_);
+      placed();
       // ("of S": the siblings' own classes count.)
       inside(At{static_cast<uint8_t>((at.reach & (kBelow | kUnder | kChildren)) ? kUnder : (at.reach | kSiblings)), at.subject, at.compound, at.compound, at.has});
       break;
@@ -163,7 +179,7 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
       switch (simple.pseudo) {
         case Pseudo::Empty: note(empty_, at.reach); break;
         case Pseudo::FirstChild: case Pseudo::LastChild: case Pseudo::OnlyChild: case Pseudo::FirstOfType: case Pseudo::LastOfType: case Pseudo::OnlyOfType:
-          placed(children_);
+          placed();
           break;
         case Pseudo::Root: case Pseudo::Scope: break;
         // (What is above says these of what is under it: a disabled fieldset, an editing host.)
@@ -183,7 +199,7 @@ void Invalidation::Merge(const Invalidation& other) {
   for (const auto& [name, effect] : other.ids_) ids_[name].Merge(effect);
   for (const auto& [name, effect] : other.attributes_) attributes_[name].Merge(effect);
   state_.Merge(other.state_);
-  children_.Merge(other.children_);
+  for (const auto& [key, effect] : other.children_) children_[key].Merge(effect);
   empty_.Merge(other.empty_);
   for (const auto& [key, anchor] : other.anchors_) {
     Anchor& mine = anchors_[key];

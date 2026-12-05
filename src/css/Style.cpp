@@ -4227,6 +4227,16 @@ bool EngineValue(dom::Element* element, const std::string& property, const std::
 }
 
 std::string Resolver::Compute(dom::Element* element, const std::string& property, const std::string& pseudo) {
+  // (SOLAR_STYLE_WORK) How much each engine has done: the elements and pseudo-elements the old one made a cascade for and the new one matched.
+  static const bool work = std::getenv("SOLAR_STYLE_WORK") != nullptr;
+  if (work) {
+    static long asked = 0;
+    if (++asked % 2000 == 0) {
+      unsigned long long matched = 0;
+      for (const auto& [document, engine] : DocumentEngines()) matched += engine->matches;
+      std::fprintf(stderr, "STYLEWORK old cascades %llu, new matches %llu\n", static_cast<unsigned long long>(g_buildCount - g_shareCount), matched);
+    }
+  }
   static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
   static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
   if (useNew && element && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo)) {

@@ -64,7 +64,8 @@ class Invalidation {
   const Effect* OfId(std::string_view name) const { return Of(ids_, name); }
   const Effect* OfAttribute(std::string_view name) const { return Of(attributes_, name); }
   const Effect& OfState() const { return state_; }        // a pseudo-class of the element
-  const Effect& OfChildren() const { return children_; }  // children put in or taken out: what the siblings are of each other
+  // Children put in or taken out: what the siblings are of each other, by a key of the parent the selector asks to be its parent (0: any parent).
+  const std::unordered_map<uint32_t, Effect>& OfChildren() const { return children_; }
   const Effect& OfEmpty() const { return empty_; }
   // The :has() by the key of what they are on (0: on anything).
   const std::unordered_map<uint32_t, Anchor>& Anchors() const { return anchors_; }
@@ -78,13 +79,17 @@ class Invalidation {
     uint32_t compound = 0;  // the key of the compound the simple selector is in
     uint32_t sibling = 0;   // the key of the sibling the way to the subject goes through, where it goes through one
     bool has = false;       // in the argument of a :has()
+    uint32_t parent = 0;    // the key of the parent of the compound, where a child combinator says it
   };
   static const Effect* Of(const Names& names, std::string_view name);
   void Walk(const css::ComplexSelector& selector, At at);
   void Simple(const css::SimpleSelector& simple, At at);
 
   Names classes_, ids_, attributes_;
-  Effect state_, children_, empty_;
+  Effect state_, empty_;
+  std::unordered_map<uint32_t, Effect> children_;
+  // The siblings that are the subject, or are above it, under a parent with the key `parent`.
+  void AddChildren(uint32_t parent, uint8_t reach, uint32_t subject, uint32_t sibling);
   std::unordered_map<uint32_t, Anchor> anchors_;
 };
 

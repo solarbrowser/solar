@@ -35,6 +35,7 @@ struct ElementStyleSlot {
   uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
   uint64_t stamped = 0;  // when something under it, or its children, was last stamped
   uint64_t dirty = 0;    // when something in it was last stamped: where the pass before layout has to go
+  bool uncommitted = false;  // stamped since the last commit, and on the engine's list of those
   bool always = false;   // a rule asked something that changes without a word (a container's size)
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
@@ -101,8 +102,6 @@ class Engine {
   struct Uncommitted {
     std::weak_ptr<ElementStyleSlot> slot;
     const dom::Element* element;  // (good while the slot is: it is the element's)
-    Which which;
-    std::shared_ptr<const Invalidation::Keys> keys;
   };
   void Apply(dom::Element* element, const Invalidation::Effect& effect);
   // The :has() that may have changed their answer for a change at `element` (`inside`: among its children).
@@ -133,9 +132,10 @@ class Engine {
   size_t sweepAt_ = 4096;
   Environment outside_;
   uint64_t outsideAt_ = 0;
-  // Stamped since the last commit.
+  // Stamped since the last commit, each once: no longer than the elements are many.
   std::vector<Uncommitted> uncommitted_;
   bool allUncommitted_ = false;
+  uint64_t committed_ = 0;  // the clock at the last commit
 };
 
 }  // namespace solar::style
