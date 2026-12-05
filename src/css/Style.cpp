@@ -3063,13 +3063,15 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, bool bloc
   Quanta::Context* ctx = element->nodeDocument ? element->nodeDocument->context : nullptr;
   const MediaEnvironment media = EnvironmentFor(element->nodeDocument);
   std::vector<style::MatchedRule> rules;
+  style::AncestorFilter above;
+  above.AddAbove(element);
   style::MatchTrees(
       element, context, [&](dom::Node* tree, bool host) { return VerifiedRules(tree, host, ctx, media); },
       [&](const CssRule& rule) {
         Quanta::Context* asking = g_activeContext ? g_activeContext : ctx;
         return asking && ContainerRuleMatches(*asking, element, context.pseudoElement != nullptr, rule.prelude());
       },
-      rules);
+      rules, &above);
   const std::shared_ptr<const style::Block> attribute = context.pseudoElement ? nullptr : style::StyleAttribute(element);
   const std::shared_ptr<const style::Block> hints = context.pseudoElement || !(element->IsHtml() || element->namespaceUri == dom::kSvgNamespace) ? nullptr : style::Hints(element);
   cascade.Clear();

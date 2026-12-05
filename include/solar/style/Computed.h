@@ -41,6 +41,7 @@ class ComputedStyle {
   // `winners` by property, sorted; `custom` the custom properties that won, by name, sorted.
   ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment = {});
 
+  // Worked out when first asked for, and kept.
   std::optional<Value> Get(PropertyId property) const;
   // What is declared for the property, for the compare mode to say why it was not worked out.
   std::string Declaration(PropertyId property) const;
@@ -48,6 +49,7 @@ class ComputedStyle {
   std::optional<double> FontSize() const;
 
  private:
+  std::optional<Value> Work(PropertyId property) const;
   const Won* Find(PropertyId property) const;
   const Declared* Winner(PropertyId property) const;
   const ComputedStyle& Root() const;
@@ -64,6 +66,7 @@ class ComputedStyle {
 
   std::optional<css::WritingContext> Writing() const;
 
+  mutable std::vector<std::pair<PropertyId, std::optional<Value>>> computed_;  // by property
   bool hasLogical_ = false;
   Environment environment_;
   std::vector<Won> winners_;

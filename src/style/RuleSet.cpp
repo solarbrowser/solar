@@ -259,7 +259,8 @@ RuleSet::Roots RuleSet::ScopeRoots(int group, const dom::Element* element, const
   return roots;
 }
 
-void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const {
+void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
+                    const AncestorFilter* above) const {
   std::vector<uint32_t> candidates = any_;
   const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
     const auto found = map.find(key);
@@ -305,6 +306,7 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   };
   for (const uint32_t at : candidates) {
     const Selector& selector = selectors_[at];
+    if (above && !selector.compiled.CanMatch(*above)) continue;
     const Rule& rule = rules_[selector.rule];
     if (rule.scope < 0) {
       if (selector.compiled.Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);

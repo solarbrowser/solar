@@ -65,11 +65,12 @@ std::vector<std::string> Exported(const dom::Element* host, const std::vector<st
 
 }  // namespace
 
-void MatchTrees(const dom::Element* element, const css::MatchContext& context, const TreeRules& rules, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) {
+void MatchTrees(const dom::Element* element, const css::MatchContext& context, const TreeRules& rules, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
+                const AncestorFilter* above) {
   dom::Node* const tree = TreeOf(element);
   css::MatchContext own = context;
   own.host = HostOf(tree);
-  if (const RuleSet* set = rules(tree, false)) set->Match(element, own, container, out);
+  if (const RuleSet* set = rules(tree, false)) set->Match(element, own, container, out, above);
   if (context.pseudoElement) return;
   if (dom::Node* shadow = element->ShadowRootInView()) {
     css::MatchContext host = context;

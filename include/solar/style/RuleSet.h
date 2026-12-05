@@ -42,8 +42,10 @@ class RuleSet {
   // around the host.
   RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, int unlayered = kUnlayered, int layerBase = 0);
 
-  // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it.
-  void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
+  // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it. `above`, where it is given,
+  // has what the elements above the element have.
+  void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
+             const AncestorFilter* above = nullptr) const;
   // The ::slotted() rules of the tree for an element assigned to `slot`; `context` is of that tree.
   void MatchSlotted(const dom::Element* element, const dom::Element* slot, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
   // The ::part() rules of the tree for an element that has the part names `names` in the shadow tree of `host`.

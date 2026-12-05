@@ -6,6 +6,7 @@
 
 #include "solar/style/Selector.h"
 
+#include <iterator>
 #include <memory>
 
 namespace solar::style {
@@ -35,6 +36,32 @@ const dom::Element* PreviousElement(const dom::Element* element) {
 }
 
 }  // namespace
+
+uint32_t AncestorFilter::HashOf(Key kind, std::string_view text) {
+  uint32_t h = 2166136261u + static_cast<uint32_t>(kind) * 16777619u;
+  for (char c : text) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+  }
+  return h ? h : 1;
+}
+
+void AncestorFilter::AddElement(const dom::Element* element) {
+  const ElementAtoms& atoms = AtomsOf(element);
+  if (atoms.hasId) Add(HashOf(Key::Id, atoms.id));
+  for (const ElementAtoms::Class& c : atoms.list) Add(HashOf(Key::Class, std::string_view(atoms.classes).substr(c.start, c.length)));
+  Add(HashOf(Key::Name, element->localName.str()));
+}
+
+void AncestorFilter::AddAbove(const dom::Element* element) {
+  const dom::Node* node = element;
+  while (node) {
+    const dom::Node* up = dom::ParentOf(node);
+    if (!up && node->IsFragment() && static_cast<const dom::DocumentFragment*>(node)->isShadowRoot) up = static_cast<const dom::DocumentFragment*>(node)->host;
+    if (up && up->IsElement()) AddElement(static_cast<const dom::Element*>(up));
+    node = up;
+  }
+}
 
 const ElementAtoms& AtomsOf(const dom::Element* element) {
   dom::Element* owner = const_cast<dom::Element*>(element);
@@ -83,6 +110,18 @@ CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : sourc
       tests_.push_back(test);
     }
     compounds_.push_back({begin, static_cast<uint16_t>(tests_.size())});
+  }
+  // (A compound is of an element above the one the selector is for where a descendant or child combinator follows it: what is before a sibling is above both.)
+  size_t needed = 0;
+  for (size_t i = selector.compounds.size(); i-- > 1 && needed < std::size(needed_);) {
+    const css::Combinator after = selector.combinators[i - 1];
+    if (after != css::Combinator::Descendant && after != css::Combinator::Child) continue;
+    for (const SimpleSelector& simple : selector.compounds[i - 1].simples) {
+      if (needed == std::size(needed_)) break;
+      if (simple.kind == SimpleSelector::Kind::Id) needed_[needed++] = AncestorFilter::HashOf(AncestorFilter::Key::Id, simple.name.str());
+      else if (simple.kind == SimpleSelector::Kind::Class) needed_[needed++] = AncestorFilter::HashOf(AncestorFilter::Key::Class, simple.name.str());
+      else if (simple.kind == SimpleSelector::Kind::Type) needed_[needed++] = AncestorFilter::HashOf(AncestorFilter::Key::Name, simple.name.str());
+    }
   }
   if (!selector.compounds.empty()) {
     for (const SimpleSelector& simple : selector.compounds.back().simples) endsInPseudoElement_ = endsInPseudoElement_ || simple.kind == SimpleSelector::Kind::PseudoElement;

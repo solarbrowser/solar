@@ -314,6 +314,16 @@ std::string ComputedStyle::Declaration(PropertyId property) const {
 }
 
 std::optional<Value> ComputedStyle::Get(PropertyId property) const {
+  const auto below = [](const std::pair<PropertyId, std::optional<Value>>& entry, PropertyId p) { return entry.first < p; };
+  const auto at = std::lower_bound(computed_.begin(), computed_.end(), property, below);
+  if (at != computed_.end() && at->first == property) return at->second;
+  const std::optional<Value> value = Work(property);
+  // (Working it out may have asked for others, and put them in.)
+  computed_.insert(std::lower_bound(computed_.begin(), computed_.end(), property, below), {property, value});
+  return value;
+}
+
+std::optional<Value> ComputedStyle::Work(PropertyId property) const {
   const css::PropertyDefinition& definition = Definition(property);
   if (css::IsLogicalProperty(definition.name)) {
     // It computes to what the physical one it is here computes to.

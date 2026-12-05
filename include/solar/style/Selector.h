@@ -28,6 +28,27 @@ struct ElementAtoms {
 };
 const ElementAtoms& AtomsOf(const dom::Element* element);
 
+// What the elements above an element have (ids, classes, names), as a Bloom filter: a selector that needs one of them above and is not in it is not looked at. The
+// hashes are of the text in lower case, which is a match more now and then and never one less.
+class AncestorFilter {
+ public:
+  enum class Key : uint8_t { Id, Class, Name };
+  static uint32_t HashOf(Key kind, std::string_view text);
+  void Add(uint32_t hash) {
+    Set(hash);
+    Set(hash >> 16);
+  }
+  void AddElement(const dom::Element* element);
+  // Those of the elements above `element`, across shadow roots.
+  void AddAbove(const dom::Element* element);
+  bool MayHave(uint32_t hash) const { return Has(hash) && Has(hash >> 16); }
+
+ private:
+  void Set(uint32_t bit) { words_[(bit >> 6) & 31] |= 1ull << (bit & 63); }
+  bool Has(uint32_t bit) const { return words_[(bit >> 6) & 31] >> (bit & 63) & 1; }
+  uint64_t words_[32] = {};
+};
+
 // A selector as the engine matches it: the tests of each compound one after the other. What is not among them yet is asked of css::MatchesSimpleSelector.
 struct Test {
   enum class Code : uint8_t { Type, Class, Id, Universal, Other };
@@ -42,6 +63,14 @@ class CompiledSelector {
   explicit CompiledSelector(const css::ComplexSelector& selector);
   // As css::MatchesComplex answers.
   bool Matches(const dom::Element* element, const css::MatchContext& context) const;
+  // False where the elements above lack something the selector needs of them.
+  bool CanMatch(const AncestorFilter& above) const {
+    for (const uint32_t hash : needed_) {
+      if (!hash) return true;
+      if (!above.MayHave(hash)) return false;
+    }
+    return true;
+  }
 
  private:
   struct Compound {
@@ -52,6 +81,7 @@ class CompiledSelector {
   std::vector<Test> tests_;
   std::vector<Compound> compounds_;
   bool endsInPseudoElement_ = false;
+  uint32_t needed_[4] = {};  // of the elements above, the first that are 0 ends them
 };
 
 }  // namespace solar::style
