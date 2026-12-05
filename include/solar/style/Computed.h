@@ -63,6 +63,9 @@ class ComputedStyle {
   const std::vector<CustomDeclared>& CustomWinners() const { return custom_; }
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
   const Environment& MadeIn() const { return environment_; }
+  bool Moving() const { return !animated_.empty(); }  // an animation gives it values
+  // Whether what is made of it is the same for every element that has it: false where a value asks the element (attr()), its font (ex, ch, lh) or its containers.
+  bool Shareable() const;
   // The computed value of a custom property as text, "" where it has none; none where it is not worked out yet.
   std::optional<std::string> CustomText(const std::string& name) const;
   // The size of the font in px, where it is known.
@@ -94,6 +97,7 @@ class ComputedStyle {
 
   mutable std::vector<std::pair<PropertyId, std::optional<Value>>> computed_;  // by property
   std::vector<Animated> animated_;
+  mutable int8_t shareable_ = -1;
   bool hasLogical_ = false;
   mutable bool sizing_ = false;    // font-size is being worked out: what stands on it can not be asked for
   mutable bool coloring_ = false;  // color is: currentcolor in it is the color above

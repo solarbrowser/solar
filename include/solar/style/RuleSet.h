@@ -117,8 +117,12 @@ class RuleSet {
   int unlayered_ = kUnlayered, layerBase_ = 0;
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;
-  std::unordered_map<std::string_view, std::vector<uint32_t>> byId_, byClass_, byName_;  // into selectors_
-  std::vector<uint32_t> any_;
+  // The selectors (into selectors_) by what an element must have: those for elements, and apart from them those for a pseudo-element.
+  struct Index {
+    std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;
+    std::vector<uint32_t> any;
+  };
+  Index index_[2];
   std::vector<uint32_t> bare_;  // into rules_: declarations straight in an @scope, which are for its root and have no selector
 };
 

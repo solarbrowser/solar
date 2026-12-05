@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "solar/style/Collect.h"
@@ -32,6 +33,8 @@ struct ElementStyleSlot {
   uint64_t matched = 0;  // when it was matched
   uint64_t checked = 0;  // when it was last found to be good
   uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
+  uint64_t stamped = 0;  // when something under it, or its children, was last stamped
+  uint64_t dirty = 0;    // when something in it was last stamped: where the pass before layout has to go
   bool always = false;   // a rule asked something that changes without a word (a container's size)
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
@@ -70,6 +73,8 @@ class Engine {
   // (Good until the engine is told of a change, or asked again.)
   const std::shared_ptr<const ComputedStyle>& StyleOf(dom::Element* element);
   uint64_t EpochOf(dom::Element* element);
+  // Brings every style there is up to date: what layout looks at before it goes by the numbers, as it does not go where nothing says to.
+  void Recalc(dom::Element* root);
   // The style of a pseudo-element of the element ("before"), on the element's.
   std::shared_ptr<const ComputedStyle> PseudoStyleOf(dom::Element* element, const std::string& pseudo);
   // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`. `starting`: the style it comes from (@starting-style counts).
@@ -86,6 +91,8 @@ class Engine {
 
  private:
   uint64_t Ensure(dom::Element* element);
+  // The element's style came out another: it and those above it say so.
+  void Changed(dom::Element* element, ElementStyleSlot& slot);
   // What comes from outside the document, asked for once after each change.
   const Environment& Outside();
   std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo);
@@ -93,6 +100,7 @@ class Engine {
   enum class Which : uint8_t { Self, Below, Children, ChildTrees };
   struct Uncommitted {
     std::weak_ptr<ElementStyleSlot> slot;
+    const dom::Element* element;  // (good while the slot is: it is the element's)
     Which which;
     std::shared_ptr<const Invalidation::Keys> keys;
   };
@@ -115,6 +123,14 @@ class Engine {
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed
   uint64_t epochs_ = 0;
+  uint64_t stamps_ = 1;    // moved by what can make a style stale, and by nothing else (the clock moves for more)
+  uint64_t recalced_ = 0;  // what it was when every style was last brought up to date
+  uint64_t everything_ = 1;  // what it was when anything anywhere was last to be looked at
+  void MarkDirty(const dom::Element* element, bool underneath);
+  bool recalcing_ = false;
+  // The styles there are, by a hash of what they are made of: elements made of the same share one, and what was worked out of it.
+  std::unordered_multimap<size_t, std::weak_ptr<const ComputedStyle>> shared_;
+  size_t sweepAt_ = 4096;
   Environment outside_;
   uint64_t outsideAt_ = 0;
   // Stamped since the last commit.

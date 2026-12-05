@@ -3069,6 +3069,56 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
 }
 
 // The engine of each document that has asked for one (the compare mode, and SOLAR_STYLE_NEW).
+// The selectors of the user agent's rules by what an element must have, apart for elements and for pseudo-elements: (rule, selector) as one number.
+struct UserAgentKeys {
+  struct Index {
+    std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;
+    std::vector<uint32_t> any;
+  };
+  Index index[2];
+  UserAgentKeys() {
+    uint32_t rule = 0;
+    for (const UserAgentRule& each : UserAgentRules()) {
+      uint32_t selector = 0;
+      for (const ComplexSelector& complex : each.selectors) {
+        const SimpleSelector *id = nullptr, *klass = nullptr, *name = nullptr;
+        bool pseudo = false;
+        if (!complex.compounds.empty()) {
+          for (const SimpleSelector& simple : complex.compounds.back().simples) {
+            pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
+            if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
+            else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
+            else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
+          }
+        }
+        const uint32_t at = (rule << 8) | selector++;
+        Index& into = index[pseudo];
+        if (id) into.byId[id->name.str()].push_back(at);
+        else if (klass) into.byClass[klass->name.str()].push_back(at);
+        else if (name) into.byName[name->name.str()].push_back(at);
+        else into.any.push_back(at);
+      }
+      ++rule;
+    }
+  }
+  // The selectors that can be for the element, in the order of the rules.
+  std::vector<uint32_t> Candidates(const dom::Element* element, bool pseudo) const {
+    const Index& from = index[pseudo];
+    std::vector<uint32_t> out = from.any;
+    const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
+      const auto found = map.find(key);
+      if (found != map.end()) out.insert(out.end(), found->second.begin(), found->second.end());
+    };
+    const style::ElementAtoms& atoms = style::AtomsOf(element);
+    if (atoms.hasId) take(from.byId, atoms.id);
+    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, std::string_view(atoms.classes).substr(c.start, c.length));
+    take(from.byName, element->localName.str());
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }
+};
+
 // (SOLAR_STYLE_NEW) The new engine answers for the old one.
 bool NewEngine() {
   static const bool on = std::getenv("SOLAR_STYLE_NEW") != nullptr;
@@ -3107,12 +3157,18 @@ style::Engine& DocumentEngine(dom::Element* element) {
   sources.quirks = document->mode == dom::Document::Mode::Quirks;
   sources.rules = [document](dom::Node* tree, bool host) { return EngineRules(tree, host, document->context, EnvironmentFor(document)); };
   sources.agent = [](const dom::Element* element, const MatchContext& context, const std::function<void(const style::Block&, Specificity)>& add) {
-    for (const UserAgentCompiled& rule : CompiledUserAgent()) {
+    static const UserAgentKeys keys;
+    const std::vector<UserAgentCompiled>& rules = CompiledUserAgent();
+    const std::vector<uint32_t> candidates = keys.Candidates(element, context.pseudoElement != nullptr);
+    for (size_t i = 0; i < candidates.size();) {
+      const uint32_t number = candidates[i] >> 8;
+      const UserAgentCompiled& rule = rules[number];
       Specificity best;
       bool matched = false;
-      for (size_t i = 0; i < rule.selectors.size(); ++i) {
-        if (!rule.selectors[i].Matches(element, context)) continue;
-        if (!matched || best < rule.specificities[i]) best = rule.specificities[i];
+      for (; i < candidates.size() && candidates[i] >> 8 == number; ++i) {
+        const uint32_t selector = candidates[i] & 0xFF;
+        if (!rule.selectors[selector].Matches(element, context)) continue;
+        if (!matched || best < rule.specificities[selector]) best = rule.specificities[selector];
         matched = true;
       }
       if (matched) add(*rule.block, best);
@@ -5250,7 +5306,13 @@ uint64_t StructEpochOf(dom::Element* element) {
 }
 
 std::shared_ptr<void> SharedStyleToken(Quanta::Context&, dom::Element* element, const std::string& pseudo) {
-  if (NewEngine()) return nullptr;  // (what is the same for many is not told of yet)
+  if (NewEngine()) {
+    // (Elements made of the same share the style itself.)
+    if (AnimatedValuesSuppressed() || StartingStyleFor(element, pseudo) || !InDocumentTree(element) || (!pseudo.empty() && pseudo != "before" && pseudo != "after" && pseudo != "marker")) return nullptr;
+    style::Engine& engine = DocumentEngine(element);
+    const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+    return mine->Moving() || !mine->Shareable() ? nullptr : std::const_pointer_cast<style::ComputedStyle>(mine);
+  }
   if (AnimatedValuesSuppressed() || StartingStyleFor(element, pseudo)) return nullptr;
   dom::Node* tree = dom::ShadowIncludingRoot(element);
   if (!tree || !tree->IsDocument()) return nullptr;
@@ -6067,8 +6129,23 @@ std::vector<int> PropertyIndicesOf(std::initializer_list<const char*> names) {
 bool DeltaPseudo(const std::string& pseudo) { return pseudo == "before" || pseudo == "after" || pseudo == "marker"; }
 
 bool StyleReader::CanDelta() {
-  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr || std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr;
   if (off || (!pseudo_.empty() && !DeltaPseudo(pseudo_))) return false;
+  if (NewEngine()) {
+    if (AnimatedValuesSuppressed() || StartingStyleFor(element_, pseudo_) || !InDocumentTree(element_)) return false;
+    // (What the animations and the containers have to do is done first, as before.)
+    ComputedValue(ctx_, element_, "display", pseudo_);
+    if (!element_->AnimatedValuesInView().empty()) return false;
+    style::Engine& engine = DocumentEngine(element_);
+    const std::shared_ptr<const style::ComputedStyle> mine = pseudo_.empty() ? engine.StyleOf(element_) : engine.PseudoStyleOf(element_, pseudo_);
+    declared_.assign(kPropertyDefinitionCount, 0);
+    hasLogical_ = false;
+    for (const style::Won& won : mine->Winners()) {
+      declared_[won.property] = 1;
+      hasLogical_ = hasLogical_ || Tables().logical[won.property];
+    }
+    return true;
+  }
   const uint64_t now = (((dom::DocumentVersion() * 1000003 + g_styleVersion) * 1000003 + g_cacheVersion) * 1000003 + g_animationVersion) * 1000003 + dom::StateVersion();
   // (A style is made of the values that are there for the element: it has to be made, and none of them given by an animation.)
   ComputedValue(ctx_, element_, "display", pseudo_);

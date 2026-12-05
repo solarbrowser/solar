@@ -212,12 +212,13 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   for (const MatchedRule& matched : rules) add(matched.rule->style->items.Compiled(), true, false, matched.layer, matched.specificity, matched.proximity, matched.context);
   if (attribute) add(*attribute, true, true, kUnlayered, css::Specificity{});
 
+  static std::vector<PropertyId> touched;
+  touched = cascade.Touched();
+  std::sort(touched.begin(), touched.end());
   std::vector<Won> winners;
-  for (size_t i = 0; i < css::kPropertyDefinitionCount; ++i) {
-    const auto property = static_cast<PropertyId>(i);
-    const void* winner = cascade.Winner(property);
-    if (!winner) continue;
-    const Declared* declared = static_cast<const Declared*>(winner);
+  winners.reserve(touched.size());
+  for (const PropertyId property : touched) {
+    const Declared* declared = static_cast<const Declared*>(cascade.Winner(property));
     Precedence precedence = cascade.PrecedenceOfWinner(property);
     declared = RollBack(
         offered, declared, precedence, [property](const Declared& d) { return d.property == property; },
@@ -225,12 +226,9 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
     if (declared) winners.push_back({property, *declared, precedence});
   }
   std::vector<CustomDeclared> custom;
-  cascade.ForEachCustom([&](const void* winner) {
+  cascade.ForEachCustom([&](const void* winner, const Precedence& of) {
     const CustomDeclared* declared = static_cast<const CustomDeclared*>(winner);
-    Precedence precedence;
-    for (const auto& [each, p] : offeredCustom) {
-      if (each == declared) precedence = p;
-    }
+    Precedence precedence = of;
     declared = RollBack(
         offeredCustom, declared, precedence, [&](const CustomDeclared& d) { return d.name == static_cast<const CustomDeclared*>(winner)->name; },
         [](const CustomDeclared& d) { return css::IsCssWideKeyword(*d.tokens) ? Reverts(css::Serialize(css::Trimmed(*d.tokens))) : 0; });
@@ -246,7 +244,30 @@ std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, s
   std::vector<Animated> animated;
   // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
   ReadAnimated(element, pseudo, animated, custom);
-  return std::make_shared<const ComputedStyle>(std::move(winners), std::move(custom), std::move(parent), environment, std::move(animated));
+  const bool moving = !animated.empty();
+  size_t hash = std::hash<const void*>()(parent.get());
+  const auto mix = [&](size_t value) { hash = (hash ^ value) * 1099511628211ull; };
+  if (!moving) {
+    for (const Won& won : winners) {
+      mix(won.property);
+      mix(static_cast<size_t>(won.declared.value.kind) * 31 + won.declared.value.keyword);
+      mix(std::hash<double>()(won.declared.value.number));
+      mix(reinterpret_cast<uintptr_t>(won.declared.value.tokens.get()) + won.declared.value.rgba);
+    }
+    for (const CustomDeclared& each : custom) mix(reinterpret_cast<uintptr_t>(each.tokens.get()));
+  }
+  auto made = std::make_shared<const ComputedStyle>(std::move(winners), std::move(custom), std::move(parent), environment, std::move(animated));
+  if (moving) return made;
+  const auto range = shared_.equal_range(hash);
+  for (auto it = range.first; it != range.second; ++it) {
+    if (std::shared_ptr<const ComputedStyle> other = it->second.lock(); other && !other->Moving() && Same(*other, *made)) return other;
+  }
+  if (shared_.size() >= sweepAt_) {
+    std::erase_if(shared_, [](const auto& entry) { return entry.second.expired(); });
+    sweepAt_ = std::max<size_t>(4096, shared_.size() * 2);
+  }
+  shared_.emplace(hash, made);
+  return made;
 }
 
 // Brings the element's slot up to date, those above it first; the latest of the stamps that reach what is under it.
@@ -301,17 +322,29 @@ uint64_t Engine::Ensure(dom::Element* element) {
     bool asked = false;
     std::shared_ptr<const ComputedStyle> made = Match(element, css::MatchContext(), parent, &asked);
     ++matches;
-    if (!slot->computed || slot->animations != animations || !Same(*slot->computed, *made)) slot->computed = std::move(made);
+    bool changed = !slot->computed || slot->animations != animations || !Same(*slot->computed, *made);
+    if (changed) slot->computed = std::move(made);
     slot->always = asked;
     slot->matched = clock_;
-    slot->epoch = ++epochs_;
+    // (A class can change what is made for a pseudo-element and nothing of the element: those that were made are made again, to be told.)
+    for (ElementStyleSlot::Pseudo& kept : slot->pseudos) {
+      css::MatchContext context;
+      context.pseudoElement = &kept.name;
+      std::shared_ptr<const ComputedStyle> now = Match(element, context, slot->computed);
+      if (!Same(*kept.computed, *now)) {
+        kept.computed = std::move(now);
+        changed = true;
+      }
+    }
+    if (changed) Changed(element, *slot);
+    for (ElementStyleSlot::Pseudo& kept : slot->pseudos) kept.epoch = slot->epoch;
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
     Environment environment = Outside();
     environment.legend = element->IsHtml("legend");
     if (slot->animations != animations || slot->computed->Parent() != parent || !SameOutside(slot->computed->MadeIn(), environment)) {
       slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string());
-      slot->epoch = ++epochs_;
+      Changed(element, *slot);
     }
   }
   slot->animations = animations;
@@ -339,12 +372,57 @@ const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* elemen
     // (What the rules changed is found at the root and the hosts, on the way down to the elements asked for.)
     version_ = version;
     ++clock_;
+    // (What the rules, or the sizes of containers, changed is found on the way down: all of the way.)
+    everything_ = ++stamps_;
   }
   Ensure(element);
   return SlotOf(element)->computed;
 }
 
+void Engine::Changed(dom::Element* element, ElementStyleSlot& slot) {
+  slot.epoch = ++epochs_;
+  // (As a change of the tree under them tells those above: layout goes down to it without making them again. It may be asking from a committed view, which is told too.)
+  for (dom::Element* up = Above(element); up; up = Above(up)) {
+    ++up->subtreeVersion;
+    ++up->committedVersions.subtree;
+    dom::MarkPending(up, dom::kPendingVersions);
+  }
+}
+
+void Engine::Recalc(dom::Element* root) {
+  if (recalced_ == stamps_ || recalcing_) return;
+  recalcing_ = true;  // (a container's question can come back here)
+  const uint64_t since = recalced_;
+  // (`reached`: something above says its children, or all under it, are to be looked at.)
+  std::vector<std::pair<dom::Element*, bool>> next{{root, false}};
+  const auto children = [&](dom::Node* of, bool reached) {
+    for (dom::Node* child = dom::FirstChildOf(of); child; child = dom::NextSiblingOf(child)) {
+      if (child->IsElement()) next.push_back({static_cast<dom::Element*>(child), reached});
+    }
+  };
+  while (!next.empty()) {
+    const auto [element, reached] = next.back();
+    next.pop_back();
+    // (What has no style has none under it either: there is nothing to be stale.)
+    ElementStyleSlot* slot = SlotOf(element);
+    if (!slot || !slot->computed) continue;
+    if (!reached && element != root && slot->dirty <= since && everything_ <= since) continue;
+    const uint64_t before = slot->epoch;
+    StyleOf(element);
+    slot = SlotOf(element);
+    const bool below = reached || slot->epoch != before || slot->stamped > since;
+    children(element, below);
+    if (dom::Node* shadow = element->ShadowRootInView()) children(shadow, below);
+  }
+  recalced_ = stamps_;  // (what the pass itself stamped is done with)
+  recalcing_ = false;
+}
+
+// The number layout keeps what it made of the element by: another when its style is.
 uint64_t Engine::EpochOf(dom::Element* element) {
+  if (element->nodeDocument) {
+    if (dom::Element* root = element->nodeDocument->DocumentElement()) Recalc(root);
+  }
   StyleOf(element);
   return SlotOf(element)->epoch;
 }
@@ -440,13 +518,28 @@ void Engine::Stamp(const dom::Element* element, Which which, const std::shared_p
   std::shared_ptr<ElementStyleSlot>& slot = element->styleAtoms->style;
   if (!slot) slot = std::make_shared<ElementStyleSlot>();
   Put(*slot, which, keys, now);
-  if (uncommitted_.size() < 65536) uncommitted_.push_back({slot, which, keys});
+  ++stamps_;
+  MarkDirty(element, which != Which::Self);
+  if (uncommitted_.size() < 65536) uncommitted_.push_back({slot, element, which, keys});
   else allUncommitted_ = true;
+}
+
+void Engine::MarkDirty(const dom::Element* element, bool underneath) {
+  ElementStyleSlot* slot = SlotOf(element);
+  if (!slot) return;
+  if (underneath) slot->stamped = stamps_;
+  for (const dom::Element* at = element; at; at = Above(at)) {
+    ElementStyleSlot* of = SlotOf(at);
+    if (!of) continue;
+    if (of->dirty == stamps_) break;
+    of->dirty = stamps_;
+  }
 }
 
 void Engine::Everything() {
   all_ = ++clock_;
   allUncommitted_ = true;
+  everything_ = ++stamps_;
   ++everything;
 }
 
@@ -497,8 +590,13 @@ void Engine::Committed() {
   // (What animations give is read from the view too.)
   const uint64_t now = ++clock_;
   if (uncommitted_.empty() && !allUncommitted_) return;
+  ++stamps_;
+  if (allUncommitted_) everything_ = stamps_;
   for (const Uncommitted& entry : uncommitted_) {
-    if (const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock()) Put(*slot, entry.which, entry.keys, now);
+    if (const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock()) {
+      Put(*slot, entry.which, entry.keys, now);
+      MarkDirty(entry.element, entry.which != Which::Self);
+    }
   }
   if (allUncommitted_) all_ = now;
   uncommitted_.clear();

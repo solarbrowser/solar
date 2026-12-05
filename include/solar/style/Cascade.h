@@ -46,8 +46,10 @@ class Cascade {
   const void* CustomWinner(std::string_view name) const;
   template <class F>
   void ForEachCustom(F&& f) const {
-    for (const auto& [name, slot] : custom_) f(slot.declaration);
+    for (const auto& [name, slot] : custom_) f(slot.declaration, slot.precedence);
   }
+  // The properties that have a winner, in the order they first got one.
+  const std::vector<PropertyId>& Touched() const { return touched_; }
   size_t Count() const { return touched_.size() + custom_.size(); }
 
  private:

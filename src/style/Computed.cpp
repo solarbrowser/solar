@@ -7,6 +7,7 @@
 #include "solar/style/Computed.h"
 
 #include <algorithm>
+#include <functional>
 
 #include "solar/css/Color.h"
 #include "solar/css/Logical.h"
@@ -416,6 +417,33 @@ std::optional<css::WritingContext> ComputedStyle::Writing() const {
 }
 
 const ComputedStyle& ComputedStyle::Root() const { return parent_ ? parent_->Root() : *this; }
+
+bool ComputedStyle::Shareable() const {
+  if (shareable_ >= 0) return shareable_;
+  const std::function<bool(const css::ComponentValues&)> asks = [&](const css::ComponentValues& values) {
+    for (const css::ComponentValue& value : values) {
+      if (value.kind != css::ComponentValue::Kind::Token) {
+        if (value.kind == css::ComponentValue::Kind::Function && Lowered(value.name) == "attr") return true;
+        if (asks(value.children)) return true;
+      }
+    }
+    Uses uses;
+    FindUses(values, uses);
+    return uses.other;
+  };
+  bool good = !parent_ || parent_->Shareable();
+  for (const Won& won : winners_) {
+    const Value& value = won.declared.value;
+    if (!good) break;
+    if (value.kind == Value::Kind::Dimension) good = value.unit == Unit::Px || value.unit == Unit::Em || value.unit == Unit::Rem || value.unit == Unit::S || value.unit == Unit::Ms || value.unit == Unit::Deg;
+    else if (value.tokens) good = !asks(*value.tokens);
+  }
+  for (const CustomDeclared& each : custom_) {
+    if (good) good = !asks(*each.tokens);
+  }
+  shareable_ = good;
+  return good;
+}
 
 std::optional<std::string> ComputedStyle::CustomText(const std::string& name) const {
   std::vector<std::string> visiting;

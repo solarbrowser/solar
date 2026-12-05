@@ -97,10 +97,8 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
   parts_.clear();
   features_ = Invalidation();
   signature_ = std::make_shared<std::vector<Entry>>();
-  byId_.clear();
-  byClass_.clear();
-  byName_.clear();
-  any_.clear();
+  index_[0] = Index();
+  index_[1] = Index();
   walk();
   media_ = nullptr;
 }
@@ -239,25 +237,28 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     const SimpleSelector* id = nullptr;
     const SimpleSelector* klass = nullptr;
     const SimpleSelector* name = nullptr;
+    bool pseudo = false;
     for (const SimpleSelector& simple : selector.compounds.back().simples) {
+      pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
       if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
       else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
       else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
     }
+    Index& index = index_[pseudo];
     if (id) {
-      byId_[id->name.str()].push_back(at);
+      index.byId[id->name.str()].push_back(at);
     } else if (klass) {
-      byClass_[klass->name.str()].push_back(at);
+      index.byClass[klass->name.str()].push_back(at);
     } else if (name) {
       // (As written and in lower case: an HTML element has its name in lower case, another as it was written.)
       std::string lowered = name->name.str();
       for (char& c : lowered) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
       }
-      byName_[dom::Name(lowered).str()].push_back(at);
-      if (lowered != name->name.str()) byName_[name->name.str()].push_back(at);
+      index.byName[dom::Name(lowered).str()].push_back(at);
+      if (lowered != name->name.str()) index.byName[name->name.str()].push_back(at);
     } else {
-      any_.push_back(at);
+      index.any.push_back(at);
     }
   }
 }
@@ -295,15 +296,16 @@ RuleSet::Roots RuleSet::ScopeRoots(int group, const dom::Element* element, const
 
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
                     const AncestorFilter* above, bool starting) const {
-  std::vector<uint32_t> candidates = any_;
+  const Index& index = index_[context.pseudoElement != nullptr];
+  std::vector<uint32_t> candidates = index.any;
   const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
     const auto found = map.find(key);
     if (found != map.end()) candidates.insert(candidates.end(), found->second.begin(), found->second.end());
   };
   const ElementAtoms& atoms = AtomsOf(element);
-  if (atoms.hasId) take(byId_, atoms.id);
-  for (const ElementAtoms::Class& c : atoms.list) take(byClass_, std::string_view(atoms.classes).substr(c.start, c.length));
-  take(byName_, element->localName.str());
+  if (atoms.hasId) take(index.byId, atoms.id);
+  for (const ElementAtoms::Class& c : atoms.list) take(index.byClass, std::string_view(atoms.classes).substr(c.start, c.length));
+  take(index.byName, element->localName.str());
   // (The selectors are numbered in the order of the rules: sorted, they are in cascade order, and a class twice on the element is one.)
   std::sort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
