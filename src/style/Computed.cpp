@@ -495,6 +495,51 @@ std::optional<Value> ComputedStyle::Computed(PropertyId property, const Value& s
   const css::PropertyDefinition& definition = Definition(property);
   const std::string_view name = definition.name;
   const bool fontSize = property == FontSizeProperty();
+  // The legend of a fieldset is blockified (https://html.spec.whatwg.org/multipage/rendering.html#fieldset-and-legend).
+  if (name == "display" && environment_.legend && specified.kind == Value::Kind::Keyword) {
+    const std::string& word = KeywordText(specified.keyword);
+    if (word == "inline") return Word("block");
+    if (word == "inline-block") return Word("flow-root");
+    if (word == "inline-flex") return Word("flex");
+    if (word == "inline-grid") return Word("grid");
+    if (word == "inline-table") return Word("table");
+  }
+  // A subgrid is a grid container in a grid: elsewhere what it says of itself does not count. (The axis grid lanes run along has no lines to be a subgrid of.)
+  if ((name == "grid-template-columns" || name == "grid-template-rows") && Lowered(specified.Text()).starts_with("subgrid")) {
+    const auto text = [](const ComputedStyle* style, std::string_view property) -> std::string {
+      const std::optional<Value> value = style ? style->Get(PropertyIdOf(property)) : std::nullopt;
+      return value ? value->Text() : std::string();
+    };
+    const auto grid = [](const std::string& display) { return display == "grid" || display == "inline-grid" || display == "grid-lanes" || display == "inline-grid-lanes"; };
+    if (grid(text(this, "display"))) {
+      const std::string up = text(parent_.get(), "display");
+      if (!grid(up)) return Word("none");
+      if (up == "grid-lanes" || up == "inline-grid-lanes") {
+        const std::string direction = text(parent_.get(), "grid-lanes-direction");
+        const bool rows = direction.starts_with("row") ||
+                          (direction.starts_with("normal") && text(parent_.get(), "grid-template-columns") == "none" && text(parent_.get(), "grid-template-rows") != "none");
+        if ((name == "grid-template-columns") == rows) return Word("none");
+      }
+    }
+  }
+  // The reversals come in one order: fill-reverse, then track-reverse.
+  if (name == "grid-lanes-direction" && specified.kind == Value::Kind::Other) {
+    std::string base;
+    bool fill = false, track = false;
+    for (const css::ComponentValue& value : *specified.tokens) {
+      if (!value.IsIdent()) continue;
+      const std::string word = Lowered(value.token.value);
+      if (word == "fill-reverse") fill = true;
+      else if (word == "track-reverse") track = true;
+      else base = word;
+    }
+    if (!base.empty()) {
+      Value out;
+      out.kind = Value::Kind::Other;
+      out.tokens = std::make_shared<const css::ComponentValues>(css::ParseComponentValues(base + (fill ? " fill-reverse" : "") + (track ? " track-reverse" : "")));
+      return out;
+    }
+  }
   if (IsColorProperty(definition) && (specified.kind == Value::Kind::Color || specified.kind == Value::Kind::Keyword)) return ColorValue(property, specified);
   if (name == "font-weight") {
     if (specified.kind == Value::Kind::Number) return specified;

@@ -238,6 +238,7 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
 std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, bool pseudoElement) {
   Environment environment;
   sources_.environment(environment);
+  environment.legend = !pseudoElement && element->IsHtml("legend");
   std::vector<Animated> animated;
   // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
   if (!pseudoElement) ReadAnimated(element, animated, custom);
@@ -303,6 +304,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
     Environment environment;
     sources_.environment(environment);
     const Environment& before = slot->computed->MadeIn();
+    environment.legend = element->IsHtml("legend");
     if (slot->animations != animations || slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight ||
         before.registered != environment.registered || before.prefersDark != environment.prefersDark || before.metaScheme != environment.metaScheme) {
       slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, false);

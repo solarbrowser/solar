@@ -44,6 +44,7 @@ std::string NormalizeShadows(const std::string& text, size_t lengths, const std:
 struct Environment {
   double viewportWidth = 800, viewportHeight = 600;
   bool prefersDark = false;
+  bool legend = false;  // the element is a fieldset's legend, which is block-level whatever its display says
   std::string metaScheme;  // what <meta name=color-scheme> says
   // The registered custom properties of the document (@property, CSS.registerProperty), by name; null where there are none. One list until they change.
   std::shared_ptr<const std::map<std::string, css::RegisteredProperty>> registered;

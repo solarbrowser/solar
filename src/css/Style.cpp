@@ -3044,7 +3044,7 @@ bool SameDeclared(const style::Declared& now, const DeclarationEntry& old) {
 
 // The new path as a whole: what reaches the element from its trees, the user agent's rules, its style attribute and hints, into the new cascade; and for each
 // property the same has to win as in the old one.
-const style::RuleSet* VerifiedRules(dom::Node* tree, bool host, Quanta::Context* ctx, const MediaEnvironment& media) {
+const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* ctx, const MediaEnvironment& media) {
   std::vector<CssStyleSheet*> sheets = SheetsOfTree(tree, ctx);
   // (Alternate sheets are off: those with a title that is not the preferred set's.)
   const dom::Document* document = tree->IsDocument() ? static_cast<const dom::Document*>(tree) : tree->nodeDocument;
@@ -3054,31 +3054,31 @@ const style::RuleSet* VerifiedRules(dom::Node* tree, bool host, Quanta::Context*
   if (sheets.empty()) return nullptr;
   // (The set is made again when the rules may be others.)
   static std::map<std::pair<std::vector<CssStyleSheet*>, bool>, std::pair<uint64_t, std::unique_ptr<style::RuleSet>>> sets;
-  const uint64_t version = (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
+  const uint64_t version = dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
   // (Kept while a match goes on: the sets are let go of between elements, not between the trees of one.)
   auto& entry = sets[{sheets, host}];
   if (!entry.second || entry.first != version) entry = {version, std::make_unique<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
   return entry.second.get();
 }
 
-// The engine of each document the compare mode has met.
-std::map<const dom::Document*, std::unique_ptr<style::Engine>>& VerifiedEngines() {
+// The engine of each document that has asked for one (the compare mode, and SOLAR_STYLE_NEW).
+std::map<const dom::Document*, std::unique_ptr<style::Engine>>& DocumentEngines() {
   static std::map<const dom::Document*, std::unique_ptr<style::Engine>> engines;
   return engines;
 }
 
-style::Engine& VerifiedEngine(dom::Element* element) {
+style::Engine& DocumentEngine(dom::Element* element) {
   static const bool hooked = [] {
     dom::g_changeHook = [](dom::Node* node, uint8_t flags) {
-      for (auto& [document, engine] : VerifiedEngines()) {
+      for (auto& [document, engine] : DocumentEngines()) {
         if (node->nodeDocument == document || node == document) engine->Changed(node, flags);
       }
     };
     dom::g_commitHook = [] {
-      for (auto& [document, engine] : VerifiedEngines()) engine->Committed();
+      for (auto& [document, engine] : DocumentEngines()) engine->Committed();
     };
     dom::g_insertHook = [](dom::Node* node) {
-      for (auto& [document, engine] : VerifiedEngines()) {
+      for (auto& [document, engine] : DocumentEngines()) {
         if (node->nodeDocument == document) engine->Inserted(node);
       }
     };
@@ -3086,12 +3086,12 @@ style::Engine& VerifiedEngine(dom::Element* element) {
   }();
   (void)hooked;
   dom::Document* document = element->nodeDocument;
-  std::unique_ptr<style::Engine>& engine = VerifiedEngines()[document];
+  std::unique_ptr<style::Engine>& engine = DocumentEngines()[document];
   if (engine) return *engine;
   static const style::Block hidden = *style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
   style::Sources sources;
   sources.quirks = document->mode == dom::Document::Mode::Quirks;
-  sources.rules = [document](dom::Node* tree, bool host) { return VerifiedRules(tree, host, document->context, EnvironmentFor(document)); };
+  sources.rules = [document](dom::Node* tree, bool host) { return EngineRules(tree, host, document->context, EnvironmentFor(document)); };
   sources.agent = [](const dom::Element* element, const MatchContext& context, const std::function<void(const style::Block&, Specificity)>& add) {
     for (const UserAgentCompiled& rule : CompiledUserAgent()) {
       Specificity best;
@@ -3143,7 +3143,7 @@ style::Engine& VerifiedEngine(dom::Element* element) {
   };
   sources.version = [document] {
     const MediaEnvironment media = EnvironmentFor(document);
-    return (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
+    return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
            std::hash<std::string>()(media.type);
   };
   sources.page = [document] { return static_cast<uint64_t>(std::hash<std::string>()(document->url)); };
@@ -3154,7 +3154,7 @@ style::Engine& VerifiedEngine(dom::Element* element) {
 void VerifyCascade(dom::Element* element, const MatchContext& context, bool starting, const Cascade& old) {
   static long checked = 0, differ = 0;
   if (!element->nodeDocument) return;
-  style::Engine& engine = VerifiedEngine(element);
+  style::Engine& engine = DocumentEngine(element);
   // (A document that is not drawn has no one to tell its engine of what the rules are: nothing is kept for it.)
   std::shared_ptr<const style::ComputedStyle> computed;
   if (!starting && !context.pseudoElement && InDocumentTree(element)) {
@@ -3223,7 +3223,7 @@ void VerifyComputed(dom::Element* element, const std::string& property, const st
   static bool asking = false;  // (the engine's own questions of the containers come back here)
   if (asking || !element->nodeDocument || !InDocumentTree(element)) return;
   asking = true;
-  const std::shared_ptr<const style::ComputedStyle> mine = VerifiedEngine(element).StyleOf(element);
+  const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
   asking = false;
   const style::PropertyId id = style::PropertyIdOf(property);
   if (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name) return;
@@ -4125,8 +4125,38 @@ void NoteInitial(const PropertyDefinition& definition, const std::string& comput
   if (ContextFreeInitial(definition)) InitialComputed()[&definition] = computed;
 }
 
+// (SOLAR_STYLE_NEW) The value from the new engine, where it has one: false, and the old engine is asked, for what it does not work out yet.
+bool EngineValue(dom::Element* element, const std::string& property, std::string& out) {
+  static bool asking = false;  // (the engine's own questions of the containers come back here)
+  static long long answered = 0, left = 0;
+  static const bool count = std::getenv("SOLAR_STYLE_COUNT") != nullptr;
+  if (asking || !element->nodeDocument || !InDocumentTree(element)) return false;
+  const style::PropertyId id = style::PropertyIdOf(property);
+  if (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name) return false;
+  asking = true;
+  const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
+  const std::optional<style::Value> value = mine->Get(id);
+  asking = false;
+  (value ? answered : left) += 1;
+  if (count && (answered + left) % 100000 == 0) std::fprintf(stderr, "STYLENEW answered %lld, left to the old engine %lld\n", answered, left);
+  if (!value) return false;
+  out = value->Text();
+  return true;
+}
+
 std::string Resolver::Compute(dom::Element* element, const std::string& property, const std::string& pseudo) {
   static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
+  static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  if (useNew && element && pseudo.empty() && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo) && InDocumentTree(element)) {
+    // (The animations and the containers are brought up to date as before, and the old engine's style with them: layout and the animations still go by its versions.)
+    Prepare(element);
+    StyleOf(element, pseudo);
+    std::string out;
+    if (EngineValue(element, property, out)) {
+      lastKind_ = "other";
+      return out;
+    }
+  }
   std::string result = ComputeInner(element, property, pseudo);
   if (verify && element && pseudo.empty() && !AnimatedValuesSuppressed() && !StartingStyleFor(element, pseudo)) VerifyComputed(element, property, result);
   return result;
@@ -5897,7 +5927,8 @@ StyleReader::~StyleReader() = default;
 
 std::string StyleReader::Get(const char* property) {
   const uint64_t now = (((dom::DocumentVersion() * 1000003 + g_styleVersion) * 1000003 + g_cacheVersion) * 1000003 + g_animationVersion) * 1000003 + dom::StateVersion();
-  if (memo_ && version_ == now && !AnimatedValuesSuppressed() && !StartingStyleFor(element_, pseudo_) &&
+  static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  if (!useNew && memo_ && version_ == now && !AnimatedValuesSuppressed() && !StartingStyleFor(element_, pseudo_) &&
       (!element_->nodeDocument->animationStyleSeen || element_->nodeDocument->styleFlushedVersion == FlushVersion())) {
     const Memo& memo = *static_cast<const Memo*>(memo_.get());
     if (const auto found = memo.computed.Find(std::string_view(property))) return std::string(*found);
@@ -5922,7 +5953,7 @@ std::string StyleReader::Get(const char* property) {
 // it is not: the answer is found in the memo of the element above (which has been read before, as styles are read from the top), without all that a declared property needs (and that the
 // ones that are not declared went through for each of a hundred and thirty properties of each style).
 bool StyleReader::FastUndeclared(const char* property, uint64_t now, std::string& out) {
-  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr;
+  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr || std::getenv("SOLAR_STYLE_NEW") != nullptr;
   if (off) return false;
   if (!FastInit(now)) return false;
   return FastUndeclaredFound(property, out);
@@ -5988,7 +6019,7 @@ std::vector<int> PropertyIndicesOf(std::initializer_list<const char*> names) {
 bool DeltaPseudo(const std::string& pseudo) { return pseudo == "before" || pseudo == "after" || pseudo == "marker"; }
 
 bool StyleReader::CanDelta() {
-  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr;
+  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr || std::getenv("SOLAR_STYLE_NEW") != nullptr;
   if (off || (!pseudo_.empty() && !DeltaPseudo(pseudo_))) return false;
   const uint64_t now = (((dom::DocumentVersion() * 1000003 + g_styleVersion) * 1000003 + g_cacheVersion) * 1000003 + g_animationVersion) * 1000003 + dom::StateVersion();
   // (A style is made of the values that are there for the element: it has to be made, and none of them given by an animation.)
@@ -6142,6 +6173,7 @@ namespace solar::css {
 bool StyleComputationActive() { return g_styleHolds > 0; }
 
 void ForgetDocument(dom::Document* document) {
+  DocumentEngines().erase(document);
   DocumentStates().erase(document);
   ForgetDocumentFonts(document);
   ForgetDocumentRegistrations(document);
