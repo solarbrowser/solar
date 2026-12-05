@@ -236,8 +236,7 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
 }
 
 std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, bool pseudoElement) {
-  Environment environment;
-  sources_.environment(environment);
+  Environment environment = Outside();
   environment.legend = !pseudoElement && element->IsHtml("legend");
   std::vector<Animated> animated;
   // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
@@ -247,12 +246,13 @@ std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, s
 
 // Brings the element's slot up to date, those above it first; the latest of the stamps that reach what is under it.
 uint64_t Engine::Ensure(dom::Element* element) {
+  // (What was found good since the last change of anything is good, and so are those above it.)
+  if (const ElementStyleSlot* known = SlotOf(element); known && known->checked == clock_) return known->reaches;
   dom::Element* up = Above(element);
   const uint64_t reached = std::max(all_, up ? Ensure(up) : 0);
   AtomsOf(element);
   std::shared_ptr<ElementStyleSlot>& slot = element->styleAtoms->style;
   if (!slot) slot = std::make_shared<ElementStyleSlot>();
-  if (slot->checked == clock_) return std::max(reached, slot->below);
 
   // (The rules of the document are looked at by the root, those of a shadow tree by its host: both are above all they are for.)
   if (slot->rulesAt != version_) {
@@ -301,10 +301,8 @@ uint64_t Engine::Ensure(dom::Element* element) {
     slot->matched = clock_;
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
-    Environment environment;
-    sources_.environment(environment);
+    const Environment& environment = Outside();
     const Environment& before = slot->computed->MadeIn();
-    environment.legend = element->IsHtml("legend");
     if (slot->animations != animations || slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight ||
         before.registered != environment.registered || before.prefersDark != environment.prefersDark || before.metaScheme != environment.metaScheme) {
       slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, false);
@@ -312,11 +310,20 @@ uint64_t Engine::Ensure(dom::Element* element) {
   }
   slot->animations = animations;
   slot->checked = clock_;
-  return std::max(reached, slot->below);
+  slot->reaches = std::max(reached, slot->below);
+  return slot->reaches;
 }
 
-std::shared_ptr<const ComputedStyle> Engine::StyleOf(dom::Element* element) {
-  const uint64_t page = sources_.page();
+const Environment& Engine::Outside() {
+  if (outsideAt_ != clock_) {
+    outsideAt_ = clock_;
+    sources_.environment(outside_);
+  }
+  return outside_;
+}
+
+const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* element) {
+  const std::string& page = sources_.page();
   if (page != page_) {
     page_ = page;
     Everything();

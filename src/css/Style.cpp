@@ -3146,7 +3146,7 @@ style::Engine& DocumentEngine(dom::Element* element) {
     return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
            std::hash<std::string>()(media.type);
   };
-  sources.page = [document] { return static_cast<uint64_t>(std::hash<std::string>()(document->url)); };
+  sources.page = [document]() -> const std::string& { return document->url; };
   engine = std::make_unique<style::Engine>(std::move(sources));
   return *engine;
 }

@@ -31,6 +31,7 @@ struct ElementStyleSlot {
   std::vector<Stamped> belowOf, childrenOf, childTreesOf;
   uint64_t matched = 0;  // when it was matched
   uint64_t checked = 0;  // when it was last found to be good
+  uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
   bool always = false;   // a rule asked something that changes without a word (a container's size)
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
@@ -50,8 +51,8 @@ struct Sources {
   std::function<void(Environment&)> environment;
   // Another number whenever the rules, or what their conditions ask, may be others.
   std::function<uint64_t()> version;
-  // Another number when something changes that no rule says and any element may hang on (the address, for :target).
-  std::function<uint64_t()> page;
+  // What changes that no rule says and any element may hang on: the address, for :target.
+  std::function<const std::string&()> page;
   bool quirks = false;
 };
 
@@ -59,7 +60,8 @@ class Engine {
  public:
   explicit Engine(Sources sources) : sources_(std::move(sources)) {}
 
-  std::shared_ptr<const ComputedStyle> StyleOf(dom::Element* element);
+  // (Good until the engine is told of a change, or asked again.)
+  const std::shared_ptr<const ComputedStyle>& StyleOf(dom::Element* element);
   // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`. `starting`: the style it comes from (@starting-style counts).
   std::shared_ptr<const ComputedStyle> Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers = nullptr, bool starting = false);
 
@@ -74,6 +76,8 @@ class Engine {
 
  private:
   uint64_t Ensure(dom::Element* element);
+  // What comes from outside the document, asked for once after each change.
+  const Environment& Outside();
   std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, bool pseudoElement);
   // The stamps of a slot: of itself, of what is under it, of its children; the last two for all of them (key 0) or for those with a key.
   enum class Which : uint8_t { Self, Below, Children, ChildTrees };
@@ -96,9 +100,12 @@ class Engine {
   Sources sources_;
   Invalidation features_;  // of all the rule sets asked for since they last changed
   std::vector<uint64_t> merged_;  // the serials of those already in it
-  uint64_t version_ = 0, page_ = 0;
+  uint64_t version_ = 0;
+  std::string page_;
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed
+  Environment outside_;
+  uint64_t outsideAt_ = 0;
   // Stamped since the last commit.
   std::vector<Uncommitted> uncommitted_;
   bool allUncommitted_ = false;

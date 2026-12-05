@@ -95,6 +95,21 @@ void FindUses(const css::ComponentValues& values, Uses& uses) {
   }
 }
 
+// What is asked of the name of a property each time one is worked out, found once for each.
+struct Facts {
+  std::vector<char> logical, counterpart;
+  Facts() : logical(css::kPropertyDefinitionCount), counterpart(css::kPropertyDefinitionCount) {
+    for (size_t i = 0; i < css::kPropertyDefinitionCount; ++i) {
+      logical[i] = css::IsLogicalProperty(css::kPropertyDefinitions[i].name);
+      counterpart[i] = css::HasLogicalCounterparts(css::kPropertyDefinitions[i].name);
+    }
+  }
+};
+const Facts& FactsOf() {
+  static const Facts facts;
+  return facts;
+}
+
 }  // namespace
 
 double FontSizeKeyword(const std::string& word) {
@@ -341,6 +356,31 @@ std::optional<Value> ComputedStyle::Inherited(PropertyId property) const { retur
 
 std::optional<Value> ComputedStyle::Initial(PropertyId property) const {
   if (property == FontSizeProperty()) return Pixels(16);
+  // (A keyword that is no color, a number, a percentage or a length in px says the same everywhere; but a line's width is by its style, and a legend's display its own.)
+  struct Kept {
+    int8_t state = 0;  // 0: not looked at; 1: `value` is it everywhere; 2: it is not
+    Value value;
+  };
+  static std::vector<Kept> kept(css::kPropertyDefinitionCount);
+  Kept& known = kept[property];
+  if (known.state == 1) return known.value;
+  if (known.state == 0) {
+    const css::PropertyDefinition& definition = Definition(property);
+    const std::string_view name = definition.name;
+    known.state = 2;
+    const std::string initialText = css::InitialValueText(definition);
+    const Value initial = initialText == "initial" ? Word("initial") : ParseValue(property, css::ParseComponentValues(initialText));
+    const bool plain = initial.kind == Value::Kind::Keyword || initial.kind == Value::Kind::Number || initial.kind == Value::Kind::Percentage ||
+                       (initial.kind == Value::Kind::Dimension && initial.unit == Unit::Px);
+    if (plain && !IsColorProperty(definition) && !IsLineWidth(name) && name != "display" && name != "font-weight" && name != "font-width" && name != "line-height" &&
+        !name.starts_with("grid-")) {
+      if (const std::optional<Value> value = Computed(property, initial, std::string())) {
+        known.value = *value;
+        known.state = 1;
+        return known.value;
+      }
+    }
+  }
   // (An initial value given in words only stays the word.)
   const std::string text = css::InitialValueText(Definition(property));
   if (text == "initial") return Word("initial");
@@ -356,11 +396,10 @@ const Won* ComputedStyle::Find(PropertyId property) const {
 // What is declared for a property: what the cascade gave it, or a logical property that is this one here and beat that.
 const Declared* ComputedStyle::Winner(PropertyId property) const {
   const Won* winner = Find(property);
-  const std::string name = Definition(property).name;
-  if (hasLogical_ && css::HasLogicalCounterparts(name)) {
+  if (hasLogical_ && FactsOf().counterpart[property]) {
     const std::optional<css::WritingContext> writing = Writing();
     if (writing) {
-      for (const std::string& logical : css::LogicalsOf(name, *writing)) {
+      for (const std::string& logical : css::LogicalsOf(Definition(property).name, *writing)) {
         const Won* candidate = Find(PropertyIdOf(logical));
         if (candidate && (!winner || candidate->precedence.Beats(winner->precedence))) winner = candidate;
       }
@@ -409,14 +448,14 @@ std::optional<Value> ComputedStyle::Get(PropertyId property) const {
 
 std::optional<Value> ComputedStyle::Work(PropertyId property) const {
   const css::PropertyDefinition& definition = Definition(property);
-  if (css::IsLogicalProperty(definition.name)) {
+  if (FactsOf().logical[property]) {
     // It computes to what the physical one it is here computes to.
     const std::optional<css::WritingContext> writing = Writing();
     if (!writing) return std::nullopt;
     const PropertyId physical = PropertyIdOf(css::PhysicalOf(definition.name, *writing));
     return physical == kNoProperty ? std::nullopt : Get(physical);
   }
-  if (hasLogical_ && css::HasLogicalCounterparts(definition.name) && !Writing()) return std::nullopt;
+  if (hasLogical_ && FactsOf().counterpart[property] && !Writing()) return std::nullopt;
   const Declared* declared = Winner(property);
   Declared moving;
   const auto animated = std::lower_bound(animated_.begin(), animated_.end(), property, [](const Animated& a, PropertyId p) { return a.property < p; });
