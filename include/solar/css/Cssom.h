@@ -85,7 +85,12 @@ class DeclarationItems {
   void SetPending(std::string text) { Forget(); pending_ = std::make_unique<std::string>(std::move(text)); }
   // The block as the style engine takes it, made when first asked for; let go when the declarations change (see CssDeclarations::Changed).
   const style::Block& Compiled() const;
-  void Forget() { compiled_.reset(); }
+  void Forget() {
+    compiled_.reset();
+    ++generation_;
+  }
+  // Another number after each change of the declarations.
+  uint32_t Generation() const { return generation_; }
   Vec& vec() { Force(); return items_; }
   const Vec& vec() const { Force(); return items_; }
   operator Vec&() { return vec(); }
@@ -113,6 +118,7 @@ class DeclarationItems {
   mutable std::unique_ptr<std::string> pending_;
   mutable Vec items_;
   mutable std::shared_ptr<const style::Block> compiled_;
+  uint32_t generation_ = 0;
 };
 
 // A CSSStyleDeclaration: the declarations of a style rule, a style attribute, or the computed style of an element.
@@ -241,6 +247,7 @@ struct CssRule : Quanta::DOMObject {
   CssStyleSheet* importedSheet() const { return extras_ ? extras_->importedSheet : nullptr; }
   // Scope rule: <scope-start> and <scope-end> (none: absent).
   bool isNested = false;  // a style rule inside another
+  uint32_t selectorsChanged = 0;  // how many times script has given a style rule other selectors
   // A property rule: what it registers, if it is a valid one.
   std::unique_ptr<RegisteredProperty> registered;  // (made for the rule that registers one: of a rule in a hundred it is a hundred and fifty bytes)
 

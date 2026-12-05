@@ -48,6 +48,7 @@ class ComputedStyle {
   const std::vector<Won>& Winners() const { return winners_; }
   const std::vector<CustomDeclared>& CustomWinners() const { return custom_; }
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
+  const Environment& MadeIn() const { return environment_; }
   // The size of the font in px, where it is known.
   std::optional<double> FontSize() const;
 

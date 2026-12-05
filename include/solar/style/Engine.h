@@ -33,6 +33,9 @@ struct ElementStyleSlot {
   uint64_t checked = 0;  // when it was last found to be good
   bool always = false;   // a rule asked something that changes without a word (a container's size)
   std::shared_ptr<const ComputedStyle> computed;
+  // Of the root, and of a shadow host: the rules of the document, or of the shadow tree, as they last were.
+  std::shared_ptr<const std::vector<RuleSet::Entry>> rules;
+  uint64_t rulesAt = 0;  // the version they are of
 };
 
 // What the engine is given of the page.
@@ -44,8 +47,10 @@ struct Sources {
   // The element an element inherits from.
   std::function<dom::Element*(dom::Element*)> styleParent;
   std::function<void(Environment&)> environment;
-  // Another number whenever the rules, or what their conditions ask, are others.
+  // Another number whenever the rules, or what their conditions ask, may be others.
   std::function<uint64_t()> version;
+  // Another number when something changes that no rule says and any element may hang on (the address, for :target).
+  std::function<uint64_t()> page;
   bool quirks = false;
 };
 
@@ -79,6 +84,8 @@ class Engine {
   // The :has() that may have changed their answer for a change at `element` (`inside`: among its children).
   void ApplyHas(dom::Element* element, bool inside);
   void Everything();
+  // Stamps what the rules of a tree that came, went or changed since last time can be for. `of` is the root, or the host of the tree.
+  void CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree);
   // (`keys`: null for the element itself, whose stamp asks for none.)
   void Stamp(const dom::Element* element, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now);
   static void Put(ElementStyleSlot& slot, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now);
@@ -86,8 +93,8 @@ class Engine {
 
   Sources sources_;
   Invalidation features_;  // of all the rule sets asked for since they last changed
-  std::vector<const RuleSet*> merged_;  // those already in it
-  uint64_t version_ = 0;
+  std::vector<uint64_t> merged_;  // the serials of those already in it
+  uint64_t version_ = 0, page_ = 0;
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed
   // Stamped since the last commit.

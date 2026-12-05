@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -47,6 +48,15 @@ class RuleSet {
   // has what the elements above the element have.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
              const AncestorFilter* above = nullptr) const;
+  // What the set is made of, one entry for each selector of each rule, in order: a number that is another when the rule, its declarations, its layer or what it is
+  // in are, and the key its subject must have (0: any element, or one that is not found by a key).
+  struct Entry {
+    uint64_t id;
+    uint32_t key;
+  };
+  std::shared_ptr<const std::vector<Entry>> Signature() const { return signature_; }
+  // Another for each set that is made.
+  uint64_t Serial() const { return serial_; }
   // What its selectors look at.
   const Invalidation& Features() const { return features_; }
   // The ::slotted() rules of the tree for an element assigned to `slot`; `context` is of that tree.
@@ -99,6 +109,9 @@ class RuleSet {
   std::vector<Group> groups_;
   std::vector<Reaching> slotted_, parts_;
   Invalidation features_;
+  std::shared_ptr<std::vector<Entry>> signature_ = std::make_shared<std::vector<Entry>>();
+  uint64_t serial_ = 0;
+  void Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key);
   int unlayered_ = kUnlayered, layerBase_ = 0;
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;

@@ -7,6 +7,8 @@
 #include "solar/style/Engine.h"
 
 #include <algorithm>
+#include <unordered_map>
+#include <utility>
 
 #include "solar/css/Cssom.h"
 #include "solar/dom/Damage.h"
@@ -85,8 +87,8 @@ const Invalidation::Effect& Subtree() {
 
 const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
   const RuleSet* set = sources_.rules(tree, host);
-  if (set && std::find(merged_.begin(), merged_.end(), set) == merged_.end()) {
-    merged_.push_back(set);
+  if (set && std::find(merged_.begin(), merged_.end(), set->Serial()) == merged_.end()) {
+    merged_.push_back(set->Serial());
     features_.Merge(set->Features());
   }
   return set;
@@ -149,6 +151,12 @@ uint64_t Engine::Ensure(dom::Element* element) {
   if (!slot) slot = std::make_shared<ElementStyleSlot>();
   if (slot->checked == clock_) return std::max(reached, slot->below);
 
+  // (The rules of the document are looked at by the root, those of a shadow tree by its host: both are above all they are for.)
+  if (slot->rulesAt != version_) {
+    if (dom::Node* shadow = element->ShadowRootInView()) CheckRules(element, *slot, shadow);
+    else if (!up && element->nodeDocument) CheckRules(element, *slot, element->nodeDocument);
+  }
+
   dom::Element* from = sources_.styleParent(element);
   std::shared_ptr<const ComputedStyle> parent;
   if (from) {
@@ -186,27 +194,84 @@ uint64_t Engine::Ensure(dom::Element* element) {
     if (!slot->computed || !Same(*slot->computed, *made)) slot->computed = std::move(made);
     slot->always = asked;
     slot->matched = clock_;
-  } else if (slot->computed->Parent() != parent) {
-    // (What it matches is as it was: only what it inherits is another.)
+  } else {
+    // (What it matches is as it was: only what it inherits, or what comes from outside, may be another.)
     Environment environment;
     sources_.environment(environment);
-    slot->computed = std::make_shared<const ComputedStyle>(slot->computed->Winners(), slot->computed->CustomWinners(), parent, environment);
+    const Environment& before = slot->computed->MadeIn();
+    if (slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight) {
+      slot->computed = std::make_shared<const ComputedStyle>(slot->computed->Winners(), slot->computed->CustomWinners(), parent, environment);
+    }
   }
   slot->checked = clock_;
   return std::max(reached, slot->below);
 }
 
 std::shared_ptr<const ComputedStyle> Engine::StyleOf(dom::Element* element) {
+  const uint64_t page = sources_.page();
+  if (page != page_) {
+    page_ = page;
+    Everything();
+  }
   const uint64_t version = sources_.version();
   if (version != version_) {
+    // (What the rules changed is found at the root and the hosts, on the way down to the elements asked for.)
     version_ = version;
-    features_ = Invalidation();
-    merged_.clear();
-    all_ = ++clock_;
-    ++everything;
+    ++clock_;
   }
   Ensure(element);
   return SlotOf(element)->computed;
+}
+
+void Engine::CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree) {
+  slot.rulesAt = version_;
+  const RuleSet* set = Rules(tree, false);
+  static const auto none = std::make_shared<const std::vector<RuleSet::Entry>>();
+  const std::shared_ptr<const std::vector<RuleSet::Entry>> now = set ? set->Signature() : none;
+  std::shared_ptr<const std::vector<RuleSet::Entry>> before = std::exchange(slot.rules, now);
+  // (A style made before there were any rules to ask for, a shadow tree's that came after, was made with none; one not made yet is made with these.)
+  if (!before) before = slot.computed ? none : now;
+  if (before == now) return;
+  // Those that are in one and not in the other; and whether those in both are in the same order.
+  std::unordered_map<uint64_t, int> count;
+  for (const RuleSet::Entry& entry : *before) ++count[entry.id];
+  std::vector<uint32_t> changed;
+  std::vector<uint64_t> kept;
+  for (const RuleSet::Entry& entry : *now) {
+    const auto found = count.find(entry.id);
+    if (found != count.end() && found->second > 0) {
+      --found->second;
+      kept.push_back(entry.id);
+    } else {
+      changed.push_back(entry.key);
+    }
+  }
+  size_t at = 0;
+  bool reordered = false;
+  for (const RuleSet::Entry& entry : *before) {
+    const auto found = count.find(entry.id);
+    if (found != count.end() && found->second > 0) {
+      --found->second;
+      changed.push_back(entry.key);
+    } else if (!reordered) {
+      reordered = at >= kept.size() || kept[at++] != entry.id;
+    }
+  }
+  if (changed.empty() && !reordered) return;
+  const uint64_t stamp = ++clock_;
+  const bool shadow = tree != static_cast<dom::Node*>(of->nodeDocument);
+  // (A shadow tree's rules are for its host and what is under it: the whole of that.)
+  if (shadow || reordered || std::find(changed.begin(), changed.end(), 0u) != changed.end()) {
+    Stamp(of, Which::Self, nullptr, stamp);
+    Stamp(of, Which::Below, Subtree().below, stamp);
+    return;
+  }
+  auto keys = std::make_shared<Invalidation::Keys>();
+  keys->set.insert(changed.begin(), changed.end());
+  bool own = false;
+  ForEachKey(of, [&](uint32_t key) { own = own || keys->set.count(key); });
+  if (own) Stamp(of, Which::Self, nullptr, stamp);
+  Stamp(of, Which::Below, keys, stamp);
 }
 
 void Engine::Put(ElementStyleSlot& slot, Which which, const std::shared_ptr<const Invalidation::Keys>& keys, uint64_t now) {

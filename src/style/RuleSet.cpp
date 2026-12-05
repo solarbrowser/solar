@@ -84,6 +84,8 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
       Walk(sheet->rules, Place{unlayered_}, layers);
     }
   };
+  static uint64_t made = 0;
+  serial_ = ++made;
   media_ = &media;
   walk();
   layers.Rank();
@@ -94,6 +96,7 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
   slotted_.clear();
   parts_.clear();
   features_ = Invalidation();
+  signature_ = std::make_shared<std::vector<Entry>>();
   byId_.clear();
   byClass_.clear();
   byName_.clear();
@@ -187,6 +190,23 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
 void RuleSet::AddBare(const css::CssRule& rule, const Place& place) {
   bare_.push_back(static_cast<uint32_t>(rules_.size()));
   rules_.push_back({&rule, place.container, place.scope, place.layer});
+  Sign(rules_.back(), rule, 0);
+}
+
+void RuleSet::Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key) {
+  uint64_t id = 14695981039346656037ull;
+  const auto mix = [&](uint64_t value) { id = (id ^ value) * 1099511628211ull; };
+  mix(reinterpret_cast<uintptr_t>(rule.rule));
+  mix(reinterpret_cast<uintptr_t>(selectors.selectors.get()));
+  // (Its own, or those of a rule its & stands for.)
+  for (const css::CssRule* up = rule.rule; up; up = up->parentRule) mix(up->selectorsChanged);
+  mix(rule.rule->style ? rule.rule->style->items.Generation() : 0);
+  mix(static_cast<uint64_t>(rule.layer));
+  for (const int first : {rule.container, rule.scope}) {
+    for (int group = first; group >= 0; group = groups_[static_cast<size_t>(group)].outer) mix(reinterpret_cast<uintptr_t>(groups_[static_cast<size_t>(group)].rule));
+    mix(1);
+  }
+  signature_->push_back({id, key});
 }
 
 void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const Place& place) {
@@ -204,10 +224,12 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
         reaching.head.compounds.back().simples.push_back(universal);
       }
       features_.AddReaching(reaching.head);
+      Sign(rules_.back(), selectors, 0);
       (last.back().name == "slotted" ? slotted_ : parts_).push_back(std::move(reaching));
       continue;
     }
     features_.Add(selector);
+    Sign(rules_.back(), selectors, Invalidation::KeyOf(selector.compounds.back()));
     const auto at = static_cast<uint32_t>(selectors_.size());
     selectors_.push_back({number, CompiledSelector(selector), css::SpecificityOf(selector)});
     // (By the rightmost compound: an id before a class before a name, as the rarer it is the fewer elements look at the selector.)

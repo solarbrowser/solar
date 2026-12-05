@@ -569,6 +569,7 @@ Value StyleRuleSetSelectorText(Context& ctx, Value t, qe::Args args, Value) {
   if (!list || !ResolveNamespaces(*list, self->parentSheet)) return qe::Undefined();
   // In place: the rules nested in this one hold the very list that & stands for.
   if (self->quick_) self->quick_->state = 0;
+  ++self->selectorsChanged;
   if (self->selectors) *self->selectors = std::move(*list);
   else self->selectors = std::make_shared<SelectorList>(std::move(*list));
   self->selectorText = RareString();

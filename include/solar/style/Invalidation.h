@@ -53,6 +53,8 @@ class Invalidation {
   };
 
   void Add(const css::ComplexSelector& selector);
+  // A key the elements the compound is for must have; 0 where it names none.
+  static uint32_t KeyOf(const css::CompoundSelector& compound);
   // A selector whose subject is not where its other compounds are looked for (::slotted(), ::part(), the bounds of an @scope): what is before the end of it reaches
   // anywhere.
   void AddReaching(const css::ComplexSelector& head);
@@ -78,7 +80,6 @@ class Invalidation {
     bool has = false;       // in the argument of a :has()
   };
   static const Effect* Of(const Names& names, std::string_view name);
-  static uint32_t KeyOf(const css::CompoundSelector& compound);
   void Walk(const css::ComplexSelector& selector, At at);
   void Simple(const css::SimpleSelector& simple, At at);
 
