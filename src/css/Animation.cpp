@@ -7,6 +7,7 @@
 #include <set>
 // The values animations give to properties, and how two values of a property are combined (interpolated, added).
 #include "solar/css/Animation.h"
+#include "solar/dom/Damage.h"
 
 #include <algorithm>
 #include <cmath>
@@ -308,6 +309,7 @@ void SetAnimatedValues(dom::Element* element, const std::string& pseudo, Animate
     }
   }
   ++element->animVersion;
+  if (dom::g_changeHook) dom::g_changeHook(element, 0);
   // Properties nothing is drawn from (the dashes of the stroke of an SVG shape: this engine draws none): the values are kept, for what asks for them, and nothing above is told, nothing is
   // laid out or drawn again. (A page can have a loading mark that turns for ever, in a corner nobody sees.)
   {

@@ -20,6 +20,12 @@ namespace solar::style {
 
 // The computed style of an element: what won the cascade for it, and the style of the element it inherits from. A property is worked out from the typed values when it is asked;
 // what is not worked out yet answers nothing, rather than something else than the old engine says.
+// What an animation gives an element for a property, over what is declared. (The animations leave out what is !important and not theirs to change.)
+struct Animated {
+  PropertyId property = kNoProperty;
+  Value value;
+};
+
 struct Won {
   PropertyId property = kNoProperty;
   Declared declared;
@@ -39,7 +45,7 @@ struct Environment {
 class ComputedStyle {
  public:
   // `winners` by property, sorted; `custom` the custom properties that won, by name, sorted.
-  ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment = {});
+  ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment = {}, std::vector<Animated> animated = {});  // (`animated` by property, sorted)
 
   // Worked out when first asked for, and kept.
   std::optional<Value> Get(PropertyId property) const;
@@ -71,6 +77,7 @@ class ComputedStyle {
   std::optional<css::WritingContext> Writing() const;
 
   mutable std::vector<std::pair<PropertyId, std::optional<Value>>> computed_;  // by property
+  std::vector<Animated> animated_;
   bool hasLogical_ = false;
   Environment environment_;
   std::vector<Won> winners_;

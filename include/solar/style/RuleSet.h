@@ -37,7 +37,7 @@ struct MatchedRule {
 
 // The style rules of a tree's sheets, compiled and put by what an element must have for them to be possible: its id, a class, its name.
 // What the sheets and the environment alone decide (@media, @supports, @import, the order of the cascade layers) is settled here; what is a matter of the
-// element (@container, @scope) is asked when it is matched. @starting-style is not taken yet.
+// element (@container, @scope) is asked when it is matched, as is whether the rules of @starting-style count.
 class RuleSet {
  public:
   // `unlayered` is the rank of what is in no layer and `layerBase` is added to the ranks of the layers: a shadow tree's rules for its host are below those
@@ -47,7 +47,7 @@ class RuleSet {
   // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it. `above`, where it is given,
   // has what the elements above the element have.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
-             const AncestorFilter* above = nullptr) const;
+             const AncestorFilter* above = nullptr, bool starting = false) const;
   // What the set is made of, one entry for each selector of each rule, in order: a number that is another when the rule, its declarations, its layer or what it is
   // in are, and the key its subject must have (0: any element, or one that is not found by a key).
   struct Entry {
@@ -75,6 +75,7 @@ class RuleSet {
     int container;  // in groups_, or -1
     int scope;      // in groups_, or -1
     int layer;
+    bool starting;  // in an @starting-style: for the style an element comes from
   };
   struct Selector {
     uint32_t rule;  // in rules_
@@ -94,6 +95,7 @@ class RuleSet {
     int container = -1;
     int scope = -1;
     const css::CssRule* style = nullptr;  // the style rule around, for the declarations among its nested rules
+    bool starting = false;
     std::string layerName;
   };
   struct Layers;

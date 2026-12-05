@@ -178,10 +178,12 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         }
         break;
       }
-      case css::RuleKind::StartingStyle:
-        // (The layers it names are the document's.)
-        if (layers.naming) Walk(rule->rules, place, layers);
+      case css::RuleKind::StartingStyle: {
+        Place inside = place;
+        inside.starting = true;
+        Walk(rule->rules, inside, layers);
         break;
+      }
       default: break;
     }
   }
@@ -189,7 +191,7 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
 
 void RuleSet::AddBare(const css::CssRule& rule, const Place& place) {
   bare_.push_back(static_cast<uint32_t>(rules_.size()));
-  rules_.push_back({&rule, place.container, place.scope, place.layer});
+  rules_.push_back({&rule, place.container, place.scope, place.layer, place.starting});
   Sign(rules_.back(), rule, 0);
 }
 
@@ -202,6 +204,7 @@ void RuleSet::Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key
   for (const css::CssRule* up = rule.rule; up; up = up->parentRule) mix(up->selectorsChanged);
   mix(rule.rule->style ? rule.rule->style->items.Generation() : 0);
   mix(static_cast<uint64_t>(rule.layer));
+  mix(rule.starting);
   for (const int first : {rule.container, rule.scope}) {
     for (int group = first; group >= 0; group = groups_[static_cast<size_t>(group)].outer) mix(reinterpret_cast<uintptr_t>(groups_[static_cast<size_t>(group)].rule));
     mix(1);
@@ -211,7 +214,7 @@ void RuleSet::Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key
 
 void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const Place& place) {
   const auto number = static_cast<uint32_t>(rules_.size());
-  rules_.push_back({&rule, place.container, place.scope, place.layer});
+  rules_.push_back({&rule, place.container, place.scope, place.layer, place.starting});
   for (const css::ComplexSelector& selector : *selectors.selectors) {
     if (selector.compounds.empty()) continue;
     const std::vector<SimpleSelector>& last = selector.compounds.back().simples;
@@ -291,7 +294,7 @@ RuleSet::Roots RuleSet::ScopeRoots(int group, const dom::Element* element, const
 }
 
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
-                    const AncestorFilter* above) const {
+                    const AncestorFilter* above, bool starting) const {
   std::vector<uint32_t> candidates = any_;
   const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
     const auto found = map.find(key);
@@ -339,6 +342,7 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
     const Selector& selector = selectors_[at];
     if (above && !selector.compiled.CanMatch(*above)) continue;
     const Rule& rule = rules_[selector.rule];
+    if (rule.starting && !starting) continue;
     if (rule.scope < 0) {
       if (selector.compiled.Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
       continue;
@@ -353,6 +357,7 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   bool added = false;
   for (const uint32_t number : bare_) {
     const Rule& rule = rules_[number];
+    if (rule.starting && !starting) continue;
     for (const auto& [root, distance] : rootsOf(rule.scope)) {
       if (root != element || context.pseudoElement || !holds(rule.container)) continue;
       matched(number, css::Specificity(), distance);
@@ -412,6 +417,7 @@ void RuleSet::MatchPart(const dom::Element* host, const std::vector<std::string>
 // (A rule of several selectors that matched is taken once, with the highest of them.)
 void RuleSet::Take(uint32_t number, css::Specificity specificity, int context, const std::function<bool(const css::CssRule&)>& container, uint32_t& last, std::vector<MatchedRule>& out) const {
   const Rule& rule = rules_[number];
+  if (rule.starting) return;  // (::slotted() and ::part() in @starting-style: not yet)
   for (int group = rule.container; group >= 0; group = groups_[static_cast<size_t>(group)].outer) {
     if (!container(*groups_[static_cast<size_t>(group)].rule)) return;
   }

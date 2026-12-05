@@ -26,7 +26,7 @@ using TreeRules = std::function<const RuleSet*(dom::Node* tree, bool host)>;
 // The author rules that are for the element (or, with a pseudo-element in `context`, for that): of its own tree; of the shadow tree it hosts (:host); of the trees of
 // the slots it is assigned to (::slotted()); of the trees around the shadow host whose tree it is in (::part()). In the order the cascade counts them in.
 void MatchTrees(const dom::Element* element, const css::MatchContext& context, const TreeRules& rules, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
-                const AncestorFilter* above = nullptr);
+                const AncestorFilter* above = nullptr, bool starting = false);
 
 // The declarations of the style attribute; null where there is none. One block for all the elements with the same text.
 std::shared_ptr<const Block> StyleAttribute(const dom::Element* element);

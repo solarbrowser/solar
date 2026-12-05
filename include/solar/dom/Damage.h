@@ -33,7 +33,8 @@ struct DamageEntry {
   uint8_t flags;
 };
 
-// Told of every change as it is made (and of a node put in a tree), by one who keeps what depends on the nodes. Null where nobody asked.
+// Told of every change as it is made (and of a node put in a tree), by one who keeps what depends on the nodes. Null where nobody asked. With no flags: what
+// animations give the element is another.
 extern void (*g_changeHook)(Node* node, uint8_t flags);
 extern void (*g_insertHook)(Node* node);
 // What was changed is now what is read in a committed view too (CommitPending).

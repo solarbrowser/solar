@@ -178,8 +178,8 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
   return out;
 }
 
-ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment)
-    : environment_(environment), winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
+ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment, std::vector<Animated> animated)
+    : animated_(std::move(animated)), environment_(environment), winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
   hasLogical_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& w) { return css::IsLogicalProperty(Definition(w.property).name); });
 }
 
@@ -334,6 +334,13 @@ std::optional<Value> ComputedStyle::Work(PropertyId property) const {
   }
   if (hasLogical_ && css::HasLogicalCounterparts(definition.name) && !Writing()) return std::nullopt;
   const Declared* declared = Winner(property);
+  Declared moving;
+  const auto animated = std::lower_bound(animated_.begin(), animated_.end(), property, [](const Animated& a, PropertyId p) { return a.property < p; });
+  if (animated != animated_.end() && animated->property == property) {
+    moving.property = property;
+    moving.value = animated->value;
+    declared = &moving;
+  }
   Value specified;
   if (declared) {
     specified = declared->value;

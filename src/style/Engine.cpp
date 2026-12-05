@@ -83,6 +83,34 @@ const Invalidation::Effect& Subtree() {
   return effect;
 }
 
+// What animations give the element (those of its pseudo-elements are not kept here).
+void ReadAnimated(const dom::Element* element, std::vector<Animated>& out, std::vector<CustomDeclared>& custom) {
+  const auto& all = element->AnimatedValuesInView();
+  const auto own = all.find("");
+  if (own == all.end()) return;
+  for (const auto& [name, text] : own->second) {
+    auto tokens = std::make_shared<const css::ComponentValues>(css::ParseComponentValues(text));
+    if (name.starts_with("--")) {
+      const auto at = std::lower_bound(custom.begin(), custom.end(), name, [](const CustomDeclared& c, const std::string& n) { return c.name < n; });
+      if (at != custom.end() && at->name == name) {
+        if (!at->important) at->tokens = std::move(tokens);
+      } else {
+        custom.insert(at, {name, std::move(tokens), false});
+      }
+      continue;
+    }
+    const PropertyId property = PropertyIdOf(name);
+    if (property == kNoProperty) continue;
+    Value value = ParseValue(property, *tokens);
+    if (!value.Valid()) {
+      value.kind = Value::Kind::Other;
+      value.tokens = std::move(tokens);
+    }
+    out.push_back({property, std::move(value)});
+  }
+  std::sort(out.begin(), out.end(), [](const Animated& a, const Animated& b) { return a.property < b.property; });
+}
+
 }  // namespace
 
 const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
@@ -94,7 +122,7 @@ const RuleSet* Engine::Rules(dom::Node* tree, bool host) {
   return set;
 }
 
-std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers) {
+std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
   css::MatchContext matching = context;
   matching.quirks = sources_.quirks;
   std::vector<MatchedRule> rules;
@@ -106,7 +134,7 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
         if (askedContainers) *askedContainers = true;
         return sources_.container(element, rule, context.pseudoElement != nullptr);
       },
-      rules, &above);
+      rules, &above, starting);
 
   // (The cascade is one for all: it is as large as the list of properties.)
   static Cascade cascade;
@@ -137,9 +165,16 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   std::vector<CustomDeclared> custom;
   cascade.ForEachCustom([&](const void* declaration) { custom.push_back(*static_cast<const CustomDeclared*>(declaration)); });
   std::sort(custom.begin(), custom.end(), [](const CustomDeclared& a, const CustomDeclared& b) { return a.name < b.name; });
+  return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement != nullptr);
+}
+
+std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, bool pseudoElement) {
   Environment environment;
   sources_.environment(environment);
-  return std::make_shared<const ComputedStyle>(std::move(winners), std::move(custom), std::move(parent), environment);
+  std::vector<Animated> animated;
+  // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
+  if (!pseudoElement) ReadAnimated(element, animated, custom);
+  return std::make_shared<const ComputedStyle>(std::move(winners), std::move(custom), std::move(parent), environment, std::move(animated));
 }
 
 // Brings the element's slot up to date, those above it first; the latest of the stamps that reach what is under it.
@@ -187,22 +222,25 @@ uint64_t Engine::Ensure(dom::Element* element) {
     others.clear();
     ask(child, others, parentSlot->childTreesOf);
   }
-  if (!slot->computed || slot->always || slot->matched < std::max({reached, keyed, slot->self})) {
+  const uint32_t animations = element->VersionsInView().anim;
+  // (An animation that gave a custom property and no longer does leaves it in the style: the cascade is asked again.)
+  if (!slot->computed || slot->always || slot->matched < std::max({reached, keyed, slot->self}) || (slot->animations != animations && !slot->computed->CustomWinners().empty())) {
     bool asked = false;
     std::shared_ptr<const ComputedStyle> made = Match(element, css::MatchContext(), parent, &asked);
     ++matches;
-    if (!slot->computed || !Same(*slot->computed, *made)) slot->computed = std::move(made);
+    if (!slot->computed || slot->animations != animations || !Same(*slot->computed, *made)) slot->computed = std::move(made);
     slot->always = asked;
     slot->matched = clock_;
   } else {
-    // (What it matches is as it was: only what it inherits, or what comes from outside, may be another.)
+    // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
     Environment environment;
     sources_.environment(environment);
     const Environment& before = slot->computed->MadeIn();
-    if (slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight) {
-      slot->computed = std::make_shared<const ComputedStyle>(slot->computed->Winners(), slot->computed->CustomWinners(), parent, environment);
+    if (slot->animations != animations || slot->computed->Parent() != parent || before.viewportWidth != environment.viewportWidth || before.viewportHeight != environment.viewportHeight) {
+      slot->computed = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, false);
     }
   }
+  slot->animations = animations;
   slot->checked = clock_;
   return std::max(reached, slot->below);
 }
@@ -354,8 +392,9 @@ void Engine::ApplyHas(dom::Element* element, bool inside) {
 }
 
 void Engine::Committed() {
-  if (uncommitted_.empty() && !allUncommitted_) return;
+  // (What animations give is read from the view too.)
   const uint64_t now = ++clock_;
+  if (uncommitted_.empty() && !allUncommitted_) return;
   for (const Uncommitted& entry : uncommitted_) {
     if (const std::shared_ptr<ElementStyleSlot> slot = entry.slot.lock()) Put(*slot, entry.which, entry.keys, now);
   }

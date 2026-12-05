@@ -707,8 +707,6 @@ bool NoFlatRules() {
   static const bool off = std::getenv("SOLAR_NO_FLAT_RULES") != nullptr;
   return off;
 }
-// The compare mode of the new style engine: what it computed for an element, kept for the old engine's values to be compared with.
-std::unordered_map<const dom::Element*, std::pair<uint64_t, std::shared_ptr<const style::ComputedStyle>>> g_newStyles;
 struct Gatherer {
   dom::Element* element;
   MatchContext matchContext;
@@ -3127,13 +3125,13 @@ style::Engine& VerifiedEngine(dom::Element* element) {
   return *engine;
 }
 
-void VerifyCascade(dom::Element* element, const MatchContext& context, const Cascade& old) {
+void VerifyCascade(dom::Element* element, const MatchContext& context, bool starting, const Cascade& old) {
   static long checked = 0, differ = 0;
   if (!element->nodeDocument) return;
   style::Engine& engine = VerifiedEngine(element);
   // (A document that is not drawn has no one to tell its engine of what the rules are: nothing is kept for it.)
   std::shared_ptr<const style::ComputedStyle> computed;
-  if (!context.pseudoElement && InDocumentTree(element)) {
+  if (!starting && !context.pseudoElement && InDocumentTree(element)) {
     static long asks = 0;
     computed = engine.StyleOf(element);
     // (SOLAR_STYLE_SWEEP) Every so often the whole document is asked for: how much of it the changes since the last time left stale.
@@ -3150,9 +3148,8 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, const Cas
       rematched += engine.matches - before;
       if (++sweeps % 10 == 0) std::fprintf(stderr, "STYLEVERIFY engine swept %llu elements, matched again %llu, everything %llu\n", swept, rematched, static_cast<unsigned long long>(engine.everything));
     }
-    g_newStyles[element] = {element->serial, computed};
   } else {
-    computed = engine.Match(element, context, nullptr);
+    computed = engine.Match(element, context, nullptr, nullptr, starting);
   }
   const auto winnerOf = [&](style::PropertyId property) -> const style::Declared* {
     const auto& winners = computed->Winners();
@@ -3192,24 +3189,27 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, const Cas
     if (!there && ++differ <= 20) std::fprintf(stderr, "STYLEVERIFY path <%s> %s: old (none), new \"%.80s\"\n", element->localName.c_str(), name.c_str(), now->value.Text().c_str());
   }
   if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY paths checked %ld, differ %ld\n", checked, differ);
-  if (g_newStyles.size() > 100000) g_newStyles.clear();
 }
 
-void VerifyComputed(const dom::Element* element, const std::string& property, const std::string& expected) {
+void VerifyComputed(dom::Element* element, const std::string& property, const std::string& expected) {
   static long checked = 0, unknown = 0, differ = 0;
   static std::map<std::string, std::pair<long, std::string>> differing, unknowns;
-  const auto found = g_newStyles.find(element);
-  if (found == g_newStyles.end() || found->second.first != element->serial || element->animVersion != 0) return;
+  static bool asking = false;  // (the engine's own questions of the containers come back here)
+  if (asking || !element->nodeDocument || !InDocumentTree(element)) return;
+  asking = true;
+  const std::shared_ptr<const style::ComputedStyle> mine = VerifiedEngine(element).StyleOf(element);
+  asking = false;
   const style::PropertyId id = style::PropertyIdOf(property);
   if (id == style::kNoProperty || !style::Definition(id).longhands.empty() || property != style::Definition(id).name) return;
   ++checked;
-  const std::optional<style::Value> now = found->second.second->Get(id);
+  const std::optional<style::Value> now = mine->Get(id);
   if (!now) {
     ++unknown;
     ++unknowns[property].first;
-    unknowns[property].second = found->second.second->Declaration(id);
+    unknowns[property].second = mine->Declaration(id);
   } else if (now->Text() != expected) {
-    ++differ;
+    // (The first of them as they come: a short page never gets to the summary.)
+    if (++differ <= 6) std::fprintf(stderr, "STYLEVERIFY value <%s> %s: old \"%.60s\", new \"%.60s\"\n", element->localName.c_str(), property.c_str(), expected.c_str(), now->Text().c_str());
     auto& entry = differing[property];
     ++entry.first;
     entry.second = "<" + std::string(element->localName) + "> old \"" + expected.substr(0, 40) + "\" new \"" + now->Text().substr(0, 40) + "\"";
@@ -3558,7 +3558,7 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     ++gatherer.ruleSerial;
     for (const DeclarationEntry& entry : style.storage.back()) gatherer.Offer(entry, true, true, kUnlayered, Specificity{});
   }
-  if (verifyCascade && !gatherer.startingMode) VerifyCascade(const_cast<dom::Element*>(element), gatherer.matchContext, style.cascade);
+  if (verifyCascade) VerifyCascade(const_cast<dom::Element*>(element), gatherer.matchContext, gatherer.startingMode, style.cascade);
   style.has = TakeHasUse();
   SetHasSubject(subjectOfOuter);
   MergeHasUse(hasOfOuter);
