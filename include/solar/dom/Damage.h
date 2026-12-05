@@ -33,6 +33,12 @@ struct DamageEntry {
   uint8_t flags;
 };
 
+// Told of every change as it is made (and of a node put in a tree), by one who keeps what depends on the nodes. Null where nobody asked.
+extern void (*g_changeHook)(Node* node, uint8_t flags);
+extern void (*g_insertHook)(Node* node);
+// What was changed is now what is read in a committed view too (CommitPending).
+extern void (*g_commitHook)();
+
 class DamageTracker {
  public:
   // Nothing is recorded until something wants it.

@@ -45,6 +45,9 @@ class ComputedStyle {
   std::optional<Value> Get(PropertyId property) const;
   // What is declared for the property, for the compare mode to say why it was not worked out.
   std::string Declaration(PropertyId property) const;
+  const std::vector<Won>& Winners() const { return winners_; }
+  const std::vector<CustomDeclared>& CustomWinners() const { return custom_; }
+  const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
   // The size of the font in px, where it is known.
   std::optional<double> FontSize() const;
 

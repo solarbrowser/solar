@@ -93,6 +93,7 @@ RuleSet::RuleSet(const std::vector<css::CssStyleSheet*>& sheets, const css::Medi
   bare_.clear();
   slotted_.clear();
   parts_.clear();
+  features_ = Invalidation();
   byId_.clear();
   byClass_.clear();
   byName_.clear();
@@ -133,6 +134,12 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         groups_.push_back({rule, group});
         group = static_cast<int>(groups_.size()) - 1;
         if (scope) inside.style = nullptr;
+        if (scope && !layers.naming) {
+          for (const auto* list : {&rule->scopeStart(), &rule->scopeEnd()}) {
+            if (!*list) continue;
+            for (const css::ComplexSelector& selector : **list) features_.AddReaching(selector);
+          }
+        }
         Walk(rule->rules, inside, layers);
         break;
       }
@@ -196,9 +203,11 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
         universal.kind = SimpleSelector::Kind::Universal;
         reaching.head.compounds.back().simples.push_back(universal);
       }
+      features_.AddReaching(reaching.head);
       (last.back().name == "slotted" ? slotted_ : parts_).push_back(std::move(reaching));
       continue;
     }
+    features_.Add(selector);
     const auto at = static_cast<uint32_t>(selectors_.size());
     selectors_.push_back({number, CompiledSelector(selector), css::SpecificityOf(selector)});
     // (By the rightmost compound: an id before a class before a name, as the rarer it is the fewer elements look at the selector.)

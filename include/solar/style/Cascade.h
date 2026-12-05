@@ -44,6 +44,10 @@ class Cascade {
   // Of the winner of a property that has one.
   const Precedence& PrecedenceOfWinner(PropertyId property) const { return slots_[property].precedence; }
   const void* CustomWinner(std::string_view name) const;
+  template <class F>
+  void ForEachCustom(F&& f) const {
+    for (const auto& [name, slot] : custom_) f(slot.declaration);
+  }
   size_t Count() const { return touched_.size() + custom_.size(); }
 
  private:

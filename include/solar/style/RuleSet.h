@@ -16,6 +16,7 @@
 #include "solar/css/MediaQuery.h"
 #include "solar/css/Selectors.h"
 #include "solar/style/Cascade.h"
+#include "solar/style/Invalidation.h"
 #include "solar/style/Selector.h"
 
 namespace solar::css {
@@ -46,6 +47,8 @@ class RuleSet {
   // has what the elements above the element have.
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
              const AncestorFilter* above = nullptr) const;
+  // What its selectors look at.
+  const Invalidation& Features() const { return features_; }
   // The ::slotted() rules of the tree for an element assigned to `slot`; `context` is of that tree.
   void MatchSlotted(const dom::Element* element, const dom::Element* slot, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out) const;
   // The ::part() rules of the tree for an element that has the part names `names` in the shadow tree of `host`.
@@ -95,6 +98,7 @@ class RuleSet {
   const css::MediaEnvironment* media_ = nullptr;  // (while the sheets are walked)
   std::vector<Group> groups_;
   std::vector<Reaching> slotted_, parts_;
+  Invalidation features_;
   int unlayered_ = kUnlayered, layerBase_ = 0;
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;

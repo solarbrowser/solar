@@ -8,10 +8,12 @@
 #include <unordered_set>
 #include <functional>
 #include "solar/css/Style.h"
+#include "solar/dom/Damage.h"
 #include "solar/style/Block.h"
 #include "solar/style/Cascade.h"
 #include "solar/style/Computed.h"
 #include "solar/style/Collect.h"
+#include "solar/style/Engine.h"
 #include "solar/style/RuleSet.h"
 #include "solar/style/Selector.h"
 #include "solar/css/Presentational.h"
@@ -3045,60 +3047,107 @@ bool SameDeclared(const style::Declared& now, const DeclarationEntry& old) {
 // The new path as a whole: what reaches the element from its trees, the user agent's rules, its style attribute and hints, into the new cascade; and for each
 // property the same has to win as in the old one.
 const style::RuleSet* VerifiedRules(dom::Node* tree, bool host, Quanta::Context* ctx, const MediaEnvironment& media) {
-  const std::vector<CssStyleSheet*> sheets = SheetsOfTree(tree, ctx);
+  std::vector<CssStyleSheet*> sheets = SheetsOfTree(tree, ctx);
+  // (Alternate sheets are off: those with a title that is not the preferred set's.)
+  const dom::Document* document = tree->IsDocument() ? static_cast<const dom::Document*>(tree) : tree->nodeDocument;
+  if (document && document->hasPreferredSheetSet) {
+    std::erase_if(sheets, [&](const CssStyleSheet* sheet) { return sheet->hasTitle && sheet->ownerNode && sheet->title != document->preferredSheetSet; });
+  }
   if (sheets.empty()) return nullptr;
   // (The set is made again when the rules may be others.)
   static std::map<std::pair<std::vector<CssStyleSheet*>, bool>, std::pair<uint64_t, std::unique_ptr<style::RuleSet>>> sets;
-  const uint64_t version = static_cast<uint64_t>(g_authorVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
+  const uint64_t version = (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
   // (Kept while a match goes on: the sets are let go of between elements, not between the trees of one.)
   auto& entry = sets[{sheets, host}];
   if (!entry.second || entry.first != version) entry = {version, std::make_unique<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0)};
   return entry.second.get();
 }
 
-void VerifyCascade(dom::Element* element, const MatchContext& context, bool blocked, const Cascade& old) {
-  static style::Cascade cascade;
-  static long checked = 0, differ = 0;
-  static const style::Block hidden = *style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
-  Quanta::Context* ctx = element->nodeDocument ? element->nodeDocument->context : nullptr;
-  const MediaEnvironment media = EnvironmentFor(element->nodeDocument);
-  std::vector<style::MatchedRule> rules;
-  style::AncestorFilter above;
-  above.AddAbove(element);
-  style::MatchTrees(
-      element, context, [&](dom::Node* tree, bool host) { return VerifiedRules(tree, host, ctx, media); },
-      [&](const CssRule& rule) {
-        Quanta::Context* asking = g_activeContext ? g_activeContext : ctx;
-        return asking && ContainerRuleMatches(*asking, element, context.pseudoElement != nullptr, rule.prelude());
-      },
-      rules, &above);
-  const std::shared_ptr<const style::Block> attribute = context.pseudoElement ? nullptr : style::StyleAttribute(element);
-  const std::shared_ptr<const style::Block> hints = context.pseudoElement || !(element->IsHtml() || element->namespaceUri == dom::kSvgNamespace) ? nullptr : style::Hints(element);
-  cascade.Clear();
-  uint32_t order = 0;
-  const auto add = [&](const style::Block& block, bool author, bool attached, int layer, Specificity specificity, uint32_t proximity = UINT32_MAX, int treeContext = 0) {
-    const auto precedence = [&](bool important) {
-      style::Precedence p = style::PrecedenceOf(author, important, attached, layer, specificity, ++order, proximity);
-      p.context = treeContext;
-      return p;
+// The engine of each document the compare mode has met.
+std::map<const dom::Document*, std::unique_ptr<style::Engine>>& VerifiedEngines() {
+  static std::map<const dom::Document*, std::unique_ptr<style::Engine>> engines;
+  return engines;
+}
+
+style::Engine& VerifiedEngine(dom::Element* element) {
+  static const bool hooked = [] {
+    dom::g_changeHook = [](dom::Node* node, uint8_t flags) {
+      for (auto& [document, engine] : VerifiedEngines()) {
+        if (node->nodeDocument == document || node == document) engine->Changed(node, flags);
+      }
     };
-    for (const style::Declared& declared : block.longhands) cascade.Add(declared.property, &declared, precedence(declared.important));
-    for (const style::CustomDeclared& custom : block.custom) cascade.AddCustom(custom.name, &custom, precedence(custom.important));
-  };
-  for (const UserAgentCompiled& rule : CompiledUserAgent()) {
-    Specificity best;
-    bool matched = false;
-    for (size_t i = 0; i < rule.selectors.size(); ++i) {
-      if (!rule.selectors[i].Matches(element, context)) continue;
-      if (!matched || best < rule.specificities[i]) best = rule.specificities[i];
-      matched = true;
+    dom::g_commitHook = [] {
+      for (auto& [document, engine] : VerifiedEngines()) engine->Committed();
+    };
+    dom::g_insertHook = [](dom::Node* node) {
+      for (auto& [document, engine] : VerifiedEngines()) {
+        if (node->nodeDocument == document) engine->Inserted(node);
+      }
+    };
+    return true;
+  }();
+  (void)hooked;
+  dom::Document* document = element->nodeDocument;
+  std::unique_ptr<style::Engine>& engine = VerifiedEngines()[document];
+  if (engine) return *engine;
+  static const style::Block hidden = *style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
+  style::Sources sources;
+  sources.quirks = document->mode == dom::Document::Mode::Quirks;
+  sources.rules = [document](dom::Node* tree, bool host) { return VerifiedRules(tree, host, document->context, EnvironmentFor(document)); };
+  sources.agent = [](const dom::Element* element, const MatchContext& context, const std::function<void(const style::Block&, Specificity)>& add) {
+    for (const UserAgentCompiled& rule : CompiledUserAgent()) {
+      Specificity best;
+      bool matched = false;
+      for (size_t i = 0; i < rule.selectors.size(); ++i) {
+        if (!rule.selectors[i].Matches(element, context)) continue;
+        if (!matched || best < rule.specificities[i]) best = rule.specificities[i];
+        matched = true;
+      }
+      if (matched) add(*rule.block, best);
     }
-    if (matched) add(*rule.block, false, false, style::kUnlayered, best);
+    if (!context.pseudoElement && HiddenByBlocker(const_cast<dom::Element*>(element), context)) add(hidden, Specificity{});
+  };
+  sources.container = [document](dom::Element* element, const CssRule& rule, bool pseudoElement) {
+    Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
+    return asking && ContainerRuleMatches(*asking, element, pseudoElement, rule.prelude());
+  };
+  sources.styleParent = [](dom::Element* element) { return StyleParentOf(element); };
+  sources.environment = [document](style::Environment& out) {
+    const MediaEnvironment media = EnvironmentFor(document);
+    out.viewportWidth = media.width;
+    out.viewportHeight = media.height;
+  };
+  sources.version = [document] {
+    const MediaEnvironment media = EnvironmentFor(document);
+    return (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
+           std::hash<std::string>()(media.type);
+  };
+  engine = std::make_unique<style::Engine>(std::move(sources));
+  return *engine;
+}
+
+void VerifyCascade(dom::Element* element, const MatchContext& context, const Cascade& old) {
+  static long checked = 0, differ = 0;
+  if (!element->nodeDocument) return;
+  style::Engine& engine = VerifiedEngine(element);
+  // (A document that is not drawn has no one to tell its engine of what the rules are: nothing is kept for it.)
+  std::shared_ptr<const style::ComputedStyle> computed;
+  if (!context.pseudoElement && InDocumentTree(element)) {
+    computed = engine.StyleOf(element);
+    g_newStyles[element] = {element->serial, computed};
+  } else {
+    computed = engine.Match(element, context, nullptr);
   }
-  if (blocked) add(hidden, false, false, style::kUnlayered, Specificity{});
-  if (hints) add(*hints, true, false, -1000000, Specificity{});
-  for (const style::MatchedRule& matched : rules) add(matched.rule->style->items.Compiled(), true, false, matched.layer, matched.specificity, matched.proximity, matched.context);
-  if (attribute) add(*attribute, true, true, style::kUnlayered, Specificity{});
+  const auto winnerOf = [&](style::PropertyId property) -> const style::Declared* {
+    const auto& winners = computed->Winners();
+    const auto at = std::lower_bound(winners.begin(), winners.end(), property, [](const style::Won& w, style::PropertyId p) { return w.property < p; });
+    return at != winners.end() && at->property == property ? &at->declared : nullptr;
+  };
+  const auto customOf = [&](const std::string& name) -> const style::CustomDeclared* {
+    const auto& custom = computed->CustomWinners();
+    const auto at = std::lower_bound(custom.begin(), custom.end(), name, [](const style::CustomDeclared& c, const std::string& n) { return c.name < n; });
+    return at != custom.end() && at->name == name ? &*at : nullptr;
+  };
   ++checked;
   for (const auto& [name, winner] : old) {
     if (!winner.entry) continue;
@@ -3106,20 +3155,20 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, bool bloc
     bool same = true;
     std::string mine = "(none)";
     if (text.starts_with("--")) {
-      const auto* now = static_cast<const style::CustomDeclared*>(cascade.CustomWinner(name));
+      const style::CustomDeclared* now = customOf(text);
       same = now && now->important == winner.entry->important && SerializeValue(*now->tokens) == SerializeValue(ParseComponentValues(winner.entry->value));
       if (now) mine = SerializeValue(*now->tokens);
     } else {
       const style::PropertyId property = style::PropertyIdOf(name);
       if (property == style::kNoProperty) continue;
-      const auto* now = static_cast<const style::Declared*>(cascade.Winner(property));
+      const style::Declared* now = winnerOf(property);
       same = now && SameDeclared(*now, *winner.entry);
       if (now) mine = now->value.Text();
     }
-    if (!same && ++differ <= 20) std::fprintf(stderr, "STYLEVERIFY path <%s> %s: old \"%.80s\", new \"%.80s\"\n", element->localName.c_str(), text.c_str(), winner.entry->value.c_str(), mine.c_str());
+    if (!same && ++differ <= 20) std::fprintf(stderr, "STYLEVERIFY path <%s> %s: old \"%.80s\"%s, new \"%.80s\"\n", element->localName.c_str(), text.c_str(), winner.entry->value.c_str(), winner.entry->important ? " !important" : (winner.author ? " author" : " ua"), mine.c_str());
   }
   for (size_t i = 0; i < css::kPropertyDefinitionCount; ++i) {
-    const auto* now = static_cast<const style::Declared*>(cascade.Winner(static_cast<style::PropertyId>(i)));
+    const style::Declared* now = winnerOf(static_cast<style::PropertyId>(i));
     if (!now) continue;
     const std::string name = css::kPropertyDefinitions[i].name;
     bool there = false;
@@ -3127,26 +3176,7 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, bool bloc
     if (!there && ++differ <= 20) std::fprintf(stderr, "STYLEVERIFY path <%s> %s: old (none), new \"%.80s\"\n", element->localName.c_str(), name.c_str(), now->value.Text().c_str());
   }
   if (checked % 5000 == 0) std::fprintf(stderr, "STYLEVERIFY paths checked %ld, differ %ld\n", checked, differ);
-  // What won, kept for the computed values to be compared when the old engine works them out.
-  if (!context.pseudoElement) {
-    std::vector<style::Won> winners;
-    for (size_t i = 0; i < css::kPropertyDefinitionCount; ++i) {
-      if (const void* winner = cascade.Winner(static_cast<style::PropertyId>(i))) winners.push_back({static_cast<style::PropertyId>(i), *static_cast<const style::Declared*>(winner), cascade.PrecedenceOfWinner(static_cast<style::PropertyId>(i))});
-    }
-    const dom::Element* above = dom::AsElement(dom::ParentOf(element));
-    std::shared_ptr<const style::ComputedStyle> parent;
-    const auto found = above ? g_newStyles.find(above) : g_newStyles.end();
-    if (found != g_newStyles.end() && found->second.first == above->serial) parent = found->second.second;
-    if (g_newStyles.size() > 100000) g_newStyles.clear();
-    std::vector<style::CustomDeclared> custom;
-    for (const auto& [name, winner] : old) {
-      if (!name.starts_with("--")) continue;
-      if (const void* now = cascade.CustomWinner(name)) custom.push_back(*static_cast<const style::CustomDeclared*>(now));
-    }
-    std::sort(custom.begin(), custom.end(), [](const style::CustomDeclared& a, const style::CustomDeclared& b) { return a.name < b.name; });
-    if (!above || parent) g_newStyles[element] = {element->serial, std::make_shared<const style::ComputedStyle>(std::move(winners), std::move(custom), parent, style::Environment{CurrentMediaEnvironment().width, CurrentMediaEnvironment().height})};
-    else g_newStyles.erase(element);
-  }
+  if (g_newStyles.size() > 100000) g_newStyles.clear();
 }
 
 void VerifyComputed(const dom::Element* element, const std::string& property, const std::string& expected) {
@@ -3512,7 +3542,7 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     ++gatherer.ruleSerial;
     for (const DeclarationEntry& entry : style.storage.back()) gatherer.Offer(entry, true, true, kUnlayered, Specificity{});
   }
-  if (verifyCascade && !gatherer.startingMode) VerifyCascade(const_cast<dom::Element*>(element), gatherer.matchContext, HiddenByBlocker(element, gatherer.matchContext), style.cascade);
+  if (verifyCascade && !gatherer.startingMode) VerifyCascade(const_cast<dom::Element*>(element), gatherer.matchContext, style.cascade);
   style.has = TakeHasUse();
   SetHasSubject(subjectOfOuter);
   MergeHasUse(hasOfOuter);

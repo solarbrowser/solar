@@ -417,6 +417,7 @@ void CommitPending() {
     }
   }
   list.clear();
+  if (g_commitHook) g_commitHook();
 }
 
 namespace {
@@ -970,6 +971,7 @@ void Link(Node* node, Node* parent, Node* child) {
   }
   parent->NoteWrite();
   node->NoteWrite();
+  if (g_insertHook) g_insertHook(node);
 }
 
 void SetDocumentOfTree(Node* node, Document* document) {

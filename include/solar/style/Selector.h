@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include <memory>
+
 #include "solar/css/Selectors.h"
 #include "solar/dom/Node.h"
 
@@ -17,6 +19,8 @@ namespace solar::style {
 
 // The id and the classes of an element, taken apart once for each change of its attributes: a class is asked of an element by every selector that names one, and each
 // time its attribute was found and read through.
+struct ElementStyleSlot;
+
 struct ElementAtoms {
   uint32_t version = 0;
   bool hasId = false;
@@ -25,6 +29,7 @@ struct ElementAtoms {
     uint32_t hash, start, length;
   };
   std::vector<Class> list;
+  std::shared_ptr<ElementStyleSlot> style;  // what the engine keeps of the element's style (style/Engine.h)
 };
 const ElementAtoms& AtomsOf(const dom::Element* element);
 

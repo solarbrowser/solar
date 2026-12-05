@@ -84,6 +84,10 @@ Element* ControlOfChange(Node* node) {
 }
 }  // namespace
 
+void (*g_changeHook)(Node*, uint8_t) = nullptr;
+void (*g_insertHook)(Node*) = nullptr;
+void (*g_commitHook)() = nullptr;
+
 void NoteDamage(Node* node, uint8_t flags) {
   if (flags & (kDamageAttributes | kDamageChildren | kDamageText)) {
     if (Element* control = ControlOfChange(node)) MarkControlDirty(control);
@@ -118,6 +122,7 @@ void NoteDamage(Node* node, uint8_t flags) {
     }
   }
   if (DamageTracker* tracker = DamageOf(node)) tracker->Note(node, flags);
+  if (g_changeHook && node) g_changeHook(node, flags);
 }
 
 void ForgetDamage(Node* node) {

@@ -1,0 +1,75 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "solar/style/Collect.h"
+#include "solar/style/Computed.h"
+
+// The style of the elements of a document, kept with each and made again when something it was made from changed. A change only stamps what it can reach; what is
+// stale is found when a style is asked for, and a style that comes out as it was leaves what inherits from it alone.
+namespace solar::style {
+
+struct ElementStyleSlot {
+  uint64_t self = 0;     // when what the element matches may last have changed
+  uint64_t below = 0;    // ... and what those under it match
+  uint64_t matched = 0;  // when it was matched
+  uint64_t checked = 0;  // when it was last found to be good
+  bool always = false;   // a rule asked something that changes without a word (a container's size)
+  std::shared_ptr<const ComputedStyle> computed;
+};
+
+// What the engine is given of the page.
+struct Sources {
+  TreeRules rules;
+  // The user agent's rules (and what it hides) that are for the element.
+  std::function<void(const dom::Element*, const css::MatchContext&, const std::function<void(const Block&, css::Specificity)>&)> agent;
+  std::function<bool(dom::Element*, const css::CssRule&, bool pseudoElement)> container;
+  // The element an element inherits from.
+  std::function<dom::Element*(dom::Element*)> styleParent;
+  std::function<void(Environment&)> environment;
+  // Another number whenever the rules, or what their conditions ask, are others.
+  std::function<uint64_t()> version;
+  bool quirks = false;
+};
+
+class Engine {
+ public:
+  explicit Engine(Sources sources) : sources_(std::move(sources)) {}
+
+  std::shared_ptr<const ComputedStyle> StyleOf(dom::Element* element);
+  // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`.
+  std::shared_ptr<const ComputedStyle> Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers = nullptr);
+
+  // An attribute, a state, the children or the text of the node changed (dom::DamageFlag).
+  void Changed(dom::Node* node, uint8_t flags);
+  // The node was put in a tree.
+  void Inserted(dom::Node* node);
+  // What changed is now what a committed view reads too: what was made from the view since the change is stale.
+  void Committed();
+
+ private:
+  uint64_t Ensure(dom::Element* element);
+  void Apply(dom::Element* element, uint8_t reach);
+  void Stamp(const dom::Element* element, uint64_t ElementStyleSlot::*which, uint64_t now);
+  const RuleSet* Rules(dom::Node* tree, bool host);
+
+  Sources sources_;
+  Invalidation features_;  // of all the rule sets asked for since they last changed
+  uint64_t version_ = 0;
+  uint64_t clock_ = 1;
+  uint64_t all_ = 1;  // when everything may last have changed
+  // Stamped since the last commit.
+  std::vector<std::pair<std::weak_ptr<ElementStyleSlot>, uint64_t ElementStyleSlot::*>> uncommitted_;
+  bool allUncommitted_ = false;
+};
+
+}  // namespace solar::style
