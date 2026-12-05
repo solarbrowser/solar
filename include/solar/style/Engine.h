@@ -149,7 +149,8 @@ class Engine {
   std::unordered_multimap<size_t, std::weak_ptr<const ComputedStyle>> shared_;
   size_t sweepAt_ = 4096;
   Environment outside_;
-  uint64_t outsideAt_ = 0;
+  uint64_t outsideAt_ = 0;  // the version it was asked for in
+  bool outsideStale_ = false;  // a <meta> changed
   uint64_t outsideNumber_ = 1;  // another when what comes from outside is
   // Stamped since the last commit, each once: no longer than the elements are many.
   std::vector<Uncommitted> uncommitted_;

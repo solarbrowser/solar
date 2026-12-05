@@ -421,8 +421,10 @@ bool Engine::InSizeContainer(dom::Element* element) {
 }
 
 const Environment& Engine::Outside() {
-  if (outsideAt_ != clock_) {
-    outsideAt_ = clock_;
+  // (It is a matter of the rules, the window and the containers, which the version tells of, and of the document's <meta>.)
+  if (outsideAt_ != version_ || outsideStale_ || outsideAt_ == 0) {
+    outsideAt_ = version_;
+    outsideStale_ = false;
     const Environment before = outside_;
     sources_.environment(outside_);
     if (!SameOutside(before, outside_)) ++outsideNumber_;
@@ -461,6 +463,7 @@ void Engine::Changed(dom::Element* element, ElementStyleSlot& slot) {
 void Engine::Recalc(dom::Element* root) {
   if (recalced_ == stamps_ || recalcing_) return;
   recalcing_ = true;  // (a container's question can come back here)
+  StyleOf(root);       // (the version and the address are looked at for the pass)
   const uint64_t since = recalced_;
   // (`reached`: something above says its children, or all under it, are to be looked at.)
   std::vector<std::pair<dom::Element*, bool>> next{{root, false}};
@@ -477,7 +480,7 @@ void Engine::Recalc(dom::Element* root) {
     if (!slot || !slot->computed) continue;
     if (!reached && element != root && slot->dirty <= since && everything_ <= since) continue;
     const uint64_t before = slot->epoch;
-    StyleOf(element);
+    Ensure(element);
     slot = SlotOf(element);
     const bool below = reached || slot->epoch != before || slot->stamped > since;
     children(element, below);
@@ -718,6 +721,7 @@ void Engine::Committed() {
 void Engine::Changed(dom::Node* node, uint8_t flags) {
   // (Something asked for a style may have changed since: what was found good is looked at again.)
   ++clock_;
+  if (node->IsElement() && static_cast<dom::Element*>(node)->IsHtml("meta")) outsideStale_ = true;
   if (flags & dom::kDamageStyleSheets) Everything();
   const Invalidation::Effect self{Invalidation::kSelf, {}, {}, {}, {}};
   const Invalidation::Effect subtree = Subtree();
@@ -833,6 +837,7 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
 
 void Engine::Inserted(dom::Node* node) {
   ++clock_;
+  if (node->IsElement() && static_cast<dom::Element*>(node)->IsHtml("meta")) outsideStale_ = true;
   if (!node->IsElement()) return;
   // (One that never had a style has none to be stale: it is matched when it is asked for. What was moved into it was stamped as it was moved.)
   const ElementStyleSlot* slot = SlotOf(static_cast<dom::Element*>(node));

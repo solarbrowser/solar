@@ -6095,7 +6095,35 @@ void SetResolvedValueHook(ResolvedValueHook hook) { g_resolvedHook = hook; }
 StyleReader::StyleReader(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo) : ctx_(ctx), element_(element), pseudo_(pseudo) {}
 StyleReader::~StyleReader() = default;
 
+// The style the values after the first are read from. Not one that is made for the asking (a starting style, one without animations), nor that of
+// ::first-line and ::first-letter, whose values are not all the cascade's.
+void StyleReader::Hold() {
+  typedTried_ = true;
+  if (AnimatedValuesSuppressed() || StartingStyleFor(element_, pseudo_) || pseudo_ == "first-line" || pseudo_ == "first-letter" || !element_->nodeDocument || !InDocumentTree(element_)) return;
+  style::Engine& engine = DocumentEngine(element_);
+  typed_ = pseudo_.empty() ? engine.StyleOf(element_) : engine.PseudoStyleOf(element_, pseudo_);
+}
+
 std::string StyleReader::Get(const char* property) {
+  if (NewEngine()) {
+    if (typed_) {
+      static const std::vector<char> shorthand = [] {
+        std::vector<char> out(kPropertyDefinitionCount);
+        for (size_t i = 0; i < kPropertyDefinitionCount; ++i) out[i] = IsShorthandProperty(kPropertyDefinitions[i]);
+        return out;
+      }();
+      const style::PropertyId id = style::PropertyIdOf(property);
+      if (id != style::kNoProperty && !shorthand[id]) {
+        if (const std::optional<style::Value> value = typed_->Get(id)) return value->Text();
+      }
+    } else if (!typedTried_) {
+      // (The first goes the whole way: animations are brought up to date and containers laid out for it.)
+      std::string value = ComputedValue(ctx_, element_, property, pseudo_);
+      Hold();
+      return value;
+    }
+    return ComputedValue(ctx_, element_, property, pseudo_);
+  }
   const uint64_t now = (((dom::DocumentVersion() * 1000003 + g_styleVersion) * 1000003 + g_cacheVersion) * 1000003 + g_animationVersion) * 1000003 + dom::StateVersion();
   static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
   if (!useNew && memo_ && version_ == now && !AnimatedValuesSuppressed() && !StartingStyleFor(element_, pseudo_) &&
@@ -6196,11 +6224,11 @@ bool StyleReader::CanDelta() {
     // (What the animations and the containers have to do is done first, as before.)
     ComputedValue(ctx_, element_, "display", pseudo_);
     if (!element_->AnimatedValuesInView().empty()) return false;
-    style::Engine& engine = DocumentEngine(element_);
-    const std::shared_ptr<const style::ComputedStyle> mine = pseudo_.empty() ? engine.StyleOf(element_) : engine.PseudoStyleOf(element_, pseudo_);
+    Hold();
+    if (!typed_) return false;
     declared_.assign(kPropertyDefinitionCount, 0);
     hasLogical_ = false;
-    for (const style::Won& won : mine->Winners()) {
+    for (const style::Won& won : typed_->Winners()) {
       declared_[won.property] = 1;
       hasLogical_ = hasLogical_ || Tables().logical[won.property];
     }

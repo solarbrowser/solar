@@ -16,6 +16,10 @@
 
 // Style (https://drafts.csswg.org/css-cascade/, css-values): which declarations apply to an element, which of them wins,
 // and the computed value each property comes to.
+namespace solar::style {
+class ComputedStyle;
+}
+
 namespace solar::css {
 
 // The computed value of a longhand property for an element, as getComputedStyle answers: empty for an element that is not
@@ -103,6 +107,10 @@ class StyleReader {
   bool FastInit(uint64_t now);
   bool FastUndeclaredFound(const char* property, std::string& out);
   std::vector<char> declared_;  // by the number of the property: something is declared for the element (see CanDelta)
+  // (SOLAR_STYLE_NEW) The element's style, taken once: the values after the first are read from it and not asked for one by one.
+  std::shared_ptr<const style::ComputedStyle> typed_;
+  bool typedTried_ = false;
+  void Hold();
   int fastState_ = 0;  // 0 not looked at, 1 it can be, 2 it cannot
   uint64_t fastVersion_ = 0;
   std::shared_ptr<void> parentMemo_;
