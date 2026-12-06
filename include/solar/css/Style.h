@@ -73,7 +73,7 @@ struct ViewportAuto {
 };
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos = nullptr);
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo = "");
-// With SOLAR_STYLE_NEW: the style the element (or its pseudo-element) has without what animations give; null where the engine has none to say.
+// With the new engine (the default): the style the element (or its pseudo-element) has without what animations give; null where the engine has none to say.
 std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo);
 // "light" or "dark": what the system colors of the element come to.
 std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element);
@@ -91,7 +91,7 @@ class StyleReader {
   StyleReader(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo = "");
   ~StyleReader();
   std::string Get(const char* property);
-  // (SOLAR_STYLE_NEW) The element's computed style itself, for what is made from the whole of it: null where there is none to be had. What has to be done before
+  // The element's computed style itself, for what is made from the whole of it: null where there is none to be had. What has to be done before
   // a first value is read is done.
   std::shared_ptr<const style::ComputedStyle> Whole();
   std::string Get(const std::string& property) { return Get(property.c_str()); }
@@ -112,7 +112,7 @@ class StyleReader {
   bool FastInit(uint64_t now);
   bool FastUndeclaredFound(const char* property, std::string& out);
   std::vector<char> declared_;  // by the number of the property: something is declared for the element (see CanDelta)
-  // (SOLAR_STYLE_NEW) The element's style, taken once: the values after the first are read from it and not asked for one by one.
+  // The element's style, taken once: the values after the first are read from it and not asked for one by one.
   std::shared_ptr<const style::ComputedStyle> typed_;
   bool typedTried_ = false;
   void Hold();

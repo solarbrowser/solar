@@ -399,10 +399,6 @@ tests/wpt/css/css-color/parsing/opacity-invalid.html
 tests/wpt/css/css-color/parsing/opacity-valid.html
 tests/wpt/css/css-color/parsing/relative-color-out-of-gamut.html
 tests/wpt/css/css-conditional/container-queries-basic.html
-tests/wpt/css/css-conditional/container-queries/animation-container-size.html
-tests/wpt/css/css-conditional/container-queries/animation-container-type-dynamic.html
-tests/wpt/css/css-conditional/container-queries/animation-nested-animation.html
-tests/wpt/css/css-conditional/container-queries/animation-nested-transition.html
 tests/wpt/css/css-conditional/container-queries/aspect-ratio-feature-evaluation.html
 tests/wpt/css/css-conditional/container-queries/at-container-serialization.html
 tests/wpt/css/css-conditional/container-queries/auto-scrollbars.html

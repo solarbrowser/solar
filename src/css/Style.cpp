@@ -3094,7 +3094,7 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
   return entry.second.get();
 }
 
-// The engine of each document that has asked for one (the compare mode, and SOLAR_STYLE_NEW).
+// The engine of each document that has asked for one.
 // The selectors of the user agent's rules by what an element must have, apart for elements and for pseudo-elements: (rule, selector) as one number.
 struct UserAgentKeys {
   struct Index {
@@ -3145,9 +3145,9 @@ struct UserAgentKeys {
   }
 };
 
-// (SOLAR_STYLE_NEW) The new engine answers for the old one.
+// The new engine answers for the old one, unless SOLAR_STYLE_OLD is set.
 bool NewEngine() {
-  static const bool on = std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  static const bool on = std::getenv("SOLAR_STYLE_OLD") == nullptr;
   return on;
 }
 bool g_engineAsking = false;  // (the engine's own questions of the containers come back to it)
@@ -4253,7 +4253,7 @@ void NoteInitial(const PropertyDefinition& definition, const std::string& comput
   if (ContextFreeInitial(definition)) InitialComputed()[&definition] = computed;
 }
 
-// (SOLAR_STYLE_NEW) The value from the new engine, where it has one: false, and the old engine is asked, for what it does not work out yet.
+// The value from the new engine, where it has one: false, and the old engine is asked, for what it does not work out yet.
 bool EngineValue(dom::Element* element, const std::string& property, const std::string& pseudo, std::string& out) {
   static long long answered = 0, left = 0;
   static const bool count = std::getenv("SOLAR_STYLE_COUNT") != nullptr;
@@ -4321,7 +4321,7 @@ std::string Resolver::Compute(dom::Element* element, const std::string& property
     }
   }
   static const bool verify = std::getenv("SOLAR_STYLE_VERIFY") != nullptr;
-  static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  static const bool useNew = NewEngine();
   if (useNew && element) {
     std::string out;
     if (EngineValue(element, property, pseudo, out)) {
@@ -6168,7 +6168,7 @@ std::string StyleReader::Get(const char* property) {
     return ComputedValue(ctx_, element_, property, pseudo_);
   }
   const uint64_t now = (((dom::DocumentVersion() * 1000003 + g_styleVersion) * 1000003 + g_cacheVersion) * 1000003 + g_animationVersion) * 1000003 + dom::StateVersion();
-  static const bool useNew = std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  static const bool useNew = NewEngine();
   if (!useNew && memo_ && version_ == now && !AnimatedValuesSuppressed() && !StartingStyleFor(element_, pseudo_) &&
       (!element_->nodeDocument->animationStyleSeen || element_->nodeDocument->styleFlushedVersion == FlushVersion())) {
     const Memo& memo = *static_cast<const Memo*>(memo_.get());
@@ -6194,7 +6194,7 @@ std::string StyleReader::Get(const char* property) {
 // it is not: the answer is found in the memo of the element above (which has been read before, as styles are read from the top), without all that a declared property needs (and that the
 // ones that are not declared went through for each of a hundred and thirty properties of each style).
 bool StyleReader::FastUndeclared(const char* property, uint64_t now, std::string& out) {
-  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr || std::getenv("SOLAR_STYLE_NEW") != nullptr;
+  static const bool off = std::getenv("SOLAR_NO_FAST_UNDECLARED") != nullptr || NewEngine();
   if (off) return false;
   if (!FastInit(now)) return false;
   return FastUndeclaredFound(property, out);
