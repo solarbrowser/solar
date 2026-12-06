@@ -206,7 +206,21 @@
     // Where nothing animates the element and nothing runs on it, the engine tells from the typed style whether there is anything to do: nearly always there is not.
     const runningHere = running.get(el);
     const runHere = runningHere && runningHere.get(pseudo);
-    if (N.transitionsIdle && !(runHere && runHere.size) && N.transitionsIdle(el, pseudo || '', S.registry.has(el) ? S.touchedProperties(el, pseudo) : null)) return;
+    if (N.transitionsIdle) {
+      // (With transitions running there, the engine is told where each is going; one that has ended is seen to here, by going through the element.)
+      let ends = null;
+      if (runHere && runHere.size) {
+        ends = [];
+        for (const [property, animation] of runHere) {
+          if (!isRunning(animation)) {
+            ends = undefined;
+            break;
+          }
+          ends.push(property, S.slotOf(animation).transition.endValue);
+        }
+      }
+      if (ends !== undefined && N.transitionsIdle(el, pseudo || '', S.registry.has(el) || ends ? S.touchedProperties(el, pseudo) : null, ends)) return;
+    }
     let params = el.isConnected ? readTransitions(el, pseudo) : new Map();
     // An element with no box has no transitions, but for the one of display that takes the box away.
     if (params.size && !params.has('display') && !S.rendered(el)) params = new Map();
