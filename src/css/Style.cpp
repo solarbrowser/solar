@@ -6482,4 +6482,12 @@ std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, 
   return style::ComputedStyle::Still(mine);
 }
 
+std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element) {
+  if (!NewEngine() || g_engineAsking || !element->nodeDocument || !InDocumentTree(element)) return nullptr;
+  g_engineAsking = true;
+  std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
+  g_engineAsking = false;
+  return mine;
+}
+
 }  // namespace solar::css

@@ -477,6 +477,7 @@ tests/wpt/css/css-conditional/container-queries/transition-scrollbars.html
 tests/wpt/css/css-conditional/container-queries/transition-style-change-event-002.html
 tests/wpt/css/css-conditional/container-queries/transition-style-change-event.html
 tests/wpt/css/css-conditional/container-queries/viewport-units.html
+tests/wpt/css/css-conditional/container-queries/animation-nested-animation.html
 tests/wpt/css/css-conditional/container-rule-malformed-prelude.html
 tests/wpt/css/css-conditional/js/001.html
 tests/wpt/css/css-conditional/js/conditional-CSSGroupingRule.html

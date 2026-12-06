@@ -151,11 +151,17 @@
   // The @keyframes rule of a name, kept until the rules of the sheets (or the sheets, or the window the media queries are of) change: an element is asked about its
   // animations at every flush, and the answer was a walk over every rule of every sheet of the page.
   const keyframesKept = new WeakMap();
+  // What the rules a root has, and the window the media queries in them are of, are: another when any of them may be.
+  const stampOf = (root) => S.natives.sheets() + ':' + (root.styleSheets ? root.styleSheets.length : 0) + ':' + (root.adoptedStyleSheets ? root.adoptedStyleSheets.length : 0) + ':' + innerWidth + 'x' + innerHeight;
+  const sheetsStampFor = (el) => {
+    const root = el.getRootNode();
+    return root && typeof root === 'object' && S.natives.sheets ? stampOf(root) : '';
+  };
   const keyframesFor = (el, name) => {
     const root = el.getRootNode();
     const key = root && typeof root === 'object' ? root : null;
     if (!key || !S.natives.sheets) return keyframesWalk(el, name);
-    const stamp = S.natives.sheets() + ':' + (root.styleSheets ? root.styleSheets.length : 0) + ':' + (root.adoptedStyleSheets ? root.adoptedStyleSheets.length : 0) + ':' + innerWidth + 'x' + innerHeight;
+    const stamp = stampOf(root);
     let kept = keyframesKept.get(key);
     if (!kept || kept.stamp !== stamp) keyframesKept.set(key, (kept = { stamp, byName: new Map() }));
     if (!kept.byName.has(name)) kept.byName.set(name, keyframesWalk(el, name));
@@ -487,10 +493,13 @@
     for (const [el, mask] of work) {
       for (const [bit, pseudo] of [[1, ''], [2, 'before'], [4, 'after'], [8, 'marker']]) {
         if (!(mask & bit)) continue;
-        const entries = readAnimations(el, pseudo, true);
         let byPseudo = tracked.get(el);
         const existing = byPseudo && byPseudo.get(pseudo) ? byPseudo.get(pseudo) : [];
-        if (entries.length || existing.length) {
+        // The engine tells from the typed style whether what animation-* says is what the animations have been given: nearly always it is.
+        const idle = N.animationsIdle && N.animationsIdle(el, pseudo, existing.map((animation) => S.slotOf(animation).cssName), sheetsStampFor(el));
+        const entries = idle ? [] : readAnimations(el, pseudo, true);
+        if (idle) live.add(el);
+        else if (entries.length || existing.length) {
           if (!byPseudo) tracked.set(el, (byPseudo = new Map()));
           // The animations that stay are those of the same name, one for one in order.
           const used = new Set();
@@ -511,6 +520,7 @@
           if (byPseudo.size === 0) tracked.delete(el);
           live.add(el);
         }
+        if (!idle && N.animationsCommit) N.animationsCommit(el, pseudo);
         if (S.transitionsUpdate) S.transitionsUpdate(el, pseudo);
         live.add(el);
       }

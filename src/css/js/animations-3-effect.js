@@ -35,9 +35,16 @@
     pseudoPossible: globalThis.__solarAnimPseudoPossible,
     onWake: globalThis.__solarAnimOnWake,
     interpolable: globalThis.__solarAnimInterpolable,
+    registerExpansion: globalThis.__solarAnimRegisterExpansion,
+    transitionsIdle: globalThis.__solarAnimTransitionsIdle,
+    animationsIdle: globalThis.__solarAnimAnimationsIdle,
+    animationsCommit: globalThis.__solarAnimAnimationsCommit,
+    seen: globalThis.__solarAnimSeen,
+    seenSet: globalThis.__solarAnimSeenSet,
+    seenKeep: globalThis.__solarAnimSeenKeep,
   };
   S.natives = natives;
-  for (const name of ['__solarAnimInterpolate', '__solarAnimAdd', '__solarAnimScale', '__solarAnimSet', '__solarAnimComputed', '__solarAnimChanged', '__solarAnimCompute', '__solarAnimExpand', '__solarAnimPropertyKind', '__solarAuthorVersion', '__solarSheetsVersion', '__solarAnimOnFlush', '__solarAnimRead', '__solarAnimMentions', '__solarAnimLastRead', '__solarAnimStarting', '__solarAnimForget', '__solarAnimCandidates', '__solarAnimEpoch', '__solarAnimPseudoPossible', '__solarAnimOnWake', '__solarAnimInterpolable']) delete globalThis[name];
+  for (const name of ['__solarAnimInterpolate', '__solarAnimAdd', '__solarAnimScale', '__solarAnimSet', '__solarAnimComputed', '__solarAnimChanged', '__solarAnimCompute', '__solarAnimExpand', '__solarAnimPropertyKind', '__solarAuthorVersion', '__solarSheetsVersion', '__solarAnimOnFlush', '__solarAnimRead', '__solarAnimMentions', '__solarAnimLastRead', '__solarAnimStarting', '__solarAnimForget', '__solarAnimCandidates', '__solarAnimEpoch', '__solarAnimPseudoPossible', '__solarAnimOnWake', '__solarAnimInterpolable', '__solarAnimRegisterExpansion', '__solarAnimTransitionsIdle', '__solarAnimAnimationsIdle', '__solarAnimAnimationsCommit', '__solarAnimSeen', '__solarAnimSeenSet', '__solarAnimSeenKeep']) delete globalThis[name];
 
   // ---- Property names ----
 
@@ -528,6 +535,22 @@
       if (next !== undefined) value = next;
     }
     return value;
+  };
+
+  // The properties that effects (but not transitions) on the element hold: what a transition is not started from, and what `afterChangeValue` takes from them.
+  S.touchedProperties = (target, pseudo) => {
+    const out = [];
+    const byPseudo = registry.get(target);
+    const set = byPseudo && byPseudo.get(pseudo);
+    if (!set) return out;
+    for (const effect of set) {
+      const slot = effectSlots.get(effect);
+      if (!slot.animation || S.slotOf(slot.animation).category === 0) continue;
+      const computed = S.effectComputed(slot);
+      if (computed.progress === null) continue;
+      for (const css of computedKeyframes(slot).keys()) out.push(css);
+    }
+    return out;
   };
 
   const refreshPair = (target, pseudo) => {

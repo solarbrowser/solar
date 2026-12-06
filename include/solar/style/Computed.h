@@ -81,6 +81,8 @@ class ComputedStyle {
   bool AsksParent() const { return asksParent_; }
   // Whether it was made with the size of a container: found once, as it is made.
   bool Contained() const { return contained_; }
+  // What the animation engine made of the style once (the parameters of its transitions): kept with the style, which many elements share.
+  mutable std::shared_ptr<const void> animationMemo;
   // The computed value of a custom property as text, "" where it has none; none where it is not worked out yet.
   std::optional<std::string> CustomText(const std::string& name) const;
   // The size of the font in px, where it is known.

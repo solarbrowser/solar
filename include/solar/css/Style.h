@@ -75,6 +75,8 @@ void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& v
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo = "");
 // With the new engine (the default): the style the element (or its pseudo-element) has without what animations give; null where the engine has none to say.
 std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo);
+// ... and the style it has, what animations give included; null where the engine has none to say.
+std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element);
 // "light" or "dark": what the system colors of the element come to.
 std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element);
 

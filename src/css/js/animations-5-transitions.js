@@ -71,8 +71,7 @@
     return allNames;
   };
 
-  const expand = (name) => {
-    const lower = name.toLowerCase();
+  const expandNow = (lower) => {
     if (lower === 'all') return everyProperty();
     if (lower.startsWith('--')) return [];
     const kind = N.kind(lower);
@@ -82,6 +81,18 @@
       return pairs ? pairs.map(([n]) => n) : [];
     }
     return [];
+  };
+
+  // (What a name comes to is told to the engine once: it decides by that, for the elements nothing animates, whether anything is to be done.)
+  const told = new Set();
+  const expand = (name) => {
+    const lower = name.toLowerCase();
+    const result = expandNow(lower);
+    if (N.registerExpansion && !told.has(lower) && !lower.startsWith('--')) {
+      told.add(lower);
+      N.registerExpansion(lower, result);
+    }
+    return result;
   };
 
   // The transitions the style of the element asks for: property → { duration, delay, timing, behavior, index }.
@@ -116,7 +127,8 @@
   // ---- Starting and ending ----
 
   const running = new Map();  // element → pseudo → property → transition
-  const seen = new Map();     // element → pseudo → property → the value at the last change of style
+  // What was seen of the properties (the value at the last change of style) is kept by the engine, with the element; the elements that have some are these:
+  const seenElements = new Set();
 
   const mapIn = (outer, el, pseudo) => {
     let byPseudo = outer.get(el);
@@ -191,12 +203,16 @@
   const pseudoCandidates = ['', 'before', 'after', 'marker'];
 
   S.transitionsUpdate = (el, pseudo) => {
+    // Where nothing animates the element and nothing runs on it, the engine tells from the typed style whether there is anything to do: nearly always there is not.
+    const runningHere = running.get(el);
+    const runHere = runningHere && runningHere.get(pseudo);
+    if (N.transitionsIdle && !(runHere && runHere.size) && N.transitionsIdle(el, pseudo || '', S.registry.has(el) ? S.touchedProperties(el, pseudo) : null)) return;
     let params = el.isConnected ? readTransitions(el, pseudo) : new Map();
     // An element with no box has no transitions, but for the one of display that takes the box away.
     if (params.size && !params.has('display') && !S.rendered(el)) params = new Map();
     if (!params.size && !(running.has(el) && running.get(el).has(pseudo))) return;
     const runMap = mapIn(running, el, pseudo);
-    const seenMap = mapIn(seen, el, pseudo);
+    seenElements.add(el);
     // What has ended is no longer running.
     for (const [property, animation] of [...runMap]) {
       if (!isRunning(animation)) runMap.delete(property);
@@ -219,14 +235,17 @@
       if (after === null || after === '') continue;
       // What an animation has hold of does not change with what is declared, so there is nothing to transition from.
       if (animated && after !== N.base(el, pseudo, property)) {
-        seenMap.set(property, after);
+        N.seenSet(el, pseudo, property, after);
         continue;
       }
       const run = runMap.get(property);
       let before;
       if (run) before = S.appliedValue(el, pseudo, property);
-      if (before === undefined || before === null) before = seenMap.has(property) ? seenMap.get(property) : N.lastRead(el, pseudo, property);
-      seenMap.set(property, after);
+      if (before === undefined || before === null) {
+        const was = N.seen(el, pseudo, property);
+        before = was !== undefined ? was : N.lastRead(el, pseudo, property);
+      }
+      N.seenSet(el, pseudo, property, after);
       // No style before this one (the first, or the element had no box): the starting style, if @starting-style gives one, is what it was.
       if ((before === null || before === undefined) && !run && N.starting(el, pseudo, 'display') !== 'none') before = N.starting(el, pseudo, property);
       if (before === null || before === undefined) continue;
@@ -249,7 +268,7 @@
       runMap.set(property, startTransition(el, pseudo, property, before, after, p, run));
     }
     // A property no longer asked for has nothing to start from next time.
-    for (const property of [...seenMap.keys()]) if (!params.has(property)) seenMap.delete(property);
+    N.seenKeep(el, pseudo, [...params.keys()]);
   };
 
   // The elements a flush looks at: those with a transition running, and those that have been seen with one whose style has been made again since (the others are as they were:
@@ -268,7 +287,7 @@
       if (!epoch || processedEpoch.get(el) !== epoch) out.add(el);
     };
     for (const el of running.keys()) idle(el);
-    for (const el of seen.keys()) idle(el);
+    for (const el of seenElements) idle(el);
     for (const el of out) processedEpoch.set(el, N.epoch ? N.epoch(el) : 0);
     return out;
   };
@@ -280,7 +299,7 @@
       if (el.isConnected) continue;
       for (const runMap of byPseudo.values()) for (const animation of runMap.values()) if (isRunning(animation)) cancelTransition(animation);
       running.delete(el);
-      seen.delete(el);
+      seenElements.delete(el);
       // What was read of it before is not what it changes from when it comes back.
       if (!el.isConnected) N.forget(el);
     }

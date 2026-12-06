@@ -4,8 +4,14 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-#include <unordered_map>
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <unordered_map>
 // The natives under Web Animations (Animation, KeyframeEffect, CSS animations and transitions), which is written in script over them.
 #include "solar/css/Animation.h"
 #include "solar/css/Cssom.h"
@@ -91,6 +97,8 @@ Value Computed(Context& ctx, Value, qe::Args args, Value) {
 struct Compared {
   uint64_t serial = 0;
   std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> pseudos;
+  // The transition parameters (as TransitionsIdle found them, see there) script was last handed an element to look at, for each pseudo-element.
+  std::unordered_map<std::string, std::shared_ptr<const void>> lastParams;
 };
 std::unordered_map<const dom::Element*, Compared>& ComparedValues() {
   static std::unordered_map<const dom::Element*, Compared> compared;
@@ -129,7 +137,10 @@ Value Changed(Context& ctx, Value, qe::Args args, Value) {
   auto& compared = ComparedValues();
   if (args.size() < 3 || !qe::IsObject(args[2])) {
     const auto at = compared.find(element);
-    if (at != compared.end()) at->second.pseudos.erase(pseudo);
+    if (at != compared.end()) {
+      at->second.pseudos.erase(pseudo);
+      at->second.lastParams.erase(pseudo);
+    }
     return qe::Null();
   }
   if (compared.size() > 20000) compared.clear();
@@ -166,6 +177,377 @@ Value Changed(Context& ctx, Value, qe::Args args, Value) {
   }
   before = std::move(now);
   return out;
+}
+
+// __solarAnimSeen(element, pseudo, property): the value the property was seen at, or undefined.
+Value Seen(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (!element || args.size() < 3 || !element->rare) return qe::Undefined();
+  const auto& seen = element->rare->transitionSeen;
+  const auto byPseudo = seen.find(StringArg(ctx, args, 1));
+  if (byPseudo == seen.end()) return qe::Undefined();
+  const auto value = byPseudo->second.find(StringArg(ctx, args, 2));
+  return value == byPseudo->second.end() ? qe::Undefined() : qe::FromWtf8(ctx, value->second);
+}
+// __solarAnimSeenSet(element, pseudo, property, value)
+Value SeenSet(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (!element || args.size() < 4) return qe::Undefined();
+  element->MakeRare().transitionSeen[StringArg(ctx, args, 1)][StringArg(ctx, args, 2)] = StringArg(ctx, args, 3);
+  return qe::Undefined();
+}
+// __solarAnimSeenKeep(element, pseudo, properties): what was seen of the properties not named is let go.
+Value SeenKeep(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (!element || args.size() < 3 || !element->rare || !qe::IsObject(args[2])) return qe::Undefined();
+  auto& seen = element->rare->transitionSeen;
+  const auto byPseudo = seen.find(StringArg(ctx, args, 1));
+  if (byPseudo == seen.end()) return qe::Undefined();
+  std::set<std::string> keep;
+  const uint32_t length = qe::ToUint32(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, "length")));
+  for (uint32_t i = 0; i < length; ++i) keep.insert(qe::ToWtf8(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, std::to_string(i)))));
+  std::erase_if(byPseudo->second, [&](const auto& entry) { return !keep.count(entry.first); });
+  return qe::Undefined();
+}
+
+// ---- The transitions of an element that nothing animates and whose style has not changed them ----
+//
+// Nearly every look script's flush takes at an element finds nothing to do: nothing runs there, and none of the properties it asks transitions for is other than it was. That is told
+// here, from the typed style, in a few microseconds; only when something may be to do does script go through the element as it always did.
+
+// What script has told of how a name in transition-property comes to longhands (it works that out with its own CSSOM, once for each name): the longhands, by number. A name not
+// told of is not looked at here, and the element is left to script.
+struct Expansion {
+  bool usable = true;
+  std::vector<style::PropertyId> properties;
+};
+std::unordered_map<std::string, Expansion>& Expansions() {
+  static std::unordered_map<std::string, Expansion> expansions;
+  return expansions;
+}
+
+// __solarAnimRegisterExpansion(name, longhands): name is lower case; longhands an array of names.
+Value RegisterExpansion(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() < 2 || !qe::IsObject(args[1])) return qe::Undefined();
+  Expansion expansion;
+  const uint32_t length = qe::ToUint32(ctx, qe::Get(ctx, args[1], qe::FromWtf8(ctx, "length")));
+  for (uint32_t i = 0; i < length; ++i) {
+    const style::PropertyId id = style::PropertyIdOf(qe::ToWtf8(ctx, qe::Get(ctx, args[1], qe::FromWtf8(ctx, std::to_string(i)))));
+    if (id == style::kNoProperty) expansion.usable = false;
+    else expansion.properties.push_back(id);
+  }
+  Expansions()[StringArg(ctx, args, 0)] = std::move(expansion);
+  return qe::Undefined();
+}
+
+// What transition-property, -duration and -delay come to for a style, as far as telling whether anything can start: the longhands that are asked for (when something has a time to run
+// for), and whether display is among them. Alike for every style that asks the same, so that two can be told apart by their addresses.
+struct IdleParams {
+  std::vector<style::PropertyId> names;
+  bool hasDisplay = false;
+};
+
+std::vector<std::string> SplitTopLevel(const std::string& text) {
+  std::vector<std::string> parts;
+  int depth = 0;
+  size_t start = 0;
+  char quote = 0;
+  const auto trimmed = [&](size_t from, size_t to) {
+    while (from < to && std::isspace(static_cast<unsigned char>(text[from]))) ++from;
+    while (to > from && std::isspace(static_cast<unsigned char>(text[to - 1]))) --to;
+    return text.substr(from, to - from);
+  };
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (quote) {
+      if (c == '\\') ++i;
+      else if (c == quote) quote = 0;
+    } else if (c == '"' || c == '\'') {
+      quote = c;
+    } else if (c == '(') {
+      ++depth;
+    } else if (c == ')') {
+      --depth;
+    } else if (c == ',' && depth == 0) {
+      parts.push_back(trimmed(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push_back(trimmed(start, text.size()));
+  return parts;
+}
+
+// A time as script's parseTime has it: a number and ms or s, and nothing else (zero for anything else).
+double ParseTimeMs(const std::string& raw) {
+  size_t a = 0, b = raw.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+  const std::string text = raw.substr(a, b - a);
+  size_t i = 0;
+  if (i < text.size() && (text[i] == '+' || text[i] == '-')) ++i;
+  const size_t digitsAt = i;
+  while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+  const size_t whole = i - digitsAt;
+  size_t fraction = 0;
+  if (i < text.size() && text[i] == '.') {
+    ++i;
+    const size_t from = i;
+    while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+    fraction = i - from;
+    if (whole == 0 && fraction == 0) return 0;
+  } else if (whole == 0) {
+    return 0;
+  }
+  if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
+    size_t k = i + 1;
+    if (k < text.size() && (text[k] == '+' || text[k] == '-')) ++k;
+    const size_t from = k;
+    while (k < text.size() && std::isdigit(static_cast<unsigned char>(text[k]))) ++k;
+    if (k > from) i = k;
+  }
+  const std::string unit = text.substr(i);
+  if (unit != "ms" && unit != "s") return 0;
+  const double value = std::strtod(text.substr(0, i).c_str(), nullptr);
+  return unit == "s" ? value * 1000 : value;
+}
+
+std::vector<std::string> ListOf(const style::ComputedStyle& style, style::PropertyId property) {
+  const std::optional<style::Value> value = style.Get(property);
+  if (!value) return {};
+  const std::string text = value->Text();
+  if (text.empty()) return {};
+  return SplitTopLevel(text);
+}
+
+// Null where script has not told how a name comes to longhands (or the style does not say), which is not to be taken for "no transitions".
+std::shared_ptr<const IdleParams> IdleParamsOf(const style::ComputedStyle& style) {
+  if (style.animationMemo) return std::static_pointer_cast<const IdleParams>(style.animationMemo);
+  static const style::PropertyId durationId = style::PropertyIdOf("transition-duration"), delayId = style::PropertyIdOf("transition-delay"), propertyId = style::PropertyIdOf("transition-property"),
+                                 displayId = style::PropertyIdOf("display");
+  const auto none = [] {
+    static const std::shared_ptr<const IdleParams> empty = std::make_shared<const IdleParams>();
+    return empty;
+  };
+  const std::vector<std::string> durations = ListOf(style, durationId), delays = ListOf(style, delayId);
+  const auto at = [](const std::vector<std::string>& list, size_t i, const char* fallback) { return list.empty() ? std::string(fallback) : list[i % list.size()]; };
+  const size_t count = std::max(durations.size(), delays.size());
+  bool timed = false;
+  for (size_t i = 0; i < count; ++i) timed = timed || ParseTimeMs(at(durations, i, "0s")) + ParseTimeMs(at(delays, i, "0s")) > 0;
+  std::shared_ptr<const IdleParams> result;
+  if (!timed) {
+    result = none();
+  } else {
+    const std::vector<std::string> properties = ListOf(style, propertyId);
+    std::string first = properties.empty() ? std::string() : properties[0];
+    for (char& c : first) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (properties.empty() || (properties.size() == 1 && first == "none")) {
+      result = none();
+    } else {
+      IdleParams made;
+      for (std::string name : properties) {
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (name.rfind("--", 0) == 0) continue;
+        const auto found = Expansions().find(name);
+        if (found == Expansions().end() || !found->second.usable) return nullptr;
+        made.names.insert(made.names.end(), found->second.properties.begin(), found->second.properties.end());
+      }
+      std::sort(made.names.begin(), made.names.end());
+      made.names.erase(std::unique(made.names.begin(), made.names.end()), made.names.end());
+      made.hasDisplay = std::binary_search(made.names.begin(), made.names.end(), displayId);
+      // (Alike are one: the address says so.)
+      static std::map<std::vector<style::PropertyId>, std::shared_ptr<const IdleParams>> interned;
+      auto& slot = interned[made.names];
+      if (!slot) slot = std::make_shared<const IdleParams>(std::move(made));
+      result = slot;
+    }
+  }
+  style.animationMemo = result;
+  return result;
+}
+
+// Whether the element has a box at all: none of the elements it is in, itself included, has display none (what script's `rendered` asks). Null where the engine has no style for one.
+std::optional<bool> HasBox(dom::Element* element) {
+  static const style::PropertyId displayId = style::PropertyIdOf("display");
+  for (dom::Node* node = element; node && node->IsElement();) {
+    dom::Element* here = static_cast<dom::Element*>(node);
+    const std::shared_ptr<const style::ComputedStyle> style = ElementStyleOf(here);
+    if (!style) return std::nullopt;
+    const std::optional<style::Value> display = style->Get(displayId);
+    if (!display) return std::nullopt;
+    if (display->Text() == "none") return false;
+    dom::Node* up = dom::ParentOf(here);
+    if (up && up->IsElement()) node = up;
+    else if (up && up->IsFragment() && static_cast<dom::DocumentFragment*>(up)->isShadowRoot) node = static_cast<dom::DocumentFragment*>(up)->host;
+    else node = nullptr;
+  }
+  return true;
+}
+
+// __solarAnimTransitionsIdle(element, pseudo, touched): true when there is nothing for the transitions of the element (or its pseudo-element) to do, and script can leave it. Script
+// asks only where no transition runs on the pair. `touched` is null where nothing animates the element, else the names of the properties that animations have hold of (what a transition
+// is not started from). False is "go through it": a property may have another value than it was compared with, the style says too little, or this is the first look.
+Value TransitionsIdle(Context& ctx, Value, qe::Args args, Value) {
+  static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr;
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (off || !element || args.size() < 2) return qe::FromBool(false);
+  // (An element that is not in the document has no transitions.)
+  if (!dom::ShadowIncludingRoot(element)->IsDocument()) return qe::FromBool(true);
+  const std::string pseudo = StringArg(ctx, args, 1);
+  const bool animated = args.size() > 2 && qe::IsObject(args[2]);
+  NoStyleFlush noFlush;
+  const std::shared_ptr<const style::ComputedStyle> style = StillStyleOf(element, pseudo);
+  if (!style) return qe::FromBool(false);
+  const std::shared_ptr<const IdleParams> params = IdleParamsOf(*style);
+  if (!params) return qe::FromBool(false);
+  if (params->names.empty()) return qe::FromBool(true);
+  if (!params->hasDisplay) {
+    const std::optional<bool> box = HasBox(element);
+    if (!box) return qe::FromBool(false);
+    if (!*box) return qe::FromBool(true);
+  }
+  auto& compared = ComparedValues();
+  if (animated) {
+    // Where animations are about, every property is looked at at every flush, against what was seen of it (nothing is kept of the comparison by hashes). Nothing to do when none of them
+    // is one an animation has hold of, and each is as it was seen.
+    std::set<std::string> touched;
+    const uint32_t count = qe::ToUint32(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, "length")));
+    for (uint32_t i = 0; i < count; ++i) touched.insert(qe::ToWtf8(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, std::to_string(i)))));
+    if (!element->rare) return qe::FromBool(false);
+    const auto seenByPseudo = element->rare->transitionSeen.find(pseudo);
+    if (seenByPseudo == element->rare->transitionSeen.end()) return qe::FromBool(false);
+    for (const style::PropertyId id : params->names) {
+      const std::string& name = style::Definition(id).name;
+      if (touched.count(name)) return qe::FromBool(false);
+      const std::optional<style::Value> value = style->Get(id);
+      if (!value) return qe::FromBool(false);
+      const std::string text = value->Text();
+      if (text.empty()) continue;
+      const auto before = seenByPseudo->second.find(name);
+      if (before == seenByPseudo->second.end() || before->second != text) return qe::FromBool(false);
+    }
+    // (What script does at the end of its pass: what is seen of a property no longer asked for is let go, and what was kept for the comparison.)
+    std::erase_if(seenByPseudo->second, [&](const auto& entry) {
+      const style::PropertyId id = style::PropertyIdOf(entry.first);
+      return id == style::kNoProperty || !std::binary_search(params->names.begin(), params->names.end(), id);
+    });
+    const auto kept = compared.find(element);
+    if (kept != compared.end()) {
+      kept->second.pseudos.erase(pseudo);
+      kept->second.lastParams.erase(pseudo);
+    }
+    return qe::FromBool(true);
+  }
+  const auto found = compared.find(element);
+  if (found == compared.end() || found->second.serial != element->serial) {
+    // (The first look: script goes through it, and says what it was given.)
+    if (compared.size() > 20000) compared.clear();
+    Compared& kept = compared[element];
+    if (kept.serial != element->serial) kept = {element->serial, {}, {}};
+    kept.lastParams[pseudo] = params;
+    return qe::FromBool(false);
+  }
+  Compared& kept = found->second;
+  const auto before = kept.pseudos.find(pseudo);
+  const auto last = kept.lastParams.find(pseudo);
+  const bool same = before != kept.pseudos.end() && last != kept.lastParams.end() && last->second == params;
+  bool unchanged = same;
+  for (size_t i = 0; unchanged && i < params->names.size(); ++i) {
+    const style::PropertyId id = params->names[i];
+    const std::optional<style::Value> value = style->Get(id);
+    if (!value) {
+      unchanged = false;
+      break;
+    }
+    const auto was = before->second.find(style::Definition(id).name);
+    unchanged = was != before->second.end() && was->second == HashOfValue(*value);
+  }
+  if (!unchanged) kept.lastParams[pseudo] = params;
+  return qe::FromBool(unchanged);
+}
+
+// ---- The animations of an element whose style has not changed them ----
+
+std::string UnquoteName(const std::string& text) {
+  if (text.size() >= 2 && (text[0] == '"' || text[0] == '\'')) {
+    std::string out;
+    for (size_t i = 1; i + 1 < text.size(); ++i) {
+      if (text[i] == '\\' && i + 2 < text.size()) ++i;
+      out += text[i];
+    }
+    return out;
+  }
+  return text;
+}
+
+// __solarAnimAnimationsIdle(element, pseudo, trackedNames, stamp): true when there is nothing for the animations of the element (or its pseudo-element) to do: what animation-* says
+// comes to the animations it has (by name, in order), and says what it said when they were last given it, and the sheets (`stamp`) are as they were. False is "go through it"
+// (and what is found is to be had in hand by __solarAnimAnimationsCommit once it is done).
+Value AnimationsIdle(Context& ctx, Value, qe::Args args, Value) {
+  static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr;
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (off || !element || args.size() < 4 || !qe::IsObject(args[2])) return qe::FromBool(false);
+  const std::string pseudo = StringArg(ctx, args, 1);
+  std::vector<std::string> tracked;
+  const uint32_t trackedCount = qe::ToUint32(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, "length")));
+  for (uint32_t i = 0; i < trackedCount; ++i) tracked.push_back(qe::ToWtf8(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, std::to_string(i)))));
+  NoStyleFlush noFlush;
+  const std::shared_ptr<const style::ComputedStyle> style = StillStyleOf(element, pseudo);
+  if (!style) return qe::FromBool(false);
+  static const char* const kLists[] = {"animation-name", "animation-duration", "animation-timing-function", "animation-delay-start", "animation-delay-end",
+                                       "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-composition"};
+  static const std::vector<style::PropertyId> ids = [] {
+    std::vector<style::PropertyId> out;
+    for (const char* name : kLists) out.push_back(style::PropertyIdOf(name));
+    return out;
+  }();
+  for (const style::PropertyId id : ids) {
+    if (id == style::kNoProperty) return qe::FromBool(false);
+  }
+  const std::vector<std::string> names = ListOf(*style, ids[0]);
+  std::vector<std::string> entries;
+  for (const std::string& raw : names) {
+    std::string lower = raw;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower != "none") entries.push_back(UnquoteName(raw));
+  }
+  if (!entries.empty()) {
+    // (An element that is not in the document, or has no box, has no animations.)
+    if (!dom::ShadowIncludingRoot(element)->IsDocument()) {
+      entries.clear();
+    } else {
+      const std::optional<bool> box = HasBox(element);
+      if (!box) return qe::FromBool(false);
+      if (!*box) entries.clear();
+    }
+  }
+  if (entries.empty()) return qe::FromBool(tracked.empty());
+  if (entries != tracked) return qe::FromBool(false);
+  std::string snapshot;
+  for (const style::PropertyId id : ids) {
+    const std::optional<style::Value> value = style->Get(id);
+    if (!value) return qe::FromBool(false);
+    snapshot += value->Text();
+    snapshot += '\x1f';
+  }
+  snapshot += StringArg(ctx, args, 3);
+  if (element->rare) {
+    const auto seen = element->rare->animationSeen.find(pseudo);
+    if (seen != element->rare->animationSeen.end() && seen->second == snapshot) return qe::FromBool(true);
+  }
+  element->MakeRare().animationPending[pseudo] = std::move(snapshot);
+  return qe::FromBool(false);
+}
+
+// __solarAnimAnimationsCommit(element, pseudo): script has given the animations what animation-* said when it was last found not to be what they were given.
+Value AnimationsCommit(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (!element || !element->rare || args.size() < 2) return qe::Undefined();
+  const std::string pseudo = StringArg(ctx, args, 1);
+  const auto pending = element->rare->animationPending.find(pseudo);
+  if (pending == element->rare->animationPending.end()) return qe::Undefined();
+  element->rare->animationSeen[pseudo] = std::move(pending->second);
+  element->rare->animationPending.erase(pending);
+  return qe::Undefined();
 }
 
 // __solarAnimCompute(element, pseudo, property, text): the computed value the property would have for the element if it were declared as
@@ -227,7 +609,12 @@ Value Starting(Context& ctx, Value, qe::Args args, Value) {
 // __solarAnimForget(element): what script read of the element is not what it changes from any more (it has left the document).
 Value Forget(Context&, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
-  if (element && element->rare) element->rare->lastRead.clear();
+  if (element && element->rare) {
+    element->rare->lastRead.clear();
+    element->rare->transitionSeen.clear();
+    element->rare->animationSeen.clear();
+    element->rare->animationPending.clear();
+  }
   if (element) ComparedValues().erase(element);
   return qe::Undefined();
 }
@@ -399,6 +786,13 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimSet", Set, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimComputed", Computed, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimChanged", Changed, 3);
+  qe::DefineGlobalFunction(ctx, "__solarAnimRegisterExpansion", RegisterExpansion, 2);
+  qe::DefineGlobalFunction(ctx, "__solarAnimTransitionsIdle", TransitionsIdle, 3);
+  qe::DefineGlobalFunction(ctx, "__solarAnimAnimationsIdle", AnimationsIdle, 4);
+  qe::DefineGlobalFunction(ctx, "__solarAnimAnimationsCommit", AnimationsCommit, 2);
+  qe::DefineGlobalFunction(ctx, "__solarAnimSeen", Seen, 3);
+  qe::DefineGlobalFunction(ctx, "__solarAnimSeenSet", SeenSet, 4);
+  qe::DefineGlobalFunction(ctx, "__solarAnimSeenKeep", SeenKeep, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimExpand", Expand, 2);
   qe::DefineGlobalFunction(ctx, "__solarAnimCompute", Compute, 4);
   qe::DefineGlobalFunction(ctx, "__solarAnimOnFlush", OnFlush, 1);

@@ -404,6 +404,10 @@ struct Element : Node {
     std::map<std::string, std::map<std::string, std::string>> animatedValues, committedAnimatedValues;
     // The computed values script last read (pseudo-element name → property → value): the style from before a change, for transitions.
     std::map<std::string, std::map<std::string, std::string>> lastRead;
+    // The values the transitions of the element were last seen to be at (pseudo-element name -> property -> value): what a change of style is a change from.
+    std::map<std::string, std::map<std::string, std::string>> transitionSeen;
+    // What the animations of the element (pseudo-element name -> a text of what animation-* said and of the sheets) were last given, and what they are about to be.
+    std::map<std::string, std::string> animationSeen, animationPending;
     std::vector<AttrChange> attrLog;
     // A form control's state: what script's side made of it last (pending), and as committed.
     std::shared_ptr<const ControlState> control, committedControl;
