@@ -91,6 +91,12 @@ bool SameForChildren(const ComputedStyle& a, const ComputedStyle& b) {
          AlikeForChildren(a.FromAnimations(), b.FromAnimations(), [](const Animated& x, const Animated& y) { return SameValue(x.value, y.value); });
 }
 
+// ... and for the style without what animations give.
+bool SameStillForChildren(const ComputedStyle& a, const ComputedStyle& b) {
+  return SameOutside(a.MadeIn(), b.MadeIn()) && SameCustoms(a, b) &&
+         AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared); });
+}
+
 // Whether the two are made of the same, but for the parent.
 bool SameMaking(const ComputedStyle& a, const ComputedStyle& b) {
   return SameOutside(a.MadeIn(), b.MadeIn()) &&
@@ -415,6 +421,23 @@ uint64_t Engine::Ensure(dom::Element* element) {
   const uint64_t above = from ? SlotOf(from)->forChildren : 0;
   const bool parentCounts = !slot->computed || slot->taken != above || (slot->computed->Parent() != parent && (slot->computed->AsksParent() || !parent || !slot->computed->Parent()));
   bool forChildren = !slot->computed || parentCounts;
+  // The style without what animations give is what the animation engine goes by (an animated element has another style at every frame). It is another when none was made before, what is
+  // declared or comes from outside is another, or what it inherits is; who asked to be told is told then. Only kept while someone asks.
+  const bool telling = static_cast<bool>(sink_);
+  const std::shared_ptr<const ComputedStyle> was = telling ? slot->computed : nullptr;
+  const uint64_t aboveStill = from ? SlotOf(from)->stillForChildren : 0;
+  bool stillSettled = false, stillThis = false, stillKids = false;
+  const auto settleStill = [&] {
+    if (stillSettled || !telling) return;
+    stillSettled = true;
+    const bool parentOther = slot->stillTaken != aboveStill;
+    stillThis = !was || parentOther || (slot->computed != was && !SameMaking(*was, *slot->computed));
+    stillKids = !was || parentOther || (slot->computed != was && !SameStillForChildren(*was, *slot->computed));
+    slot->stillTaken = aboveStill;
+    if (stillThis) slot->stillEpoch = ++epochs_;
+    if (stillKids) slot->stillForChildren = epochs_;
+    if (stillThis) sink_(element, std::string());
+  };
   // (An animation that gave a custom property and no longer does leaves it in the style: the cascade is asked again.)
   if (!slot->computed || slot->always || slot->matched < std::max({reached, keyed, slot->self}) || (slot->animations != animations && !slot->computed->CustomWinners().empty())) {
     bool asked = false;
@@ -423,6 +446,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
     bool changed = differs || parentCounts;
     forChildren = forChildren || (differs && !SameForChildren(*slot->computed, *made));
     if (changed || slot->computed->Parent() != parent) slot->computed = std::move(made);
+    settleStill();
     slot->always = asked;
     slot->matched = clock_;
     // (A class can change what is made for a pseudo-element and nothing of the element: those that were made are made again, to be told.)
@@ -438,6 +462,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
       context.pseudoElement = &kept.name;
       std::shared_ptr<const ComputedStyle> now = Match(element, context, slot->computed);
       const bool other = forChildren || !SameMaking(*kept.computed, *now);
+      if (telling && (stillKids || !SameMaking(*kept.computed, *now))) sink_(element, kept.name);
       if (other || kept.computed->Parent() != slot->computed) kept.computed = std::move(now);
       changed = changed || other;
     }
@@ -456,10 +481,12 @@ uint64_t Engine::Ensure(dom::Element* element) {
       std::shared_ptr<const ComputedStyle> made = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string(), &asked);
       forChildren = forChildren || !SameForChildren(*slot->computed, *made);
       slot->computed = std::move(made);
+      settleStill();
       slot->always = slot->always || asked;
       Changed(element, *slot);
     }
   }
+  settleStill();
   slot->animations = animations;
   slot->outside = outsideNumber_;
   slot->taken = above;
@@ -578,6 +605,14 @@ void Engine::Recalc(dom::Element* root) {
   }
   recalced_ = stamps_;  // (what the pass itself stamped is done with)
   recalcing_ = false;
+}
+
+uint64_t Engine::StillEpochOf(dom::Element* element) {
+  if (element->nodeDocument) {
+    if (dom::Element* root = element->nodeDocument->DocumentElement()) Recalc(root);
+  }
+  StyleOf(element);
+  return SlotOf(element)->stillEpoch;
 }
 
 // The number layout keeps what it made of the element by: another when its style is.

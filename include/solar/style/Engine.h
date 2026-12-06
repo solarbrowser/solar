@@ -35,6 +35,8 @@ struct ElementStyleSlot {
   uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
   uint64_t outside = 0;  // which of what came from outside the style was made with
   uint64_t forChildren = 0;  // another number each time what children take from the style is another
+  // The same two, for the style without what animations give: they are what the animation engine goes by, as the style of an animated element is another at every frame.
+  uint64_t stillEpoch = 0, stillForChildren = 0, stillTaken = 0;
   uint64_t taken = 0;        // the parent's, as the style was made
   uint64_t stamped = 0;  // when something under it, or its children, was last stamped
   uint64_t dirty = 0;    // when something in it was last stamped: where the pass before layout has to go
@@ -83,6 +85,11 @@ class Engine {
   // (Good until the engine is told of a change, or asked again.)
   const std::shared_ptr<const ComputedStyle>& StyleOf(dom::Element* element);
   uint64_t EpochOf(dom::Element* element);
+  // The number the style of the element has without what animations give: another only when the declared style, what it comes from outside, or what it inherits is.
+  uint64_t StillEpochOf(dom::Element* element);
+  // Told, for each element (and its pseudo-element, named; "" for the element itself) whose style without animations came out another: the first style counts. Null: nobody is told.
+  using ChangeSink = std::function<void(dom::Element*, const std::string& pseudo)>;
+  void SetChangeSink(ChangeSink sink) { sink_ = std::move(sink); }
   // Brings every style there is up to date: what layout looks at before it goes by the numbers, as it does not go where nothing says to.
   void Recalc(dom::Element* root);
   // False where no rule can give ::before or ::after of the element a content: it has no box, and nothing is matched to find that out.
@@ -135,6 +142,7 @@ class Engine {
   const RuleSet* Rules(dom::Node* tree, bool host);
 
   Sources sources_;
+  ChangeSink sink_;
   // The filters of an element and those above it, one for each step of the way last gone down; good while nothing has changed.
   const AncestorFilter& FilterAbove(const dom::Element* element);
   std::vector<std::pair<const dom::Element*, AncestorFilter>> filters_;
