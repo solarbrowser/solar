@@ -3231,6 +3231,17 @@ style::Engine& DocumentEngine(dom::Element* element) {
     const MediaEnvironment media = EnvironmentFor(document);
     out.viewportWidth = media.width;
     out.viewportHeight = media.height;
+    // (The room the scrollbars and the gutter of the viewport take is not for the lengths in viewport units: what the root and the body say of them is read from the engine's styles.)
+    if (const auto engine = DocumentEngines().find(document); engine != DocumentEngines().end()) {
+      style::Engine& own = *engine->second;
+      double horizontal = 0;
+      const double vertical = ViewportScrollbarsUncached(document, [&](dom::Element* e, const char* name) {
+        const std::optional<style::Value> value = own.StyleOf(e)->Get(style::PropertyIdOf(name));
+        return value ? value->Text() : std::string();
+      }, horizontal, nullptr);
+      out.viewportWidth -= vertical;
+      out.viewportHeight -= horizontal;
+    }
     // (The list is made once for each change of the rules: it walks every sheet.)
     static std::map<const dom::Document*, std::pair<uint64_t, std::shared_ptr<const std::map<std::string, RegisteredProperty>>>> lists;
     auto& entry = lists[document];

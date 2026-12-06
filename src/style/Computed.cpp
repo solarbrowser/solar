@@ -354,7 +354,8 @@ std::optional<css::ComponentValues> ComputedStyle::Typed(const css::RegisteredPr
   }
   css::ValueMatch match;
   if (!css::MatchSyntax(registration.matcherSyntax, css::Trimmed(tokens), match, &context)) return std::nullopt;
-  return std::move(match.normalized);
+  // (The tokens of a length worked out keep the text they were written with: another property that takes the value through var() is given it as it is written out.)
+  return css::ParseComponentValues(css::SerializeValue(match.normalized));
 }
 
 std::optional<css::ComponentValues> ComputedStyle::Substitute(const css::ComponentValues& tokens, std::vector<std::string>& visiting, bool& unknown) const {

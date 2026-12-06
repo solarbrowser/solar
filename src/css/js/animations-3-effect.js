@@ -607,6 +607,7 @@
   // interpolation, a string and a call into the engine.)
   const UNPAINTED = new Set(['stroke-dasharray', 'stroke-dashoffset']);
   const nextDue = new WeakMap();  // target → key → the time it is next worked out at
+  const seenEpoch = new WeakMap();  // target → key → the style epoch of the target when it was last looked at
   const onlyUnpainted = (target, key) => {
     const set = registry.get(target) && registry.get(target).get(key);
     if (!set || !set.size) return false;
@@ -628,7 +629,13 @@
           let times = nextDue.get(target);
           if (!times) nextDue.set(target, (times = new Map()));
           const now = S.now();
-          if ((times.get(key) || 0) > now) continue;
+          // (One whose style is another since, in em or a percentage say, is worked out at once: what asks for it is told what it is.)
+          let seen = seenEpoch.get(target);
+          if (!seen) seenEpoch.set(target, (seen = new Map()));
+          const epoch = natives.epoch(target);
+          const styleChanged = seen.get(key) !== epoch;
+          seen.set(key, epoch);
+          if ((times.get(key) || 0) > now && !styleChanged) continue;
           times.set(key, now + 250);
         }
         refreshPair(target, key ? '::' + key : null);

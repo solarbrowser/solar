@@ -540,6 +540,8 @@ const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* elemen
 
 void Engine::Changed(dom::Element* element, ElementStyleSlot& slot) {
   slot.epoch = ++epochs_;
+  // (What the root and the body say of their scrollbars is part of what comes from outside: the room they take is not for lengths in viewport units.)
+  if (!Above(element) || element->IsHtml("body")) outsideStale_ = true;
   // (As a change of the tree under them tells those above: layout goes down to it without making them again. It may be asking from a committed view, which is told too.)
   for (dom::Element* up = Above(element); up; up = Above(up)) {
     ++up->subtreeVersion;
