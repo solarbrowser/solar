@@ -364,10 +364,12 @@ uint64_t g_committedStateVersion = 1;
 }  // namespace
 
 void CommitPending() {
+  std::vector<Node*>& list = DirtyLinks();
+  // (Nothing waits to be committed, and no version has moved since the last time: the view is as it was, and no one is told it is another.)
+  const bool anything = !list.empty() || g_committedDocumentVersion != g_documentVersion || g_committedStructureVersion != g_structureVersion || g_committedStateVersion != g_stateVersion;
   g_committedDocumentVersion = g_documentVersion;
   g_committedStructureVersion = g_structureVersion;
   g_committedStateVersion = g_stateVersion;
-  std::vector<Node*>& list = DirtyLinks();
   for (Node* node : list) {
     if (!node) continue;  // (it died before this: see ~Node)
     const uint8_t mask = node->pendingMask;
@@ -417,7 +419,7 @@ void CommitPending() {
     }
   }
   list.clear();
-  if (g_commitHook) g_commitHook();
+  if (anything && g_commitHook) g_commitHook();
 }
 
 namespace {
