@@ -167,7 +167,12 @@
     if (!kept.byName.has(name)) kept.byName.set(name, keyframesWalk(el, name));
     return kept.byName.get(name);
   };
+  // The engine finds the rule among those it has collected from the sheets; script walks them itself where it cannot.
   const keyframesWalk = (el, name) => {
+    const found = N.keyframes ? N.keyframes(el, name) : undefined;
+    return found === undefined ? keyframesWalkByHand(el, name) : found;
+  };
+  const keyframesWalkByHand = (el, name) => {
     let root = el.getRootNode();
     const found = [];
     const layers = new Map();

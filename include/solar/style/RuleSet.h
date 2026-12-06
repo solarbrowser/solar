@@ -49,6 +49,11 @@ class RuleSet {
   // may not be changed (`own`: nothing else holds it) or none of it is left.
   enum class Update : uint8_t { Same, Changed, Other };
   Update Refresh(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, bool own);
+  // The @keyframes rule that a name is of: the last of the highest layer (what script's walk of the sheets found by hand, for every animation it made). Null where there is none.
+  const css::CssRule* Keyframes(const std::string& name) const {
+    const auto found = keyframes_.find(name);
+    return found == keyframes_.end() ? nullptr : found->second.rule;
+  }
   // Whether it is being gone through just now (a container's question comes back to the rules).
   bool InUse() const { return matching_ != 0; }
   // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it. `above`, where it is given,
@@ -119,6 +124,13 @@ class RuleSet {
 
   const css::MediaEnvironment* media_ = nullptr;  // (while the sheets are walked)
   bool signingOnly_ = false;
+  struct KeyframesWinner {
+    const css::CssRule* rule = nullptr;
+    int layer = 0;
+    uint32_t order = 0;
+  };
+  std::unordered_map<std::string, KeyframesWinner> keyframes_;  // by name
+  uint32_t keyframesSeen_ = 0;
   uint32_t keep_ = 0, seen_ = 0;  // (while the sheets are walked) the rules that are there already, and those come to
   mutable int matching_ = 0;
   struct Matching {

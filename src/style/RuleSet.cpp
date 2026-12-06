@@ -88,7 +88,11 @@ RuleSet::Update RuleSet::Refresh(const std::vector<css::CssStyleSheet*>& sheets,
   const std::vector<Entry>& is = *now.signature_;
   size_t same = 0;
   while (same < was.size() && same < is.size() && was[same].id == is[same].id) ++same;
-  if (same == was.size() && same == is.size()) return Update::Same;
+  if (same == was.size() && same == is.size()) {
+    // (The signature is of the style rules: what the sheets say of @keyframes is taken as it is now.)
+    keyframes_ = std::move(now.keyframes_);
+    return Update::Same;
+  }
   // (A rule is kept whole or not at all.)
   const uint32_t keep = std::min(same < was.size() ? signedBy_[same] : static_cast<uint32_t>(rules_.size()), same < is.size() ? now.signedBy_[same] : static_cast<uint32_t>(now.rules_.size()));
   if (!own || matching_ || !keep) return Update::Other;
@@ -148,6 +152,8 @@ void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::Me
   layers.Rank();
   groups_.clear();
   seen_ = 0;
+  keyframes_.clear();
+  keyframesSeen_ = 0;
   // (What the selectors that went looked at stays among the features: a change is taken for more than it is, now and then.)
   if (!keep_) {
     rules_.clear();
@@ -226,6 +232,14 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         layers.Name(inside.layerName);
         inside.layer = layerBase_ + layers.RankOf(inside.layerName);
         Walk(rule->rules, inside, layers);
+        break;
+      }
+      case css::RuleKind::Keyframes: {
+        if (layers.naming) break;
+        KeyframesWinner& winner = keyframes_[std::string(rule->name())];
+        const uint32_t order = ++keyframesSeen_;
+        // (A later layer wins, an unlayered rule over a layered one, and a later rule over an earlier.)
+        if (!winner.rule || place.layer > winner.layer || (place.layer == winner.layer && order > winner.order)) winner = {rule, place.layer, order};
         break;
       }
       case css::RuleKind::LayerStatement: {

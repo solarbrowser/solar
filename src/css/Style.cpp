@@ -6482,6 +6482,16 @@ std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, 
   return style::ComputedStyle::Still(mine);
 }
 
+const CssRule* KeyframesRuleOf(dom::Node* tree, const std::string& name, bool& found) {
+  found = false;
+  if (!NewEngine() || g_engineAsking || !tree) return nullptr;
+  dom::Document* document = tree->IsDocument() ? static_cast<dom::Document*>(tree) : tree->nodeDocument;
+  if (!document || !document->context) return nullptr;
+  found = true;
+  const style::RuleSet* set = EngineRules(tree, false, document->context, EnvironmentFor(document));
+  return set ? set->Keyframes(name) : nullptr;
+}
+
 std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element) {
   if (!NewEngine() || g_engineAsking || !element->nodeDocument || !InDocumentTree(element)) return nullptr;
   g_engineAsking = true;

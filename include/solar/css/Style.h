@@ -21,6 +21,7 @@ class ComputedStyle;
 }
 
 namespace solar::css {
+struct CssRule;
 
 // The computed value of a longhand property for an element, as getComputedStyle answers: empty for an element that is not
 // in a document, or a property that has no such value.
@@ -77,6 +78,8 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
 std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo);
 // ... and the style it has, what animations give included; null where the engine has none to say.
 std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element);
+// The @keyframes rule of the name in the style sheets of the tree (a document, or a shadow root): null where there is none, and `found` false where the new engine is not the one asked.
+const CssRule* KeyframesRuleOf(dom::Node* tree, const std::string& name, bool& found);
 // "light" or "dark": what the system colors of the element come to.
 std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element);
 

@@ -550,6 +550,21 @@ Value AnimationsCommit(Context& ctx, Value, qe::Args args, Value) {
   return qe::Undefined();
 }
 
+// __solarAnimKeyframes(element, name): the @keyframes rule of the name in the style sheets of the tree the element is in (the rule, or null), or undefined where script is to look for it itself.
+Value Keyframes(Context& ctx, Value, qe::Args args, Value) {
+  static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr;
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (off || !element || args.size() < 2) return qe::Undefined();
+  dom::Node* top = element;
+  while (dom::Node* up = dom::ParentOf(top)) top = up;
+  // (The root a node has: a document or a shadow root has style sheets, a tree that is not in either has none.)
+  if (!top->IsDocument() && !(top->IsFragment() && static_cast<dom::DocumentFragment*>(top)->isShadowRoot)) return qe::Null();
+  bool found = false;
+  const CssRule* rule = KeyframesRuleOf(top, StringArg(ctx, args, 1), found);
+  if (!found) return qe::Undefined();
+  return rule ? qe::FromObject(const_cast<CssRule*>(rule)) : qe::Null();
+}
+
 // __solarAnimCompute(element, pseudo, property, text): the computed value the property would have for the element if it were declared as
 // the text (em and var() worked out against the element), without what animations give.
 Value Compute(Context& ctx, Value, qe::Args args, Value) {
@@ -790,6 +805,7 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimTransitionsIdle", TransitionsIdle, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimAnimationsIdle", AnimationsIdle, 4);
   qe::DefineGlobalFunction(ctx, "__solarAnimAnimationsCommit", AnimationsCommit, 2);
+  qe::DefineGlobalFunction(ctx, "__solarAnimKeyframes", Keyframes, 2);
   qe::DefineGlobalFunction(ctx, "__solarAnimSeen", Seen, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimSeenSet", SeenSet, 4);
   qe::DefineGlobalFunction(ctx, "__solarAnimSeenKeep", SeenKeep, 3);
