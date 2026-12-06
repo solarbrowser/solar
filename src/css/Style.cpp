@@ -6459,3 +6459,16 @@ const bool g_stateHookInstalled = [] {
 
 }  // namespace
 }  // namespace solar::css
+
+namespace solar::css {
+
+std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo) {
+  if (!NewEngine() || g_engineAsking || !element->nodeDocument || !InDocumentTree(element) || StartingStyleFor(element, pseudo)) return nullptr;
+  g_engineAsking = true;
+  style::Engine& engine = DocumentEngine(element);
+  std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+  g_engineAsking = false;
+  return style::ComputedStyle::Still(mine);
+}
+
+}  // namespace solar::css

@@ -12,6 +12,7 @@
 #include "solar/css/Shorthands.h"
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
+#include "solar/style/Computed.h"
 
 namespace solar::css {
 
@@ -96,6 +97,28 @@ std::unordered_map<const dom::Element*, Compared>& ComparedValues() {
   return compared;
 }
 
+uint64_t HashOfValue(const style::Value& value) {
+  uint64_t h = 14695981039346656037ull;
+  const auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  mix(static_cast<uint64_t>(value.kind) + 1);
+  switch (value.kind) {
+    case style::Value::Kind::Keyword:
+    case style::Value::Kind::Wide: mix(value.keyword); break;
+    case style::Value::Kind::Number:
+    case style::Value::Kind::Percentage: mix(std::hash<double>()(value.number)); break;
+    case style::Value::Kind::Dimension:
+      mix(static_cast<uint64_t>(value.unit));
+      mix(std::hash<double>()(value.number));
+      break;
+    case style::Value::Kind::Color:
+      mix(value.rgba);
+      mix(std::hash<double>()(value.number));
+      break;
+    default: mix(std::hash<std::string>()(value.Text())); break;
+  }
+  return h;
+}
+
 // __solarAnimChanged(element, pseudo, properties): those of the properties that are not what they were at the last call (all of them the first time), and what was kept
 // is theirs from here. Without properties, what was kept is let go. (An element with "transition: all" has five hundred of them, nearly all as they were at every change of
 // its style: each was two calls from the script.)
@@ -115,6 +138,7 @@ Value Changed(Context& ctx, Value, qe::Args args, Value) {
   std::unordered_map<std::string, uint64_t>& before = kept.pseudos[pseudo];
   std::unordered_map<std::string, uint64_t> now;
   NoStyleFlush noFlush;
+  const std::shared_ptr<const style::ComputedStyle> style = StillStyleOf(element, pseudo);
   Value out = qe::NewArray(ctx);
   const uint32_t length = qe::ToUint32(ctx, qe::Get(ctx, args[2], qe::FromWtf8(ctx, "length")));
   for (uint32_t i = 0; i < length; ++i) {
@@ -125,7 +149,17 @@ Value Changed(Context& ctx, Value, qe::Args args, Value) {
       qe::ArrayPush(ctx, out, name);
       continue;
     }
-    const uint64_t hash = std::hash<std::string>()(ValueWithoutAnimations(ctx, element, property, pseudo));
+    uint64_t hash = 0;
+    bool typed = false;
+    if (style) {
+      // (The value as the engine has it, as it is: no text is made of it, but of what is not typed yet.)
+      const style::PropertyId id = style::PropertyIdOf(property);
+      if (const std::optional<style::Value> value = id == style::kNoProperty ? std::nullopt : style->Get(id)) {
+        hash = HashOfValue(*value);
+        typed = true;
+      }
+    }
+    if (!typed) hash = std::hash<std::string>()(ValueWithoutAnimations(ctx, element, property, pseudo));
     const auto was = before.find(property);
     if (was == before.end() || was->second != hash) qe::ArrayPush(ctx, out, name);
     now.emplace(property, hash);

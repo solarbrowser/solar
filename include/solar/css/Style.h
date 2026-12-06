@@ -73,6 +73,8 @@ struct ViewportAuto {
 };
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos = nullptr);
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo = "");
+// With SOLAR_STYLE_NEW: the style the element (or its pseudo-element) has without what animations give; null where the engine has none to say.
+std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo);
 // "light" or "dark": what the system colors of the element come to.
 std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element);
 

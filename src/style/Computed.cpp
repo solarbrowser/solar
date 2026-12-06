@@ -80,8 +80,8 @@ struct Uses {
 
 bool Plain(const css::ComponentValues& values) {
   return std::all_of(values.begin(), values.end(), [](const css::ComponentValue& value) {
-    // (A position is kept as a group with no name.)
-    if (value.kind == css::ComponentValue::Kind::Function && value.name.empty()) return Plain(value.children);
+    // (A position is kept as a group whose name is the one byte 1.)
+    if (value.kind == css::ComponentValue::Kind::Function && (value.name.empty() || value.name == "\x01")) return Plain(value.children);
     if (value.kind != css::ComponentValue::Kind::Token) return false;
     const css::Token::Type type = value.token.type;
     return type == css::Token::Type::Percentage || type == css::Token::Type::Whitespace || type == css::Token::Type::Comma || (type == css::Token::Type::Dimension && value.token.value == "px");
