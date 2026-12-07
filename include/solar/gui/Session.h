@@ -138,6 +138,13 @@ class Session {
   void MoveTab(uint32_t tab, size_t index);
   // A tab is pinned (kept small at the start of the tabs, for what is always at hand) or not.
   void PinTab(uint32_t tab, bool pinned);
+  // A tab is put in a group (0: a new one; negative: out of its group). The tabs of a group are side by side.
+  void GroupTab(uint32_t tab, int group);
+  void EditGroup(uint32_t group, const std::string& name, int color);
+  void ToggleGroup(uint32_t group);
+  void Ungroup(uint32_t group);
+  void CloseGroup(uint32_t group);
+  void DuplicateTab(uint32_t tab);
   // Whether the interface draws the window's own buttons (the system's bar is not there), and whether the window is maximized: the interface is told.
   void SetWindowFlags(bool controls, bool maximized);
   // The browser's interface: its renderer is started (`geometry` is the size it is told first, a Resize message's bytes) and told the state of the browser as it changes. It is not a page of

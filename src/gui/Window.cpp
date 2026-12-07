@@ -61,7 +61,7 @@ struct View {
 // Where the window may be taken hold of to be moved, and its edges to be resized, when the system's bar is not there: the interface says which part of the strip of the tabs is empty.
 struct HitState {
   std::mutex mutex;
-  int dragLeft = 0, dragRight = 0, dragBottom = kTabStripHeight;
+  int dragLeft = 0, dragRight = 0, dragTop = 0, dragBottom = kTabStripHeight;
   bool borderless = false, maximized = false, fullscreen = false;
 };
 HitState g_hit;
@@ -83,7 +83,7 @@ SDL_HitTestResult HitTest(SDL_Window* window, const SDL_Point* point, void*) {
     if (left) return SDL_HITTEST_RESIZE_LEFT;
     if (right) return SDL_HITTEST_RESIZE_RIGHT;
   }
-  if (!g_hit.fullscreen && point->y < g_hit.dragBottom && point->x >= g_hit.dragLeft && point->x < g_hit.dragRight) return SDL_HITTEST_DRAGGABLE;
+  if (!g_hit.fullscreen && point->y >= g_hit.dragTop && point->y < g_hit.dragBottom && point->x >= g_hit.dragLeft && point->x < g_hit.dragRight) return SDL_HITTEST_DRAGGABLE;
   return SDL_HITTEST_NORMAL;
 }
 
@@ -208,11 +208,22 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   float dropX = 0, dropY = 0;
   int overlayLeft = 0, overlayRight = 0;  // where it is, across the window (none: all of it, as a menu is)
   bool overlayFull = false;  // all the way down, however tall the window is
-  // Where the tabs are: along the top (the bar is the top of the window, 88 points), or in a column at the side (the bar of the address is 48 points high at the top, and the column 240 wide at the left; the
-  // picture of the interface is then the whole window, clear where the page is).
-  const auto layoutOf = [](const std::string& name) { return name == "sidebar" ? 2 : name == "side" ? 1 : 0; };
-  int layout = layoutOf(Settings::Instance().Get("tabs"));  // 0: the tabs along the top, 1: in a column with the bar at the top, 2: everything in the column
-  bool sideTabs = layout != 0;  // (the interface has the whole window)
+  // Where the page goes is what the interface's own style says (--page-top and the three others): the tabs may be along any side. These are what it is taken
+  // to be until it has said so. With only a bar at the top the interface's picture is that strip; with anything else it is the whole window, clear where the page is.
+  const auto layoutOf = [](const std::string& name) { return name == "sidebar" ? 2 : name == "side" ? 1 : name == "bottom" ? 3 : 0; };
+  int layout = layoutOf(Settings::Instance().Get("tabs"));  // 0: the tabs along the top, 1: in a column with the bar at the top, 2: everything in the column, 3: along the bottom
+  struct Insets {
+    int top = 0, right = 0, bottom = 0, left = 0;
+  };
+  const auto usualInsets = [](int which) {
+    const bool atRight = Settings::Instance().Get("tabSide") == "right";
+    if (which == 0) return Insets{kChromeHeight, 0, 0, 0};
+    if (which == 3) return Insets{kChromeHeight - kTabStripHeight, 0, kTabStripHeight, 0};
+    const int column = which == 1 ? kSideWidth : kSidebarWidth;
+    return Insets{which == 1 ? kToolbarHeight : 0, atRight ? column : 0, 0, atRight ? 0 : column};
+  };
+  Insets insets = usualInsets(layout);
+  bool wholeWindow = layout != 0;
   const bool noBar = std::getenv("SOLAR_NO_CHROME") != nullptr;
   // (The window has no bar of the system's by default; the interface draws the buttons of the window then. SOLAR_SYSTEM_TITLE=1 gives it the system's.)
   const bool borderless = (SDL_GetWindowFlags(window) & SDL_WINDOW_BORDERLESS) != 0;
@@ -232,10 +243,13 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
 
   // The height of the bar in pixels (what it is in points, at the density of the window).
   const auto chromeVisible = [&] { return !fullscreen && !noBar; };
-  const auto barPoints = [&] { return !chromeVisible() ? 0 : layout == 0 ? kChromeHeight : layout == 1 ? kToolbarHeight : 0; };
-  const auto leftPoints = [&] { return !chromeVisible() ? 0 : layout == 1 ? kSideWidth : layout == 2 ? kSidebarWidth : 0; };
-  const auto barPixels = [&] { return static_cast<int>(std::lround(barPoints() * SDL_GetWindowPixelDensity(window))); };
-  const auto leftPixels = [&] { return static_cast<int>(std::lround(leftPoints() * SDL_GetWindowPixelDensity(window))); };
+  const auto barPoints = [&] { return chromeVisible() ? insets.top : 0; };
+  const auto leftPoints = [&] { return chromeVisible() ? insets.left : 0; };
+  const auto rightPoints = [&] { return chromeVisible() ? insets.right : 0; };
+  const auto bottomPoints = [&] { return chromeVisible() ? insets.bottom : 0; };
+  const auto inPixels = [&](int points) { return static_cast<int>(std::lround(points * SDL_GetWindowPixelDensity(window))); };
+  const auto barPixels = [&] { return inPixels(barPoints()); };
+  const auto leftPixels = [&] { return inPixels(leftPoints()); };
   // The colours: the user's choice, and for "system" the system's own (SDL asks the desktop: the portal on Linux, the settings of Windows and of macOS).
   const auto dark = [] {
     const std::string theme = Settings::Instance().Get("theme");
@@ -248,13 +262,14 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     SDL_GetWindowSize(window, &w, &h);
     SDL_GetWindowSizeInPixels(window, &pw, &ph);
     const float density = SDL_GetWindowPixelDensity(window);
-    if (overlayFull) overlay = std::max(0, h - kChromeHeight);
+    if (overlayFull) overlay = std::max(0, h - insets.top);
     Writer out;
-    if (sideTabs) {
+    if (wholeWindow) {
       wire::Write(out, wire::Geometry{w, std::max(1, h), pw, std::max(1, ph), density, dark(), reducedMotion()});
     } else {
       const int extra = barPoints() > 0 ? overlay : 0;
-      wire::Write(out, wire::Geometry{w, kChromeHeight + extra, pw, static_cast<int>(std::lround((kChromeHeight + extra) * density)), density, dark(), reducedMotion()});
+      const int tall = std::max(1, insets.top + extra);
+      wire::Write(out, wire::Geometry{w, tall, pw, static_cast<int>(std::lround(tall * density)), density, dark(), reducedMotion()});
     }
     return out.bytes();
   };
@@ -268,12 +283,13 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     const int bar = std::min(barPixels(), outH), left = std::min(leftPixels(), outW);
     const bool showChrome = chromeVisible();
     if (texture) {
-      const SDL_FRect page{static_cast<float>(left), static_cast<float>(bar), static_cast<float>(outW - left), static_cast<float>(outH - bar)};
+      const int right = inPixels(rightPoints()), bottom = inPixels(bottomPoints());
+      const SDL_FRect page{static_cast<float>(left), static_cast<float>(bar), static_cast<float>(std::max(1, outW - left - right)), static_cast<float>(std::max(1, outH - bar - bottom))};
       SDL_RenderTexture(renderer, texture, nullptr, &page);
     }
     if (barTexture && showChrome) {
       // (The interface's picture is as large as the interface was told it is: laid over the window from its corner.)
-      const float height = sideTabs ? static_cast<float>(outH) : barTextureW > 0 ? static_cast<float>(barTextureH) * static_cast<float>(outW) / static_cast<float>(barTextureW) : static_cast<float>(bar);
+      const float height = wholeWindow ? static_cast<float>(outH) : barTextureW > 0 ? static_cast<float>(barTextureH) * static_cast<float>(outW) / static_cast<float>(barTextureW) : static_cast<float>(bar);
       const SDL_FRect top{0, 0, static_cast<float>(outW), height};
       SDL_RenderTexture(renderer, barTexture, nullptr, &top);
     }
@@ -289,7 +305,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     const float density = SDL_GetWindowPixelDensity(window);
     const int bar = barPixels(), barPts = barPoints(), left = leftPixels(), leftPts = leftPoints();
     Writer out;
-    wire::Write(out, wire::Geometry{std::max(1, w - leftPts), std::max(1, h - barPts), std::max(1, pw - left), std::max(1, ph - bar), density, dark(), reducedMotion()});
+    wire::Write(out, wire::Geometry{std::max(1, w - leftPts - rightPoints()), std::max(1, h - barPts - bottomPoints()), std::max(1, pw - left - inPixels(rightPoints())), std::max(1, ph - bar - inPixels(bottomPoints())),
+                                    density, dark(), reducedMotion()});
     session.Broadcast(wire::ToRenderer::Resize, out.bytes());
     session.SendChrome(wire::ToRenderer::Resize, chromeGeometry());
   };
@@ -711,6 +728,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         if (fromNewTab) {
           // The page of a new tab may read and change how it looks, and go where the user asks.
           if (verb == "ready") {
+            session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().UserStyleJson());
             session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().ShortcutsJson());
             session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
             if (const std::string picture = Library::PictureAddress(Settings::Instance().Get("ntPicture")); !picture.empty()) session.Send(message.host, wire::ToRenderer::UiState, "{\"picture\":\"" + picture + "\"}");
@@ -748,6 +766,19 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().HistoryJson());
           } else if (verb == "bookmarks") {
             session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().BookmarksJson());
+          } else if (verb == "customize") {
+            session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().CustomizeJson());
+          } else if (verb == "css") {
+            Settings::SetUserStyle(rest);
+            session.SendChrome(wire::ToRenderer::UiState, Settings::Instance().UserStyleJson());
+          } else if (verb == "export-ui") {
+            ExportInterface();
+          } else if (verb == "reload-ui") {
+            if (!noBar) {
+              if (barTexture) SDL_DestroyTexture(barTexture);
+              barTexture = nullptr;
+              session.OpenChrome(chromeGeometry(), chromeAddress());
+            }
           } else if (verb == "permissions") {
             session.Send(message.host, wire::ToRenderer::UiState, session.PermissionsJson());
           } else if (verb == "unpermit") {
@@ -782,7 +813,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
               if (rest.rfind("blockAds\t", 0) == 0) session.Broadcast(wire::ToRenderer::Blocking, Settings::Instance().Get("blockAds") == "on" ? "\x01" : std::string(1, '\0'));
               // The tabs are moved to the other layout at once: another interface is started for it, and the pages are told how large they are now.
               // The colours too: the pages and the interface are told (they are given the size again, with the colours the user wants).
-              if (rest.rfind("colors\t", 0) == 0) session.PushState();
+              if (rest.rfind("colors\t", 0) == 0 || rest.rfind("tabSide\t", 0) == 0) session.PushState();
               if (rest.rfind("zoom\t", 0) == 0) session.DefaultZoomChanged();
               if (rest.rfind("restore\t", 0) == 0) session.PushState();
               if (rest.rfind("theme\t", 0) == 0 || rest.rfind("reduceMotion\t", 0) == 0) {
@@ -790,9 +821,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
                 present();
               }
               const int wantLayout = layoutOf(Settings::Instance().Get("tabs"));
-              if (wantLayout != layout) {
+              if (wantLayout != layout || rest.rfind("customUi\t", 0) == 0) {
                 layout = wantLayout;
-                sideTabs = layout != 0;
+                insets = usualInsets(layout);
+                wholeWindow = layout != 0;
                 overlay = 0;
                 overlayFull = false;
                 barFocused = false;
@@ -850,6 +882,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           }
         }
         else if (verb == "ready") {
+          session.SendChrome(wire::ToRenderer::UiState, Settings::Instance().UserStyleJson());
           session.PushState();
           session.SendChrome(wire::ToRenderer::UiState, Settings::Instance().Json());
         } else if (verb == "settings") session.ShowPage(kSettingsAddress);
@@ -863,7 +896,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           overlayFull = rest.starts_with("full");
           int w = 0, h = 0;
           SDL_GetWindowSize(window, &w, &h);
-          const int wanted = overlayFull ? std::max(0, h - kChromeHeight) : std::clamp(std::atoi(rest.c_str()), 0, 600);
+          const int wanted = overlayFull ? std::max(0, h - insets.top) : std::clamp(std::atoi(rest.c_str()), 0, 600);
           int left = 0, right = 0;
           const size_t first = rest.find('\t');
           if (first != std::string::npos) std::sscanf(rest.c_str() + first + 1, "%d\t%d", &left, &right);
@@ -872,7 +905,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           if (wanted != overlay) {
             overlay = wanted;
             barFocused = wanted > 0;
-            if (!sideTabs) sendGeometry();
+            if (!wholeWindow) sendGeometry();
           }
         }
         else if (verb == "drm") session.CloseDrmNotice(rest == "never");
@@ -913,13 +946,49 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           if (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(window);
           else SDL_MaximizeWindow(window);
         } else if (verb == "quit") running = false;
-        else if (verb == "drag") {
-          int left = 0, right = 0, bottom = kTabStripHeight;
-          if (std::sscanf(rest.c_str(), "%d,%d,%d", &left, &right, &bottom) >= 2) {
+        else if (verb == "insets") {
+          Insets asked;
+          if (std::sscanf(rest.c_str(), "%d,%d,%d,%d", &asked.top, &asked.right, &asked.bottom, &asked.left) == 4) {
+            // (Bounded, so that a style of the user's cannot leave no page.)
+            asked = {std::clamp(asked.top, 0, 240), std::clamp(asked.right, 0, 600), std::clamp(asked.bottom, 0, 240), std::clamp(asked.left, 0, 600)};
+            if (asked.top != insets.top || asked.right != insets.right || asked.bottom != insets.bottom || asked.left != insets.left) {
+              insets = asked;
+              const bool whole = insets.left || insets.right || insets.bottom;
+              if (whole != wholeWindow) {
+                wholeWindow = whole;
+                if (barTexture) SDL_DestroyTexture(barTexture);
+                barTexture = nullptr;
+              }
+              sendGeometry();
+              present();
+            }
+          }
+        } else if (verb == "group") {
+          // group \t what \t number [\t ..]
+          std::vector<std::string> part(1);
+          for (const char c : rest) {
+            if (c == '\t') part.emplace_back();
+            else part.back() += c;
+          }
+          const int number = part.size() > 1 ? std::atoi(part[1].c_str()) : 0;
+          if (number > 0) {
+            const uint32_t id = static_cast<uint32_t>(number);
+            if (part[0] == "tab" && part.size() > 2) session.GroupTab(id, std::atoi(part[2].c_str()));
+            else if (part[0] == "edit" && part.size() > 3) session.EditGroup(id, part[3], std::atoi(part[2].c_str()));
+            else if (part[0] == "toggle") session.ToggleGroup(id);
+            else if (part[0] == "ungroup") session.Ungroup(id);
+            else if (part[0] == "close") session.CloseGroup(id);
+          }
+        } else if (verb == "duplicate") {
+          if (const int number = std::atoi(rest.c_str()); number > 0) session.DuplicateTab(static_cast<uint32_t>(number));
+        } else if (verb == "drag") {
+          int left = 0, right = 0, bottom = kTabStripHeight, top = 0;
+          if (std::sscanf(rest.c_str(), "%d,%d,%d,%d", &left, &right, &bottom, &top) >= 2) {
             std::lock_guard<std::mutex> lock(g_hit.mutex);
             g_hit.dragLeft = left;
             g_hit.dragRight = right;
-            g_hit.dragBottom = std::clamp(bottom, 0, 200);
+            g_hit.dragTop = std::max(0, top);
+            g_hit.dragBottom = std::max(0, bottom);
           }
         }
         break;
@@ -1342,19 +1411,21 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       if (forward) {
         uint32_t target = session.current();
         const float barPts = static_cast<float>(barPoints()), leftPts = static_cast<float>(leftPoints());
-        const float barExtent = barPts > 0 ? barPts + (sideTabs ? 0.0f : static_cast<float>(overlay)) : 0;
+        const float barExtent = barPts > 0 ? barPts + (wholeWindow ? 0.0f : static_cast<float>(overlay)) : 0;
         const bool mouse = input.kind == wire::Input::Kind::FileOver || input.kind == wire::Input::Kind::Motion || input.kind == wire::Input::Kind::ButtonDown || input.kind == wire::Input::Kind::ButtonUp || input.kind == wire::Input::Kind::Wheel;
         if (mouse) {
           // The bar is the top of the window and the page the rest (its y starts under the bar); a button that went down in one keeps what follows until it is up.
           const float y = input.kind == wire::Input::Kind::Wheel ? input.yrel : input.y;
           const float x = input.kind == wire::Input::Kind::Wheel ? input.xrel : input.x;
           // (With the tabs at the side the interface also has the column at the left, and the whole window while a menu is open.)
-          bool inBar = y < barExtent || x < leftPts;
+          int windowW = 0, windowH = 0;
+          SDL_GetWindowSize(window, &windowW, &windowH);
+          bool inBar = y < barExtent || x < leftPts || (rightPoints() > 0 && x >= windowW - rightPoints()) || (bottomPoints() > 0 && y >= windowH - bottomPoints());
           if (overlay > 0) {
             // What comes down over the page (a menu) has all the window with the tabs at the side, or the band under the bar along the top; what has a place of its own (the find box) has that place.
             const float bottom = barPts + static_cast<float>(overlay);
             if (overlayRight > overlayLeft) inBar = inBar || (y < bottom && x >= overlayLeft && x < overlayRight);
-            else inBar = inBar || sideTabs || y < bottom;
+            else inBar = inBar || wholeWindow || y < bottom;
           }
           // (A pointer that is locked is the page's wherever it is: it moves without a place, and what it would be over, the interface or a page of another tab, is not asked.)
           const int side = pointerLocked ? 2 : capture ? capture : (inBar ? 1 : 2);
@@ -1398,6 +1469,18 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             if (!noBar && !fullscreen) {
               barFocused = true;
               session.SendChrome(wire::ToRenderer::UiState, "{\"focusAddress\":true}");
+            }
+            forward = false;
+          } else if (ctrl && (input.mod & SDL_KMOD_SHIFT) && input.key == SDLK_U) {
+            // The way back when the user's own styles or files have left the interface unusable.
+            Settings::Instance().Set("customUi", Settings::Instance().Get("customUi") == "on" ? "off" : "on");
+            if (!noBar) {
+              insets = usualInsets(layout);
+              wholeWindow = layout != 0;
+              if (barTexture) SDL_DestroyTexture(barTexture);
+              barTexture = nullptr;
+              session.OpenChrome(chromeGeometry(), chromeAddress());
+              sendGeometry();
             }
             forward = false;
           } else if (ctrl && input.key == SDLK_H) {

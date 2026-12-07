@@ -16,6 +16,7 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; color: var(--text); font: 14px/1.45 system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif; }
   body { display: flex; background: var(--bg); }
   button { appearance: none; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; outline: 1px solid transparent; box-sizing: border-box; cursor: default; }
@@ -35,7 +36,7 @@
   h1 { margin: 0; font-size: 21px; font-weight: 600; }
   .lead { margin: 3px 0 22px; color: var(--dim); font-size: 13px; }
   h3 { margin: 22px 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
-  h3:first-of-type { margin-top: 0; }
+  .lead + h3, #historylist h3:first-child { margin-top: 0; }
   .card { background: var(--card); border: 1px solid var(--edge); border-radius: 12px; }
   .card + .card { margin-top: 12px; }
   .row { display: flex; align-items: center; gap: 24px; min-height: 58px; padding: 11px 16px; }
@@ -64,6 +65,50 @@
   .act:hover { background: var(--pick-strong); }
   .act.sure { border-color: #d93a3a; background: #d93a3a; color: #fff; }
 
+  textarea { display: block; width: 100%; height: 180px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 10px; background: var(--card); color: var(--text); font: 12.5px/1.5 monospace; resize: none; outline: 1px solid transparent; }
+  textarea:focus { border-color: var(--accent); }
+  .actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+  .actions .note { margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #folderpath { word-break: break-all; }
+  /* The editor: a small picture of the browser, whose parts are dragged and clicked. */
+  #pv { display: flex; height: 236px; border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; -webkit-user-select: none; user-select: none;
+        --pv-strip: #e4e7ee; --pv-bar: #f3f4f7; --pv-field: #e6e8ee; --pv-text: #1d2026; --pv-icon: #3d4351; }
+  @media (prefers-color-scheme: dark) { #pv { --pv-strip: #15171c; --pv-bar: #22252d; --pv-field: #30343e; --pv-text: #e8eaf0; --pv-icon: #c9ced9; } }
+  #pv .col { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+  #pv .strip { display: flex; align-items: flex-end; gap: 2px; flex: none; padding: 0 8px; background: var(--pv-strip); }
+  #pv .strip.below { align-items: flex-start; }
+  #pv .side { display: flex; flex-direction: column; flex: none; gap: 3px; padding: 8px; background: var(--pv-strip); }
+  #pv .tab { display: flex; align-items: center; flex: none; padding: 0 10px; color: var(--pv-text); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  #pv .tab.on { background: var(--pv-bar); }
+  #pv .bar { display: flex; align-items: center; flex: none; gap: 3px; padding: 0 8px; background: var(--pv-bar); }
+  #pv .side .bar { flex-wrap: wrap; padding: 0; background: transparent; }
+  #pv .pvpage { flex: 1; min-height: 0; background: var(--card); }
+  .item-button, .item-field { flex: none; display: flex; align-items: center; justify-content: center; }
+  #pv .item-button { color: var(--pv-icon); }
+  #pv .item-button:hover { background: var(--pick-strong); }
+  #pv .item-button svg { width: 18px; height: 18px; }
+  #pv .item-field { flex: 1; min-width: 60px; justify-content: flex-start; margin: 0 4px; padding: 0 10px; background: var(--pv-field); color: var(--pv-text); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  #pv .picked { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #pv .moving, #trayitems .moving { opacity: 0.4; }
+  #tray { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 8px 0 12px; padding: 6px 14px; border: 1px dashed var(--off); border-radius: 12px; -webkit-user-select: none; user-select: none; }
+  #tray .what { flex: none; color: var(--dim); font-size: 12.5px; }
+  #trayitems { display: flex; flex-wrap: wrap; gap: 6px; }
+  #trayitems .chip { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border: 1px solid var(--edge); border-radius: 8px; background: var(--card); font-size: 12.5px; }
+  #trayitems .chip svg { width: 16px; height: 16px; color: var(--dim); }
+  #inspector .empty { padding: 18px 16px; color: var(--dim); font-size: 13px; }
+  .slide { display: flex; align-items: center; gap: 12px; }
+  .slider { position: relative; width: 200px; height: 22px; }
+  .slider .track { position: absolute; left: 0; right: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--off); }
+  .slider .fill { position: absolute; left: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--accent); }
+  .slider .knob { position: absolute; top: 3px; width: 16px; height: 16px; margin-left: -8px; border: 2px solid var(--accent); border-radius: 8px; background: var(--card); }
+  .slide .number { width: 44px; text-align: right; color: var(--dim); font-size: 12.5px; }
+  .colors { display: flex; gap: 7px; }
+  .colors button { width: 22px; height: 22px; border: 1px solid var(--off); border-radius: 11px; }
+  .colors button.none { background: var(--field); color: var(--dim); font-size: 11px; text-align: center; }
+  .colors button.on { box-shadow: 0 0 0 2px var(--accent); }
+  #advancedtoggle { display: flex; align-items: center; gap: 6px; margin: 24px 0 12px; color: var(--dim); font-size: 13px; font-weight: 600; }
+  #advancedtoggle svg { width: 18px; height: 18px; }
+  #advancedtoggle.open svg { transform: rotate(90deg); }
   .search { width: 100%; margin-bottom: 14px; }
   input[type=text].search { width: 100%; height: 34px; background: var(--card); }
   .list { padding: 5px; }
@@ -88,6 +133,7 @@
 <nav>
   <h2>Settings</h2>
   <button class="entry on" data-page="appearance">{{icon:tune}}<span>Appearance</span></button>
+  <button class="entry" data-page="customize">{{icon:code}}<span>Customize</span></button>
   <button class="entry" data-page="search">{{icon:search}}<span>Search</span></button>
   <button class="entry" data-page="startup">{{icon:home}}<span>On startup</span></button>
   <button class="entry" data-page="downloads">{{icon:tray-download}}<span>Downloads</span></button>
@@ -101,12 +147,21 @@
   <button class="entry" data-page="bookmarks">{{icon:star-outline}}<span>Bookmarks</span></button>
   <button class="entry" data-page="about">{{icon:information-outline}}<span>About</span></button>
 </nav>
+<template id="i-back">{{icon:chevron-left}}</template>
+<template id="i-forward">{{icon:chevron-right}}</template>
+<template id="i-reload">{{icon:refresh}}</template>
+<template id="i-home">{{icon:home}}</template>
+<template id="i-bookmarks">{{icon:star}}</template>
+<template id="i-history">{{icon:history}}</template>
+<template id="i-downloads">{{icon:tray-download}}</template>
+<template id="i-settings">{{icon:settings}}</template>
+<template id="i-menu">{{icon:hamburger-menu}}</template>
 <template id="cross">{{icon:close}}</template>
 <template id="globe">{{icon:public}}</template>
 <main>
   <section class="page" id="appearance">
     <h1>Appearance</h1>
-    <p class="lead">How the browser looks and where its tabs are.</p>
+    <p class="lead">The colors of the browser. Its shape is under Customize.</p>
     <h3>Colors</h3>
     <div class="card">
       <div class="row">
@@ -129,16 +184,54 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <section class="page" id="customize" hidden>
+    <h1>Customize</h1>
+    <p class="lead">Drag the buttons where you want them. Click a part to change its shape. The browser follows as you go.</p>
+    <div id="pv"></div>
+    <div id="tray"><span class="what">Not shown</span><div id="trayitems"></div></div>
+    <div class="card" id="inspector"></div>
+    <div class="actions"><button class="act" id="resetdesign">Reset the design</button></div>
     <h3>Layout</h3>
     <div class="card">
       <div class="row">
-        <div class="label"><b>Tabs</b><span>Along the top, in a column at the side, or a sidebar with the address too.</span></div>
+        <div class="label"><b>Tabs</b><span>Along the top or the bottom, in a column, or a sidebar with the address too.</span></div>
         <div class="control segmented" id="tabs">
           <button data-value="top">Top</button>
+          <button data-value="bottom">Bottom</button>
           <button data-value="side">Side</button>
           <button data-value="sidebar">Sidebar</button>
         </div>
       </div>
+      <div class="row" id="siderow">
+        <div class="label"><b>Side</b><span>Which side the column is at.</span></div>
+        <div class="control segmented" id="tabSide">
+          <button data-value="left">Left</button>
+          <button data-value="right">Right</button>
+        </div>
+      </div>
+    </div>
+    <button id="advancedtoggle">{{icon:chevron-right}}<span>Advanced</span></button>
+    <div id="advanced" hidden>
+      <div class="card">
+        <div class="row">
+          <div class="label"><b>Use my styles and files</b><span>Ctrl+Shift+U turns this off and on, if a change leaves the browser unusable.</span></div>
+          <div class="control"><button class="switch" id="customui" role="switch"><span class="knob"></span></button></div>
+        </div>
+      </div>
+      <h3>Style sheet</h3>
+      <textarea id="css" spellcheck="false" autocomplete="off" placeholder=".tab { font-weight: 600; }"></textarea>
+      <div class="actions"><button class="act" id="applycss">Apply</button><span class="note" id="csspath"></span></div>
+      <h3>Whole interface</h3>
+      <div class="card">
+        <div class="row">
+          <div class="label"><b>Your own HTML</b><span id="folderpath"></span></div>
+          <button class="act" id="exportui">Copy the files there</button>
+          <button class="act" id="reloadui">Reload</button>
+        </div>
+      </div>
+      <p class="note">A file in that folder replaces the browser's own. Delete it to go back. The variables --page-top, --page-right, --page-bottom and --page-left say where the web page is drawn.</p>
     </div>
   </section>
 
@@ -285,19 +378,220 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+{{include:design}}
   const send = (text) => { if (typeof __solarUiSend === "function") __solarUiSend(text); };
   const set = (key, value) => send("set\t" + key + "\t" + value);
   let values = {};
   let history = [], icons = {};
 
+  // ---- The editor of the interface ----
+  let design = {}, picked = "", moving = null, sliding = null, saveTimer = 0;
+  const layoutName = () => (values.tabs === "side" || values.tabs === "sidebar" ? values.tabs : "top");
+  const save = () => {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    set("design", Object.keys(design).length ? JSON.stringify(design) : "");
+  };
+  const saveSoon = () => { if (!saveTimer) saveTimer = setTimeout(save, 80); };
+  const itemsNow = () => (design.items || solarDesign.USUAL).slice();
+  const amount = (key) => (design[key] !== undefined ? design[key] : solarDesign.usual(key, layoutName()));
+  const element = (tag, className, parent) => { const e = document.createElement(tag); e.className = className; if (parent) parent.appendChild(e); return e; };
+
+  const drawPreview = () => {
+    const pv = $("pv"), layout = layoutName(), bottom = values.tabs === "bottom";
+    pv.textContent = "";
+    // (The colours chosen, and a text that can be read on them, as the browser itself does it.)
+    const ground = design.barColor || design.stripColor;
+    const dim = ground && (parseInt(ground.slice(1, 3), 16) * 299 + parseInt(ground.slice(3, 5), 16) * 587 + parseInt(ground.slice(5, 7), 16) * 114) / 1000 < 128;
+    const colors = [];
+    if (design.stripColor) colors.push("--pv-strip:" + design.stripColor);
+    if (design.barColor) colors.push("--pv-bar:" + design.barColor);
+    if (design.fieldColor) colors.push("--pv-field:" + design.fieldColor);
+    else if (design.barColor) colors.push("--pv-field:" + (dim ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.06)"));
+    if (ground) colors.push("--pv-text:" + (dim ? "#eceef4" : "#1d2026"), "--pv-icon:" + (dim ? "#d6dae4" : "#3d4351"));
+    pv.setAttribute("style", colors.join(";"));
+
+    const tabs = (box) => {
+      for (const [name, on] of [["Example", true], ["New tab", false]]) {
+        const tab = element("div", "tab" + (on ? " on" : "") + (picked === "tab" ? " picked" : ""), box);
+        tab.dataset.part = "tab";
+        tab.textContent = name;
+        const r = amount("tabRadius");
+        if (layout === "top") tab.setAttribute("style", "width:" + Math.round(amount("tabWidth") * 0.7) + "px;height:" + (amount("stripHeight") - 6) + "px;border-radius:" + (bottom ? "0 0 " + r + "px " + r + "px" : r + "px " + r + "px 0 0"));
+        else tab.setAttribute("style", "height:" + Math.min(40, amount("tabHeight")) + "px;border-radius:" + r + "px");
+      }
+    };
+    const bar = (box) => {
+      const row = element("div", "bar" + (picked === "bar" ? " picked" : ""), box);
+      row.dataset.part = "bar";
+      if (layout !== "sidebar") row.setAttribute("style", "height:" + amount("barHeight") + "px");
+      for (const id of itemsNow()) {
+        const field = id === "field";
+        const item = element("div", (field ? "item-field" : "item-button") + (picked === id ? " picked" : "") + (moving && moving.id === id ? " moving" : ""), row);
+        item.dataset.item = id;
+        item.title = solarDesign.ITEMS[id].name;
+        if (field) {
+          item.textContent = "example.com";
+          item.setAttribute("style", "height:" + amount("fieldHeight") + "px;border-radius:" + amount("fieldRadius") + "px");
+        } else {
+          item.innerHTML = $("i-" + id).innerHTML;
+          const size = layout === "sidebar" ? Math.min(28, amount("buttonSize")) : amount("buttonSize");
+          item.setAttribute("style", "width:" + size + "px;height:" + size + "px;border-radius:" + amount("buttonRadius") + "px");
+        }
+      }
+    };
+    const page = (box) => element("div", "pvpage", box);
+
+    if (layout === "top") {
+      const col = element("div", "col", pv);
+      const strip = () => {
+        const s = element("div", "strip" + (bottom ? " below" : "") + (picked === "strip" ? " picked" : ""), col);
+        s.dataset.part = "strip";
+        s.setAttribute("style", "height:" + amount("stripHeight") + "px");
+        tabs(s);
+      };
+      if (bottom) { bar(col); page(col); strip(); } else { strip(); bar(col); page(col); }
+    } else {
+      const column = () => {
+        const s = element("div", "side" + (picked === "column" ? " picked" : ""), pv);
+        s.dataset.part = "column";
+        s.setAttribute("style", "width:" + Math.round(amount("sideWidth") * (layout === "sidebar" ? 0.9 : 0.75)) + "px");
+        if (layout === "sidebar") bar(s);
+        tabs(s);
+      };
+      const main = () => { const col = element("div", "col", pv); if (layout === "side") bar(col); page(col); };
+      if (values.tabSide === "right") { main(); column(); } else { column(); main(); }
+    }
+
+    const tray = $("trayitems");
+    tray.textContent = "";
+    for (const id in solarDesign.ITEMS) {
+      if (itemsNow().includes(id)) continue;
+      const chip = element("div", "chip" + (moving && moving.id === id ? " moving" : ""), tray);
+      chip.dataset.item = id;
+      chip.innerHTML = $("i-" + id).innerHTML + "<span>" + solarDesign.ITEMS[id].name + "</span>";
+    }
+  };
+
+  const SWATCHES = ["#ffffff", "#f3e9d8", "#dbeafe", "#e3efe3", "#f6e1e8", "#2b2250", "#123a3a", "#1b1d23", "#000000"];
+  const drawInspector = () => {
+    const box = $("inspector"), layout = layoutName();
+    box.textContent = "";
+    const button = picked && solarDesign.ITEMS[picked] && picked !== "field";
+    const parts = {
+      tab: ["Tabs", [["tabRadius", "Corner radius"], layout === "top" ? ["tabWidth", "Width"] : ["tabHeight", "Height"]]],
+      strip: ["Tab strip", [["stripHeight", "Height"], ["stripColor", "Color"]]],
+      column: ["Column", [["sideWidth", "Width"], ["stripColor", "Color"]]],
+      bar: ["Toolbar", layout === "sidebar" ? [["barColor", "Color"]] : [["barHeight", "Height"], ["barColor", "Color"]]],
+      field: ["Address field", [["fieldRadius", "Corner radius"], ["fieldHeight", "Height"], ["fieldColor", "Color"]]],
+      button: ["Buttons", [["buttonRadius", "Corner radius"], ["buttonSize", "Size"]]],
+    };
+    const chosen = parts[button ? "button" : picked];
+    if (!chosen) { element("div", "empty", box).textContent = "Click a part of the picture above to change it."; return; }
+    for (const [key, name] of chosen[1]) {
+      const row = element("div", "row", box);
+      element("div", "label", row).innerHTML = "<b>" + name + "</b>";
+      if (key.endsWith("Color")) {
+        const colors = element("div", "colors", row);
+        const choice = (value, className) => {
+          const b = element("button", className + ((design[key] || "") === value ? " on" : ""), colors);
+          if (value) b.setAttribute("style", "background:" + value);
+          else { b.textContent = "A"; b.title = "As the theme has it"; }
+          b.addEventListener("click", () => { if (value) design[key] = value; else delete design[key]; save(); drawEditor(); });
+        };
+        choice("", "none");
+        for (const c of SWATCHES) choice(c, "");
+      } else {
+        const slide = element("div", "slide", row);
+        const slider = element("div", "slider", slide);
+        element("div", "track", slider);
+        const fill = element("div", "fill", slider), knob = element("div", "knob", slider);
+        const number = element("div", "number", slide);
+        const [least, most] = solarDesign.NUMBERS[key];
+        const place = () => {
+          const at = Math.round((amount(key) - least) / (most - least) * 200);
+          fill.setAttribute("style", "width:" + at + "px");
+          knob.setAttribute("style", "left:" + at + "px");
+          number.textContent = amount(key) + " px";
+        };
+        place();
+        slider.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          sliding = (x) => {
+            const r = slider.getBoundingClientRect();
+            design[key] = Math.round(least + Math.max(0, Math.min(1, (x - r.left) / r.width)) * (most - least));
+            place();
+            drawPreview();
+            saveSoon();
+          };
+          sliding(e.clientX);
+        });
+      }
+    }
+    if (button && !solarDesign.ITEMS[picked].fixed) {
+      const row = element("div", "row", box);
+      element("div", "label", row).innerHTML = "<b>" + solarDesign.ITEMS[picked].name + " button</b>";
+      const remove = element("button", "act", row);
+      remove.textContent = "Remove from the toolbar";
+      remove.addEventListener("click", () => { design.items = itemsNow().filter((id) => id !== picked); picked = ""; save(); drawEditor(); });
+    }
+  };
+  const drawEditor = () => { drawPreview(); drawInspector(); };
+
+  const inside = (r, e, slack) => e.clientX >= r.left - slack && e.clientX <= r.right + slack && e.clientY >= r.top - slack && e.clientY <= r.bottom + slack;
+  document.addEventListener("mousedown", (e) => {
+    const target = e.target.closest ? e.target : e.target.parentNode;
+    const item = target.closest("#pv [data-item], #trayitems [data-item]");
+    if (item) {
+      e.preventDefault();
+      moving = { id: item.dataset.item, x: e.clientX, y: e.clientY, moved: false };
+      return;
+    }
+    const part = target.closest("#pv [data-part]");
+    if (part) { picked = part.dataset.part; drawEditor(); }
+  });
+  document.addEventListener("mousemove", (e) => {
+    if (sliding) { sliding(e.clientX); return; }
+    if (!moving) return;
+    if (!moving.moved && Math.abs(e.clientX - moving.x) + Math.abs(e.clientY - moving.y) < 5) return;
+    moving.moved = true;
+    const row = document.querySelector("#pv .bar"), items = itemsNow(), rest = items.filter((id) => id !== moving.id);
+    let next = null;
+    if (inside(row.getBoundingClientRect(), e, 16)) {
+      let place = 0;
+      for (const other of row.children) {
+        if (other.dataset.item === moving.id) continue;
+        const r = other.getBoundingClientRect();
+        if (e.clientY > r.bottom || (e.clientY >= r.top - 16 && r.left + r.width / 2 < e.clientX)) place++;
+      }
+      rest.splice(place, 0, moving.id);
+      next = rest;
+    } else if (inside($("tray").getBoundingClientRect(), e, 8) && !solarDesign.ITEMS[moving.id].fixed) {
+      next = rest;
+    }
+    if (next && next.join() !== items.join()) { design.items = next; drawPreview(); }
+  });
+  document.addEventListener("mouseup", () => {
+    if (sliding) { sliding = null; save(); return; }
+    if (!moving) return;
+    const done = moving;
+    moving = null;
+    if (done.moved) save();
+    else picked = done.id;
+    drawEditor();
+  });
+  $("resetdesign").addEventListener("click", () => { design = {}; picked = ""; save(); drawEditor(); });
+
   const segment = (box, value) => { for (const b of box.children) b.className = b.dataset.value === value ? "on" : ""; };
   // The switches: the element, its setting, and the two values (on first).
   const switches = [["titlebar", "titlebar", "system", "app"], ["ask", "downloadAsk", "on", "off"], ["blockads", "blockAds", "on", "off"],
-    ["keephistory", "keepHistory", "on", "off"], ["restore", "restore", "on", "off"], ["reducemotion", "reduceMotion", "on", "off"]];
+    ["keephistory", "keepHistory", "on", "off"], ["restore", "restore", "on", "off"], ["reducemotion", "reduceMotion", "on", "off"], ["customui", "customUi", "on", "off"]];
   const render = () => {
     segment($("theme"), values.theme);
     segment($("colors"), values.colors);
     segment($("tabs"), values.tabs);
+    segment($("tabSide"), values.tabSide);
+    $("siderow").hidden = values.tabs !== "side" && values.tabs !== "sidebar";
     $("engine").value = values.search;
     $("zoom").value = values.zoom;
     if (document.activeElement !== $("start")) $("start").value = values.start || "";
@@ -377,11 +671,16 @@
     for (const entry of document.querySelectorAll(".entry")) entry.className = "entry" + (entry.dataset.page === name ? " on" : "");
     for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== name;
     document.querySelector("main").scrollTop = 0;  // (a section is read from its top, wherever the last one was left)
-    if (name === "history" || name === "bookmarks" || name === "permissions") send(name);
+    if (name === "history" || name === "bookmarks" || name === "permissions" || name === "customize") send(name);
   };
 
   globalThis.__solarUiState = (next) => {
     if (next.page) show(next.page);
+    if (next.customize) {
+      $("css").value = next.customize.css;
+      $("csspath").textContent = "Kept in " + next.customize.cssPath;
+      $("folderpath").textContent = next.customize.folder;
+    }
     if (next.icons) icons = next.icons;
     if (next.history) { history = next.history; showHistory(); }
     if (next.bookmarks) showList($("bookmarklist"), next.bookmarks, "No bookmarks yet.", (e) => line(e, e.title || e.url, e.url, "", "open\t" + e.url, "unbookmark\t" + e.url));
@@ -389,10 +688,15 @@
     if (next.engines && $("engine").options.length === 0) {
       for (const e of next.engines) { const o = document.createElement("option"); o.value = e.id; o.textContent = e.name; $("engine").appendChild(o); }
     }
-    if (next.settings) { values = next.settings; render(); }
+    if (next.settings) {
+      values = next.settings;
+      render();
+      // (What is being dragged is not drawn over by what comes back.)
+      if (!moving && !sliding) { design = solarDesign.parse(values.design); drawEditor(); }
+    }
   };
 
-  for (const id of ["theme", "colors", "tabs"]) {
+  for (const id of ["theme", "colors", "tabs", "tabSide"]) {
     $(id).addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("button") : null; if (b) set(id, b.dataset.value); });
   }
   for (const [id, key, on, off] of switches) $(id).addEventListener("click", () => set(key, values[key] === on ? off : on));
@@ -403,6 +707,14 @@
     $(id).addEventListener("blur", () => set(key, $(id).value));
   }
   $("historysearch").addEventListener("input", showHistory);
+  const applyStyle = () => send("css\t" + $("css").value);
+  $("applycss").addEventListener("click", applyStyle);
+  $("exportui").addEventListener("click", () => { send("export-ui"); $("exportui").textContent = "Copied"; });
+  $("reloadui").addEventListener("click", () => send("reload-ui"));
+  $("advancedtoggle").addEventListener("click", () => {
+    $("advanced").hidden = !$("advanced").hidden;
+    $("advancedtoggle").className = $("advanced").hidden ? "" : "open";
+  });
 
   // Clearing asks once more: the button says so for a few seconds.
   for (const button of document.querySelectorAll("[data-clear]")) {

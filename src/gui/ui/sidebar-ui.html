@@ -5,6 +5,11 @@
 <title>Solar</title>
 <style>
 {{include:css}}
+  :root { --page-top: 0px; --page-right: 0px; --page-bottom: 0px; --page-left: 272px; }
+  :root[data-side="right"] { --page-left: 0px; --page-right: 272px; }
+  :root[data-side="right"] #side { left: auto; right: 0; border-right: 0; border-left: 1px solid var(--bar-edge); }
+  :root[data-side="right"] #menu { left: auto; right: 10px; }
+  :root[data-side="right"] #ask, :root[data-side="right"] #print { left: 0; right: 272px; }
   #ask, #print { left: 272px; top: 0; }
   #side { position: absolute; left: 0; top: 0; bottom: 0; width: 272px; display: flex; flex-direction: column; background: var(--strip); border-right: 1px solid var(--bar-edge); }
   #sidehead { display: flex; align-items: center; flex: none; height: 44px; padding: 0 8px; gap: 2px; }
@@ -66,6 +71,10 @@
   <div id="foot">
     <button id="menuButton" title="Menu">{{icon:hamburger-menu}}</button>
     <button id="dlbutton" title="Downloads">{{icon:tray-download}}</button>
+    <button id="xhome" title="Home">{{icon:home}}</button>
+    <button id="xbookmarks" title="Bookmarks">{{icon:star}}</button>
+    <button id="xhistory" title="History">{{icon:history}}</button>
+    <button id="xsettings" title="Settings">{{icon:settings}}</button>
   </div>
 </div>
 {{include:menu}}

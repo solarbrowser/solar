@@ -5,6 +5,8 @@
 <title>Solar</title>
 <style>
 {{include:css}}
+  /* Where the web page goes. A style of your own changes these with what it moves. */
+  :root { --page-top: 80px; --page-right: 0px; --page-bottom: 0px; --page-left: 0px; }
   #strip { display: flex; align-items: flex-end; height: 38px; padding: 0 0 0 8px; background: var(--strip); }
   #tabs { display: flex; align-items: flex-end; min-width: 0; flex: 0 1 auto; gap: 2px; }
   .tab { position: relative; display: flex; align-items: center; flex: 0 1 220px; min-width: 44px; width: 220px; height: 32px; padding: 0 5px 0 10px; border-radius: 9px 9px 0 0; color: var(--dim); }
@@ -27,6 +29,15 @@
   #site svg { width: 16px; height: 16px; }
   #menu { top: 84px; }
   #ask, #print { top: 80px; }
+  /* The tabs along the bottom of the window. */
+  :root[data-tabs="bottom"] { --page-top: 42px; --page-bottom: 38px; }
+  :root[data-tabs="bottom"] #strip { position: fixed; left: 0; right: 0; bottom: 0; align-items: flex-start; }
+  :root[data-tabs="bottom"] #tabs { align-items: flex-start; }
+  :root[data-tabs="bottom"] .tab { border-radius: 0 0 9px 9px; }
+  :root[data-tabs="bottom"] #newtab { margin-top: 2px; }
+  :root[data-tabs="bottom"] #bar #drag { flex: none; width: 24px; }
+  :root[data-tabs="bottom"] #menu { top: 46px; }
+  :root[data-tabs="bottom"] #ask, :root[data-tabs="bottom"] #print { top: 42px; }
 </style>
 </head>
 <body data-top="80">
@@ -51,6 +62,10 @@
     <button id="zoomchip" title="Reset the zoom"></button>
     <button id="star" title="Bookmark this page (Ctrl+D)"><span class="off">{{icon:star-outline}}</span><span class="on">{{icon:star}}</span></button>
   </div>
+  <button id="xhome" title="Home">{{icon:home}}</button>
+  <button id="xbookmarks" title="Bookmarks">{{icon:star}}</button>
+  <button id="xhistory" title="History">{{icon:history}}</button>
+  <button id="xsettings" title="Settings">{{icon:settings}}</button>
   <button id="dlbutton" title="Downloads">{{icon:tray-download}}</button>
   <button id="menuButton" title="Menu">{{icon:hamburger-menu}}</button>
   <div id="progress"></div>

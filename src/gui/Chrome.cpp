@@ -5,10 +5,14 @@
  */
 
 #include "solar/gui/Chrome.h"
+#include "solar/gui/Settings.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 #include "solar/web/Scripts.h"
 
@@ -60,24 +64,50 @@ static std::string ExpandAbout(std::string text) {
 
 // The two layouts of the interface share a style and a script: {{include:css}} and {{include:js}}.
 static std::string ExpandInterface(std::string text) {
-  for (const auto& [name, pieces] : {std::pair<const char*, const char* const*>{"{{include:css}}", solar::web::kScriptUiCommonCss}, {"{{include:js}}", solar::web::kScriptUiCommonJs}, {"{{include:menu}}", solar::web::kScriptUiMenu}}) {
+  for (const auto& [name, pieces] : {std::pair<const char*, const char* const*>{"{{include:css}}", solar::web::kScriptUiCommonCss}, {"{{include:js}}", solar::web::kScriptUiCommonJs}, {"{{include:menu}}", solar::web::kScriptUiMenu}, {"{{include:design}}", solar::web::kScriptUiDesign}}) {
     const size_t at = text.find(name);
     if (at != std::string::npos) text.replace(at, std::strlen(name), Joined(pieces));
   }
   return ExpandIcons(text);
 }
 
-std::string ChromeDocument() { return ExpandInterface(Joined(solar::web::kScriptChromeUi)); }
+// The user's file of that name where there is one (in the folder of the settings), the browser's own otherwise.
+static std::string Own(const char* name, const char* const* builtIn) {
+  if (Settings::Instance().Get("customUi") == "on") {
+    std::ifstream in(std::filesystem::path(Settings::UserInterfaceDirectory()) / name, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (!text.empty()) return text;
+  }
+  return Joined(builtIn);
+}
 
-std::string SideTabsDocument() { return ExpandInterface(Joined(solar::web::kScriptSideTabsUi)); }
+void ExportInterface() {
+  const std::filesystem::path folder = Settings::UserInterfaceDirectory();
+  std::error_code error;
+  std::filesystem::create_directories(folder, error);
+  for (const auto& [name, pieces] : {std::pair<const char*, const char* const*>{"chrome.html", solar::web::kScriptChromeUi}, {"sidetabs.html", solar::web::kScriptSideTabsUi},
+                                     {"sidebar.html", solar::web::kScriptSidebarUi}, {"newtab.html", solar::web::kScriptNewTab}}) {
+    // (What the user has changed is not written over.)
+    if (!std::filesystem::exists(folder / name, error)) std::ofstream(folder / name, std::ios::binary) << Joined(pieces);
+  }
+}
 
-std::string SidebarDocument() { return ExpandInterface(Joined(solar::web::kScriptSidebarUi)); }
+std::string ChromeDocument() { return ExpandInterface(Own("chrome.html", solar::web::kScriptChromeUi)); }
+
+std::string SideTabsDocument() { return ExpandInterface(Own("sidetabs.html", solar::web::kScriptSideTabsUi)); }
+
+std::string SidebarDocument() { return ExpandInterface(Own("sidebar.html", solar::web::kScriptSidebarUi)); }
 
 bool IsInterfaceAddress(const std::string& address) { return address == kChromeAddress || address == kSideTabsAddress || address == kSidebarAddress; }
 
-std::string NewTabDocument() { return ExpandIcons(Joined(solar::web::kScriptNewTab)); }
+std::string NewTabDocument() { return ExpandIcons(Own("newtab.html", solar::web::kScriptNewTab)); }
 
-std::string SettingsDocument() { return ExpandIcons(ExpandAbout(Joined(solar::web::kScriptSettingsPage))); }
+std::string SettingsDocument() {
+  std::string text = Joined(solar::web::kScriptSettingsPage);
+  const size_t at = text.find("{{include:design}}");
+  if (at != std::string::npos) text.replace(at, std::strlen("{{include:design}}"), Joined(solar::web::kScriptUiDesign));
+  return ExpandIcons(ExpandAbout(text));
+}
 
 std::string DownloadsDocument() { return ExpandIcons(Joined(solar::web::kScriptDownloadsPage)); }
 

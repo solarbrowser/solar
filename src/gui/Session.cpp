@@ -261,10 +261,42 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
     int index = -1;
     std::string title;      // what the page is called
     bool pinned = false;    // kept at the start of the tabs, small
+    uint32_t group = 0;     // the group it is in, 0: none
     double zoom = 1.0;      // how much larger the page is drawn than it is laid out
     bool loading = false;   // an address is being gone to
   };
   std::map<uint32_t, TabState> tabs;
+  struct TabGroup {
+    std::string name;
+    int color = 0;
+    bool collapsed = false;
+  };
+  std::map<uint32_t, TabGroup> groups;
+  uint32_t nextGroup = 1;
+  // (Under the lock.) Takes `tab` to the end of the group's tabs; groups with no tab left are gone.
+  void MoveToGroupLocked(uint32_t tab, uint32_t group) {
+    const auto found = tabs.find(tab);
+    const auto where = std::find(order.begin(), order.end(), tab);
+    if (found == tabs.end() || where == order.end()) return;
+    const uint32_t before = found->second.group;
+    found->second.group = group;
+    const uint32_t beside = group ? group : before;
+    if (beside) {
+      const size_t was = static_cast<size_t>(where - order.begin());
+      order.erase(where);
+      size_t place = std::min(was, order.size());
+      for (size_t i = 0; i < order.size(); ++i) {
+        if (tabs.at(order[i]).group == beside) place = i + 1;
+      }
+      order.insert(order.begin() + static_cast<std::ptrdiff_t>(place), tab);
+    }
+    DropEmptyGroupsLocked();
+  }
+  void DropEmptyGroupsLocked() {
+    std::erase_if(groups, [this](const auto& g) {
+      return std::none_of(tabs.begin(), tabs.end(), [&](const auto& t) { return t.second.group == g.first; });
+    });
+  }
   struct Download {
     uint32_t id = 0;
     std::string url, name, path;
@@ -1113,6 +1145,7 @@ void Session::Impl::CloseTab(uint32_t tab) {
     const size_t position = static_cast<size_t>(where - order.begin());
     order.erase(where);
     tabs.erase(tab);
+    DropEmptyGroupsLocked();
     services.ForgetStorageSession(tab);
     wasActive = active == tab;
     last = order.empty();
@@ -2097,7 +2130,10 @@ void Session::Impl::PushState() {
         // (A file of the disk is not opened again by itself: a start for a file is what lets pages go to files.)
         if (address.rfind("http://", 0) != 0 && address.rfind("https://", 0) != 0 && address.rfind("solar://", 0) != 0) continue;
         if (id == active) front = open.size();
-        open.push_back(address);
+        const auto g = groups.find(t.group);
+        std::string line = address + "\t" + (t.pinned ? "1" : "0") + "\t" + std::to_string(t.group);
+        if (g != groups.end()) line += "\t" + g->second.name + "\t" + std::to_string(g->second.color) + "\t" + (g->second.collapsed ? "1" : "0");
+        open.push_back(line);
       }
     }
     if (!open.empty()) Library::Instance().SaveTabs(open, front);
@@ -2116,9 +2152,17 @@ void Session::Impl::PushState() {
       const TabState& t = tabs.at(id);
       if (!first) json += ",";
       first = false;
-      json += "{\"id\":" + std::to_string(id) + ",\"title\":" + JsonString(t.title) + ",\"url\":" + JsonString(addressOf(t)) + ",\"loading\":" + (t.loading ? "true" : "false") + ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"audible\":" + (TabSoundsLocked(id) ? "true" : "false") + ",\"camera\":" + (capturing.count(t.current) && capturing.at(t.current).first ? "true" : "false") + ",\"microphone\":" + (capturing.count(t.current) && capturing.at(t.current).second ? "true" : "false") + "}";
+      json += "{\"id\":" + std::to_string(id) + ",\"group\":" + std::to_string(t.group) + ",\"title\":" + JsonString(t.title) + ",\"url\":" + JsonString(addressOf(t)) + ",\"loading\":" + (t.loading ? "true" : "false") + ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"audible\":" + (TabSoundsLocked(id) ? "true" : "false") + ",\"camera\":" + (capturing.count(t.current) && capturing.at(t.current).first ? "true" : "false") + ",\"microphone\":" + (capturing.count(t.current) && capturing.at(t.current).second ? "true" : "false") + "}";
+    }
+    json += "],\"groups\":[";
+    first = true;
+    for (const auto& [id, g] : groups) {
+      if (!first) json += ",";
+      first = false;
+      json += "{\"id\":" + std::to_string(id) + ",\"name\":" + JsonString(g.name) + ",\"color\":" + std::to_string(g.color) + ",\"collapsed\":" + (g.collapsed ? "true" : "false") + "}";
     }
     json += "],\"active\":" + std::to_string(active);
+    json += ",\"tabsAt\":" + JsonString(Settings::Instance().Get("tabs")) + ",\"side\":" + JsonString(Settings::Instance().Get("tabSide"));
     json += ",\"colors\":" + JsonString(Settings::Instance().Get("colors"));
     // (null where there is nothing to mark: the browser's own pages.)
     if (const TabState* marked = ActiveTab()) {
@@ -2229,9 +2273,29 @@ void Session::ToggleBookmark() {
 
 void Session::Restore(const std::vector<std::string>& addresses, size_t front) {
   impl_->services.Post([impl = impl_, addresses, front] {
+    std::map<std::string, uint32_t> made;  // the groups as they were named in the file
     for (size_t i = 0; i < addresses.size(); ++i) {
-      if (url::Parse(addresses[i])) impl->NewTab(addresses[i], i == front);
+      std::vector<std::string> field(1);
+      for (const char c : addresses[i]) {
+        if (c == '\t') field.emplace_back();
+        else field.back() += c;
+      }
+      if (!url::Parse(field[0])) continue;
+      const uint32_t tab = impl->NewTab(field[0], i == front);
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto found = impl->tabs.find(tab);
+      if (found == impl->tabs.end()) continue;
+      found->second.pinned = field.size() > 1 && field[1] == "1";
+      if (field.size() > 5 && field[2] != "0") {
+        uint32_t& group = made[field[2]];
+        if (!group) {
+          group = impl->nextGroup++;
+          impl->groups[group] = {field[3], std::clamp(std::atoi(field[4].c_str()), 0, 5), field[5] == "1"};
+        }
+        found->second.group = group;
+      }
     }
+    impl->PushState();
   });
 }
 
@@ -2334,7 +2398,15 @@ void Session::MoveTab(uint32_t tab, size_t index) {
       impl->order.erase(where);
       // (The pinned tabs are the first ones: a tab stays on its own side of them.)
       const size_t place = pinned ? std::min(index, pins) : std::clamp(index, pins, impl->order.size());
-      impl->order.insert(impl->order.begin() + static_cast<std::ptrdiff_t>(std::min(place, impl->order.size())), tab);
+      const size_t at = std::min(place, impl->order.size());
+      impl->order.insert(impl->order.begin() + static_cast<std::ptrdiff_t>(at), tab);
+      // A tab dragged between two of a group is in it; one dragged away from its group's tabs has left it.
+      Impl::TabState& moved = found->second;
+      const uint32_t left = at > 0 ? impl->tabs.at(impl->order[at - 1]).group : 0, right = at + 1 < impl->order.size() ? impl->tabs.at(impl->order[at + 1]).group : 0;
+      const bool alone = std::none_of(impl->tabs.begin(), impl->tabs.end(), [&](const auto& t) { return t.first != tab && t.second.group == moved.group; });
+      if (left && left == right) moved.group = left;
+      else if (moved.group != left && moved.group != right && !alone) moved.group = 0;
+      impl->DropEmptyGroupsLocked();
     }
     impl->PushState();
   });
@@ -2348,6 +2420,8 @@ void Session::PinTab(uint32_t tab, bool pinned) {
       const auto where = std::find(impl->order.begin(), impl->order.end(), tab);
       if (found == impl->tabs.end() || where == impl->order.end() || found->second.pinned == pinned) return;
       found->second.pinned = pinned;
+      found->second.group = 0;
+      impl->DropEmptyGroupsLocked();
       impl->order.erase(where);
       size_t pins = 0;
       for (uint32_t other : impl->order) {
@@ -2356,6 +2430,104 @@ void Session::PinTab(uint32_t tab, bool pinned) {
       }
       // (A tab that is pinned goes after the pinned ones; one that is not goes first among the others.)
       impl->order.insert(impl->order.begin() + static_cast<std::ptrdiff_t>(pins), tab);
+    }
+    impl->PushState();
+  });
+}
+
+void Session::GroupTab(uint32_t tab, int group) {
+  impl_->services.Post([impl = impl_, tab, group] {
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto found = impl->tabs.find(tab);
+      if (found == impl->tabs.end() || found->second.pinned) return;
+      uint32_t into = group > 0 ? static_cast<uint32_t>(group) : 0;
+      if (group > 0 && !impl->groups.count(into)) return;
+      if (group == 0) {
+        into = impl->nextGroup++;
+        impl->groups[into].color = static_cast<int>((into - 1) % 6);
+      }
+      impl->MoveToGroupLocked(tab, into);
+    }
+    impl->PushState();
+  });
+}
+
+void Session::EditGroup(uint32_t group, const std::string& name, int color) {
+  impl_->services.Post([impl = impl_, group, name, color] {
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto found = impl->groups.find(group);
+      if (found == impl->groups.end()) return;
+      found->second.name = name.substr(0, 60);
+      for (char& c : found->second.name) {
+        if (static_cast<unsigned char>(c) < 0x20) c = ' ';
+      }
+      found->second.color = std::clamp(color, 0, 5);
+    }
+    impl->PushState();
+  });
+}
+
+void Session::ToggleGroup(uint32_t group) {
+  impl_->services.Post([impl = impl_, group] {
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto found = impl->groups.find(group);
+      if (found == impl->groups.end()) return;
+      found->second.collapsed = !found->second.collapsed;
+    }
+    impl->PushState();
+  });
+}
+
+void Session::Ungroup(uint32_t group) {
+  impl_->services.Post([impl = impl_, group] {
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      for (auto& [id, t] : impl->tabs) {
+        if (t.group == group) t.group = 0;
+      }
+      impl->DropEmptyGroupsLocked();
+    }
+    impl->PushState();
+  });
+}
+
+void Session::CloseGroup(uint32_t group) {
+  std::vector<uint32_t> members;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (const auto& [id, t] : impl_->tabs) {
+      if (group && t.group == group) members.push_back(id);
+    }
+  }
+  for (uint32_t tab : members) CloseTab(tab);
+}
+
+void Session::DuplicateTab(uint32_t tab) {
+  impl_->services.Post([impl = impl_, tab] {
+    std::string address;
+    uint32_t group = 0;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto found = impl->tabs.find(tab);
+      if (found == impl->tabs.end() || found->second.index < 0) return;
+      address = found->second.entries[static_cast<size_t>(found->second.index)];
+      group = found->second.group;
+    }
+    const uint32_t copy = impl->NewTab(address, true);
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const auto where = std::find(impl->order.begin(), impl->order.end(), copy);
+      if (where == impl->order.end()) return;
+      impl->order.erase(where);
+      const auto source = std::find(impl->order.begin(), impl->order.end(), tab);
+      // (Beside the one it is a copy of; a copy of a pinned tab goes after the pinned ones.)
+      size_t at = source == impl->order.end() ? impl->order.size() : static_cast<size_t>(source - impl->order.begin()) + 1;
+      while (at < impl->order.size() && impl->tabs.at(impl->order[at]).pinned) ++at;
+      impl->order.insert(impl->order.begin() + static_cast<std::ptrdiff_t>(at), copy);
+      impl->tabs.at(copy).group = group;
     }
     impl->PushState();
   });
@@ -2453,6 +2625,7 @@ void Session::SetPermissionsFile(const std::string& path) {
 }
 
 void Session::Go(const std::string& address) {
+  if (address == "solar://settings") return ShowPage(kSettingsAddress);
   // (The addresses of what is a section of the settings page.)
   for (const char* section : {"about", "history", "bookmarks"}) {
     const std::string own = std::string("solar://") + section;

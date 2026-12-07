@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+{{include:design}}
   const $ = (id) => document.getElementById(id);
   const send = (text) => { if (typeof __solarUiSend === "function") __solarUiSend(text); };
   const field = $("field"), address = $("address"), shown = $("shown"), site = $("site");
@@ -30,22 +31,61 @@
   const renderTabs = () => {
     for (const t of state.tabs) { if (icons[t.id] && iconSite[t.id] !== siteOf(t.url)) { delete icons[t.id]; delete iconSite[t.id]; } }
     for (const id of Object.keys(icons)) { if (!state.tabs.some((t) => String(t.id) === id)) { delete icons[id]; delete iconSite[id]; } }
-    const key = JSON.stringify([state.tabs, state.active, Object.keys(icons).map((id) => id + ":" + icons[id].length)]);
+    const key = JSON.stringify([state.tabs, state.groups, state.active, Object.keys(icons).map((id) => id + ":" + icons[id].length)]);
     if (key === lastTabs) return;
     lastTabs = key;
-    let html = "";
+    let html = "", last = 0;
+    const groups = {};
+    for (const g of state.groups || []) groups[g.id] = g;
     for (const t of state.tabs) {
+      const g = groups[t.group];
+      if (g && t.group !== last) html += '<button class="group c' + g.color + (g.name ? "" : " empty") + (g.collapsed ? " shut" : "") + '" data-group="' + g.id + '" title="' + (g.name ? esc(g.name).replace(/"/g, "&quot;") : "Group") + '">' + esc(g.name) + "</button>";
+      last = t.group;
+      const grouped = g ? " grouped c" + g.color + (g.collapsed && t.id !== state.active ? " folded" : "") : "";
       const blank = /^solar:\/\/newtab/.test(t.url) || !t.url;
       const name = nameOf(t);
-      html += '<div class="tab' + (t.id === state.active ? " active" : "") + (t.loading ? " loading" : "") + (blank ? " blank" : "") + (t.pinned ? " pinned" : "") + '" data-id="' + t.id + '" title="' + esc(name).replace(/"/g, "&quot;") + '">' + (icons[t.id] && !blank ? '<img class="icon" src="' + icons[t.id] + '">' : '<span class="icon">' + tabGlobe + "</span>") + (t.camera ? '<span class="sound" title="Using the camera">' + cameraIcon + "</span>" : "") + (t.microphone ? '<span class="sound" title="Using the microphone">' + microphoneIcon + "</span>" : "") + (t.audible ? '<span class="sound" title="Playing sound">' + speaker + "</span>" : "") + '<span class="label">' + esc(name) + '</span><button class="close" data-id="' + t.id + '">' + cross + "</button></div>";
+      html += '<div class="tab' + (t.id === state.active ? " active" : "") + (t.loading ? " loading" : "") + (blank ? " blank" : "") + (t.pinned ? " pinned" : "") + grouped + '" data-id="' + t.id + '" title="' + esc(name).replace(/"/g, "&quot;") + '">' + (icons[t.id] && !blank ? '<img class="icon" src="' + icons[t.id] + '">' : '<span class="icon">' + tabGlobe + "</span>") + (t.camera ? '<span class="sound" title="Using the camera">' + cameraIcon + "</span>" : "") + (t.microphone ? '<span class="sound" title="Using the microphone">' + microphoneIcon + "</span>" : "") + (t.audible ? '<span class="sound" title="Playing sound">' + speaker + "</span>" : "") + '<span class="label">' + esc(name) + '</span><button class="close" data-id="' + t.id + '">' + cross + "</button></div>";
     }
     tabsBox.innerHTML = html;
   };
   let lastDrag = "";
   const reportDrag = () => {
     const r = $("drag").getBoundingClientRect();
-    const text = Math.round(r.left) + "," + Math.round(r.right);
-    if (text !== lastDrag) { lastDrag = text; send("drag\t" + text + "," + Math.round(r.bottom)); }
+    const text = Math.round(r.left) + "," + Math.round(r.right) + "," + Math.round(r.bottom) + "," + Math.round(r.top);
+    if (text !== lastDrag) { lastDrag = text; send("drag\t" + text); }
+  };
+  // Where the page goes is what the style says (--page-top and the three others): the browser is told, whoever wrote the style.
+  let lastInsets = "";
+  const reportInsets = () => {
+    const style = getComputedStyle(document.documentElement);
+    const side = (name) => Math.round(parseFloat(style.getPropertyValue("--page-" + name)) || 0);
+    barTop = side("top");
+    const text = side("top") + "," + side("right") + "," + side("bottom") + "," + side("left");
+    if (text !== lastInsets) { lastInsets = text; send("insets\t" + text); }
+  };
+  // (With the tabs along the bottom the window's buttons and its place to drag it by are in the bar of the address.)
+  const placeControls = () => {
+    const strip = $("strip");
+    if (!strip) return;
+    const into = state.tabsAt === "bottom" ? $("bar") : strip;
+    if ($("controls").parentNode === into) return;
+    into.appendChild($("drag"));
+    into.appendChild($("controls"));
+  };
+  // The design made in the settings' editor, under the user's own style sheet where there is one.
+  let lastDesign = null;
+  const applyDesign = () => {
+    const text = solarDesign.css(solarDesign.parse(state.settings && state.settings.design), $("strip") ? "top" : $("fieldrow") ? "sidebar" : "side", state.tabsAt, state.side);
+    if (text === lastDesign) return;
+    lastDesign = text;
+    let style = $("design");
+    if (!style) { style = document.createElement("style"); style.id = "design"; document.head.insertBefore(style, $("usercss")); }
+    style.textContent = text;
+  };
+  const userStyle = (text) => {
+    let style = $("usercss");
+    if (!style) { style = document.createElement("style"); style.id = "usercss"; document.head.appendChild(style); }
+    style.textContent = text;
   };
 
   // The address as it is shown when it is not being edited: the host in the text colour, the rest dimmed, the scheme left out for the web.
@@ -78,6 +118,13 @@
     renderTabs();
     document.documentElement.className = state.controls ? "controlled" : "";
     document.body.className = (state.loading ? "loading " : "") + (state.controls ? "controlled" : "");
+    if (state.tabsAt) {
+      document.documentElement.setAttribute("data-tabs", state.tabsAt);
+      document.documentElement.setAttribute("data-side", state.side);
+      placeControls();
+      applyDesign();
+      reportInsets();
+    }
     reportDrag();
     $("back").disabled = !state.back;
     $("forward").disabled = !state.forward;
@@ -87,6 +134,7 @@
   const shownUrl = () => (/^solar:\/\/newtab/.test(state.url) ? "" : state.url);
   globalThis.__solarUiState = (next) => {
     if (next.colors) document.documentElement.setAttribute("data-colors", next.colors);
+    if (next.userCss !== undefined) { userStyle(next.userCss); if (state.tabsAt) reportInsets(); reportDrag(); return; }
     if (next.bookmarked !== undefined && $("star")) $("star").className = next.bookmarked === null ? "none" : next.bookmarked ? "marked" : "";
     if (next.openFind) { globalThis.__solarFindUi.open(); return; }
     if (next.find) { globalThis.__solarFindUi.show(next.find); return; }
@@ -132,6 +180,13 @@
   const startOf = (r) => (vertical ? r.top : r.left);
   const sizeOf = (r) => (vertical ? r.height : r.width);
   tabsBox.addEventListener("mousedown", (e) => {
+    const chip = e.target.closest ? e.target.closest(".group") : null;
+    if (chip) {
+      const group = Number(chip.dataset.group), at = { clientX: e.clientX, clientY: e.clientY };
+      if (e.button === 2) setTimeout(() => showGroupMenu(group, at), 0);
+      else if (e.button === 0) send("group\ttoggle\t" + group);
+      return;
+    }
     const close = e.target.closest ? e.target.closest(".close") : null;
     const tab = e.target.closest ? e.target.closest(".tab") : null;
     if (close) { send("close\t" + close.dataset.id); return; }
@@ -139,7 +194,7 @@
     if (e.button === 2) { const at = { clientX: e.clientX, clientY: e.clientY }; setTimeout(() => showTabMenu(tab, at), 0); return; }
     send("activate\t" + tab.dataset.id);
     if (e.button !== 0 || tab.classList.contains("pinned")) return;
-    const els = Array.from(tabsBox.children);
+    const els = Array.from(tabsBox.querySelectorAll(".tab:not(.folded)"));
     drag = { id: Number(tab.dataset.id), els, rects: els.map((el) => el.getBoundingClientRect()), from: els.indexOf(tab), to: els.indexOf(tab), at: pointer(e), moved: false };
   });
   document.addEventListener("mousemove", (e) => {
@@ -155,7 +210,8 @@
     const d = Math.max(lowest, Math.min(highest, delta));
     const centre = startOf(mine) + sizeOf(mine) / 2 + d;
     let to = 0;
-    drag.rects.forEach((r, j) => { if (j !== drag.from && startOf(r) + sizeOf(r) / 2 < centre) to++; });
+    // (One after it is passed when the centres meet: the drag stops at the row's end, where the last one's centre is.)
+    drag.rects.forEach((r, j) => { const middle = startOf(r) + sizeOf(r) / 2; if (j !== drag.from && (j > drag.from ? middle <= centre + 0.5 : middle < centre)) to++; });
     to = Math.max(to, drag.els.filter((el) => el.classList.contains("pinned")).length);
     drag.to = to;
     drag.els.forEach((el, j) => {
@@ -174,14 +230,19 @@
     for (const el of done.els) { el.style.transform = ""; el.style.zIndex = ""; }
     if (done.moved && done.to !== done.from) {
       // (The order is changed here at once, and the browser keeps it.)
-      const moved = state.tabs.splice(done.from, 1)[0];
-      state.tabs.splice(done.to, 0, moved);
+      const place = (el) => state.tabs.findIndex((t) => String(t.id) === el.dataset.id);
+      const from = place(done.els[done.from]), to = place(done.els[done.to]);
+      const moved = state.tabs.splice(from, 1)[0];
+      state.tabs.splice(to, 0, moved);
       lastTabs = "";
       renderTabs();
-      send("move\t" + done.id + "\t" + done.to);
+      send("move\t" + done.id + "\t" + to);
     }
   });
   $("newtab").addEventListener("click", () => send("newtab"));
+  for (const [id, does] of [["xhome", "go\tsolar://newtab/"], ["xbookmarks", "bookmarks-page"], ["xhistory", "history-page"], ["xsettings", "settings"]]) {
+    if ($(id)) $(id).addEventListener("click", () => send(does));
+  }
   $("zoomchip").addEventListener("click", () => send("zoom\t0"));
   // The menu comes down over the page: the browser makes this page taller for as long as it is open.
   const menu = $("menu");
@@ -190,8 +251,8 @@
   const tabMenu = document.createElement("div");
   tabMenu.id = "tabmenu";
   document.body.appendChild(tabMenu);
-  let tabMenuFor = 0, lastOverlay = "0";
-  const barTop = Number(document.body.dataset.top || 80);
+  let tabMenuFor = 0, tabMenuHeight = 0, lastOverlay = "0";
+  let barTop = Number(document.body.dataset.top || 80);
   const FIND_WIDTH = 372;
   let findOpen = false, dlOpen = false, dlOverlay = 0;
   // What the page in front asks of the user (an alert, a confirm, a prompt, or a permission): a box under the address the browser has for it.
@@ -317,7 +378,7 @@
   globalThis.__solarDrmUi = showDrm;
   const syncOverlay = () => {
     // (A menu or a question has the window; the find box has only the place it is in. A question darkens all of the page.)
-    let wanted = asking || printJob ? "full" : menuOpen ? menu.offsetHeight + 36 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen || drmShown ? 62 : 0;
+    let wanted = asking || printJob ? "full" : menuOpen ? menu.offsetHeight + 36 : tabMenuFor ? tabMenuHeight : dlOpen ? dlOverlay : findOpen || drmShown ? 62 : 0;
     // (A strip at the top takes only its own place of the page: the find box, or the notice, or both.)
     const alone = !asking && !printJob && !menuOpen && !tabMenuFor && !dlOpen;
     const place = !alone ? "" : findOpen && !drmShown ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8)
@@ -325,20 +386,72 @@
     const key = wanted + place;
     if (key !== lastOverlay) { lastOverlay = key; send("overlay\t" + wanted + place); }
   };
-  const hideTabMenu = () => { if (tabMenuFor) { tabMenuFor = 0; tabMenu.className = ""; syncOverlay(); } };
-  const showTabMenu = (tab, e) => {
-    const id = Number(tab.dataset.id), pinned = tab.classList.contains("pinned");
-    tabMenuFor = id;
-    tabMenu.innerHTML = '<button class="item" data-do="pin\t' + id + "\t" + (pinned ? "0" : "1") + '"><span>' + (pinned ? "Unpin tab" : "Pin tab") + '</span></button><button class="item" data-do="close\t' + id + '"><span>Close tab</span></button><hr><button class="item" data-do="newtab"><span>New tab</span></button>';
-    tabMenu.setAttribute("style", "left:" + Math.max(4, Math.min(e.clientX, window.innerWidth - 196)) + "px;top:" + (e.clientY + 6) + "px");
-    tabMenu.className = "open";
+  let editing = 0, editColor = 0;  // the group whose menu is open
+  const hideTabMenu = () => {
+    if (!tabMenuFor) return;
+    if (editing) { send("group\tedit\t" + editing + "\t" + editColor + "\t" + tabMenu.querySelector("input").value); send("focus\t0"); editing = 0; }
+    tabMenuFor = 0;
+    tabMenu.className = "";
     syncOverlay();
   };
+  const item = (does, text) => '<button class="item" data-do="' + does + '"><span>' + text + "</span></button>";
+  // It opens where the click was: above it where there is no room below.
+  const openMenu = (html, e) => {
+    tabMenu.innerHTML = html;
+    tabMenu.className = "open";
+    const height = tabMenu.offsetHeight, bottom = state.tabsAt === "bottom";
+    const up = bottom || (vertical && e.clientY + height + 12 > window.innerHeight);
+    const top = Math.max(4, up ? e.clientY - height - 6 : e.clientY + 6);
+    tabMenu.setAttribute("style", "left:" + Math.max(4, Math.min(e.clientX, window.innerWidth - 220)) + "px;top:" + top + "px");
+    tabMenuHeight = Math.max(20, bottom ? height : top + height + 34 - barTop);
+    syncOverlay();
+  };
+  const showTabMenu = (tab, e) => {
+    const id = Number(tab.dataset.id), pinned = tab.classList.contains("pinned");
+    const mine = (state.tabs.find((t) => t.id === id) || {}).group;
+    tabMenuFor = id;
+    let html = item("newtab", "New tab") + item("duplicate\t" + id, "Duplicate") + item("pin\t" + id + "\t" + (pinned ? "0" : "1"), pinned ? "Unpin" : "Pin") + "<hr>";
+    if (!pinned) {
+      html += item("group\ttab\t" + id + "\t0", "Add to a new group");
+      for (const g of (state.groups || []).slice(0, 6)) if (g.id !== mine) html += item("group\ttab\t" + id + "\t" + g.id, '<i class="dot c' + g.color + '"></i>Move to ' + (g.name ? esc(g.name) : "group"));
+      if (mine) html += item("group\ttab\t" + id + "\t-1", "Remove from group");
+      html += "<hr>";
+    }
+    html += item("close\t" + id, "Close") + item("others\t" + id, "Close other tabs");
+    openMenu(html, e);
+  };
+  const showGroupMenu = (id, e) => {
+    const g = (state.groups || []).find((x) => x.id === id);
+    if (!g) return;
+    tabMenuFor = -id;
+    editing = id;
+    editColor = g.color;
+    let dots = "";
+    for (let c = 0; c < 6; c++) dots += '<button class="dot c' + c + (c === g.color ? " on" : "") + '" data-color="' + c + '"></button>';
+    openMenu('<input type="text" spellcheck="false" autocomplete="off" maxlength="40" placeholder="Name this group"><div class="dots">' + dots + "</div><hr>" + item("group\tungroup\t" + id, "Ungroup") + item("group\tclose\t" + id, "Close group"), e);
+    const input = tabMenu.querySelector("input");
+    input.value = g.name;
+    send("focus\t1");
+    setTimeout(() => input.focus(), 0);
+    input.addEventListener("input", () => send("group\tedit\t" + id + "\t" + editColor + "\t" + input.value));
+    input.addEventListener("keydown", (k) => { if (k.key === "Enter") hideTabMenu(); });
+  };
   tabMenu.addEventListener("click", (e) => {
-    const item = e.target.closest ? e.target.closest(".item") : null;
-    if (!item) return;
+    const dot = e.target.closest ? e.target.closest("[data-color]") : null;
+    if (dot) {
+      editColor = Number(dot.dataset.color);
+      for (const d of tabMenu.querySelectorAll("[data-color]")) d.className = "dot c" + d.dataset.color + (d === dot ? " on" : "");
+      send("group\tedit\t" + editing + "\t" + editColor + "\t" + tabMenu.querySelector("input").value);
+      return;
+    }
+    const chosen = e.target.closest ? e.target.closest(".item") : null;
+    if (!chosen) return;
+    const does = chosen.dataset.do;
     hideTabMenu();
-    send(item.dataset.do);
+    if (does.startsWith("others\t")) {
+      const keep = Number(does.slice(7));
+      for (const t of state.tabs) if (t.id !== keep && !t.pinned) send("close\t" + t.id);
+    } else send(does);
   });
   // The find box (Ctrl+F): over the page, at the top right; what is typed is looked for in the page, Enter goes to the next match, Shift+Enter to the one before, Escape closes it.
   const findBar = document.createElement("div");

@@ -43,6 +43,16 @@ class Settings {
   // Whether the window has the system's bar (a setting, and SOLAR_SYSTEM_TITLE=1 which overrides it).
   bool SystemTitleBar() const;
 
+  // The user's own interface: a style sheet applied over the browser's, and files that replace its documents.
+  static std::string UserStylePath();
+  static std::string UserInterfaceDirectory();
+  static std::string UserStyle();
+  static void SetUserStyle(const std::string& text);
+  // {"userCss":..} for the interface's documents (empty where the user's styles are off).
+  std::string UserStyleJson() const;
+  // {"customize":{"css","cssPath","folder"}} for the settings page.
+  std::string CustomizeJson() const;
+
   static const std::vector<SearchEngine>& Engines();
   // Where the file is (SOLAR_SETTINGS_FILE for tests).
   static std::string Path();

@@ -50,6 +50,8 @@ std::string SidebarDocument();
 // Whether the address is of one of the two layouts of the interface (the process that has it draws the bar, may ask the browser for things, and its picture has parts that are clear).
 bool IsInterfaceAddress(const std::string& address);
 std::string NewTabDocument();
+// Writes the interface's documents to the user's folder, for them to be changed there.
+void ExportInterface();
 std::string SettingsDocument();
 std::string DownloadsDocument();
 std::string TaskManagerDocument();

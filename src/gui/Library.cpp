@@ -149,7 +149,11 @@ void Library::Icon(const std::string& address, const std::string& data) {
 
 void Library::SaveTabs(const std::vector<std::string>& addresses, size_t active) {
   std::string text = std::to_string(active) + "\n";
-  for (const std::string& address : addresses) text += OneLine(address) + "\n";
+  for (std::string line : addresses) {
+    std::replace(line.begin(), line.end(), '\n', ' ');
+    std::replace(line.begin(), line.end(), '\r', ' ');
+    text += line.substr(0, 4 * kMostText) + "\n";
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   if (text == savedTabs_) return;
   savedTabs_ = text;

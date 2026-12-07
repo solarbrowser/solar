@@ -66,6 +66,8 @@
   #shown b { font-weight: 400; color: var(--text); }
   #shown i { font-style: normal; }
   #address { display: none; flex: 1; min-width: 0; border: none; outline: 1px solid transparent; background: transparent; color: var(--text); font: inherit; padding: 0; -webkit-user-select: text; user-select: text; }
+  /* (Buttons the user may add in the editor of the settings.) */
+  #xhome, #xbookmarks, #xhistory, #xsettings { display: none; }
   #dlbutton { display: none; }
   #dlbutton.on { display: flex; }
   #dlbutton.busy svg { color: var(--accent); }
@@ -188,3 +190,25 @@
   .tab:hover .close, .tab.active .close { opacity: 1; }
   .tab .close svg { width: 16px; height: 16px; color: var(--dim); }
   .tab .close:hover { background: var(--button-hover); }
+
+  /* Groups of tabs: a name before them, and their colour along them. */
+  .c0 { --group: #5b7fe0; } .c1 { --group: #d4607f; } .c2 { --group: #4a9a66; } .c3 { --group: #bd8f3e; } .c4 { --group: #8c6cc9; } .c5 { --group: #6a7686; }
+  .group { flex: none; align-self: center; max-width: 130px; height: 20px; margin: 0 3px; padding: 0 8px; border-radius: 6px; background: var(--group); color: #ffffff; font-size: 12px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .group.empty { width: 14px; height: 14px; padding: 0; border-radius: 7px; }
+  .group.shut { opacity: 0.75; }
+  .tab.grouped, .tab.grouped.active { box-shadow: inset 0 -2px 0 var(--group); }
+  .tab.folded { display: none; }
+  body[data-axis="y"] .group { align-self: stretch; width: 100%; max-width: none; height: 24px; margin: 4px 0 3px; line-height: 24px; text-align: left; }
+  body[data-axis="y"] .group.empty { height: 8px; border-radius: 4px; }
+  body[data-axis="y"] .tab.grouped, body[data-axis="y"] .tab.grouped.active { box-shadow: inset 3px 0 0 var(--group); }
+  #tabmenu { display: none; position: fixed; z-index: 30; width: 214px; padding: 6px; border: 1px solid var(--bar-edge); border-radius: 11px; background: var(--bar); box-shadow: 0 8px 26px rgba(10, 16, 36, 0.28); box-sizing: border-box; }
+  #tabmenu.open { display: block; }
+  #tabmenu .item { justify-content: flex-start; width: 100%; height: 30px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; }
+  #tabmenu .item:hover { background: var(--button-hover); }
+  #tabmenu .item span { overflow: hidden; text-overflow: ellipsis; }
+  #tabmenu hr { height: 1px; margin: 5px 4px; border: 0; background: var(--bar-edge); }
+  #tabmenu input { -webkit-user-select: text; user-select: text; display: block; width: 100%; height: 30px; margin: 2px 0 8px; padding: 0 9px; border: 1px solid var(--bar-edge); border-radius: 7px; background: var(--field); color: var(--text); font: inherit; font-size: 13px; outline: 1px solid transparent; box-sizing: border-box; }
+  #tabmenu .dots { display: flex; justify-content: space-between; padding: 0 4px 4px; }
+  #tabmenu button.dot { appearance: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 9px; background: var(--group); }
+  #tabmenu button.dot.on { box-shadow: 0 0 0 2px var(--text); }
+  #tabmenu i.dot { display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 5px; background: var(--group); }

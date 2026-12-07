@@ -200,6 +200,11 @@
   };
 
   globalThis.__solarUiState = (next) => {
+    if (next.userCss !== undefined) {
+      const style = document.createElement("style");
+      style.textContent = next.userCss;
+      document.head.appendChild(style);
+    }
     if (next.shortcuts) showSites(next.shortcuts, next.icons || {});
     if (next.picture !== undefined) { picture = next.picture; drawn = ""; tick(); }
     if (next.settings) { values = next.settings; render(); }

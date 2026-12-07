@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 #include "solar/gui/Chrome.h"
 #include "solar/url/Parser.h"
@@ -26,7 +27,10 @@ const std::map<std::string, std::string>& Defaults() {
       {"colors", "default"},    // default, graphite, ocean, forest, rose, sand: the tint of the browser's own bars
       {"search", "duckduckgo"},  // the id of a search engine
       {"start", ""},             // an address; empty: the page of a new tab
-      {"tabs", "top"},           // top: the tabs along the top of the window; side: in a column at its side; sidebar: the column has the buttons and the address as well
+      {"tabs", "top"},           // top: the tabs along the top of the window; bottom: along its bottom; side: in a column at its side; sidebar: the column has the buttons and the address as well
+      {"tabSide", "left"},       // which side the column is at
+      {"design", ""},            // what the editor of the interface made (JSON, read by the interface itself)
+      {"customUi", "on"},        // on: the user's own style sheet and interface files are used
       {"downloads", ""},         // the folder files are kept in; empty: the system's folder of downloads
       {"downloadAsk", "off"},    // on: each file is asked where it is to be kept
       {"blockAds", "on"},        // on: the requests of advertisements and trackers (the lists of the content blocker) are refused
@@ -127,7 +131,7 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
     if (value.size() > 160) return false;
   } else if (key == "zoom") {
     if (value != "80" && value != "90" && value != "100" && value != "110" && value != "125" && value != "150" && value != "175") return false;
-  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion" || key == "ntClock" || key == "ntShortcuts") {
+  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion" || key == "ntClock" || key == "ntShortcuts" || key == "customUi") {
     if (value != "on" && value != "off") return false;
   } else if (key == "downloads") {
     // (A folder as a full path, or from the user's own: ~/Downloads/Solar. Empty is the system's.)
@@ -141,7 +145,11 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
     const bool absolute = value.empty() || value[0] == '/' || (value.size() > 2 && value[1] == ':' && (value[2] == '\\' || value[2] == '/'));
     if (!absolute || value.find("..") != std::string::npos) return false;
   } else if (key == "tabs") {
-    if (value != "top" && value != "side" && value != "sidebar") return false;
+    if (value != "top" && value != "bottom" && value != "side" && value != "sidebar") return false;
+  } else if (key == "design") {
+    if (!value.empty() && (value.front() != '{' || value.back() != '}')) return false;
+  } else if (key == "tabSide") {
+    if (value != "left" && value != "right") return false;
   } else if (key == "titlebar") {
     if (value != "app" && value != "system") return false;
   } else if (key == "start") {
@@ -223,6 +231,29 @@ std::string Settings::SearchAddress() const {
 std::string Settings::StartAddress() const {
   const std::string start = Get("start");
   return start.empty() ? kNewTabAddress : start;
+}
+
+std::string Settings::UserStylePath() { return (std::filesystem::path(Path()).parent_path() / "ui.css").string(); }
+
+std::string Settings::UserInterfaceDirectory() { return (std::filesystem::path(Path()).parent_path() / "ui").string(); }
+
+std::string Settings::UserStyle() {
+  std::ifstream in(UserStylePath(), std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (text.size() > 60000) text.resize(60000);
+  return text;
+}
+
+void Settings::SetUserStyle(const std::string& text) {
+  std::error_code error;
+  std::filesystem::create_directories(std::filesystem::path(UserStylePath()).parent_path(), error);
+  std::ofstream(UserStylePath(), std::ios::binary | std::ios::trunc) << text;
+}
+
+std::string Settings::UserStyleJson() const { return "{\"userCss\":" + JsonText(Get("customUi") == "on" ? UserStyle() : "") + "}"; }
+
+std::string Settings::CustomizeJson() const {
+  return "{\"customize\":{\"css\":" + JsonText(UserStyle()) + ",\"cssPath\":" + JsonText(UserStylePath()) + ",\"folder\":" + JsonText(UserInterfaceDirectory()) + "}}";
 }
 
 std::string Settings::DownloadDirectory() const { return Get("downloads"); }
