@@ -72,6 +72,7 @@
   .list .item:hover { background: var(--pick); }
   .list .mark { flex: none; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
   .list .mark img { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; }
+  @media (prefers-color-scheme: dark) { .list .mark img { box-sizing: content-box; padding: 1px; margin: -1px; background: #ffffff; } }
   .list .mark svg { width: 16px; height: 16px; color: var(--dim); }
   .list .where { flex: 1; min-width: 0; }
   .list .where b { display: block; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

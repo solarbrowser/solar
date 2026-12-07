@@ -302,7 +302,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::webapi::InstallWebAudioNatives(realm);
       if (uiLink_) solar::gui::InstallDialogNatives(realm, *uiLink_);
       // (The browser's own interface page, and no other, can ask the browser for things.)
-      if (uiLink_ && (solar::gui::IsInterfaceAddress(pageUrl_) || pageUrl_ == solar::gui::kSettingsAddress || pageUrl_ == solar::gui::kDownloadsAddress || pageUrl_ == solar::gui::kTaskManagerAddress)) solar::gui::InstallUiNatives(realm, *uiLink_);
+      if (uiLink_ && (solar::gui::IsInterfaceAddress(pageUrl_) || pageUrl_ == solar::gui::kSettingsAddress || pageUrl_ == solar::gui::kNewTabAddress || pageUrl_ == solar::gui::kDownloadsAddress || pageUrl_ == solar::gui::kTaskManagerAddress)) solar::gui::InstallUiNatives(realm, *uiLink_);
       solar::webapi::InstallCanvasNatives(realm);
       solar::webapi::InstallWebGlNatives(realm);
       solar::webapi::InstallImageLoadNatives(realm);

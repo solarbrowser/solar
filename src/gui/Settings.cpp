@@ -35,6 +35,11 @@ const std::map<std::string, std::string>& Defaults() {
       {"restore", "off"},        // on: a start without an address opens the tabs there were
       {"zoom", "100"},           // the zoom in percent of a site the user has not zoomed
       {"reduceMotion", "off"},   // on: pages are told by prefers-reduced-motion
+      {"ntBackground", "sky"},   // the page of a new tab: sky, dots, plain, picture
+      {"ntPicture", ""},         // the file of the user's picture (set by the browser, from the file window)
+      {"ntClock", "on"},
+      {"ntShortcuts", "on"},
+      {"ntName", ""},            // what the greeting calls the user
   };
   return defaults;
 }
@@ -116,9 +121,13 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
     bool known = false;
     for (const SearchEngine& engine : Engines()) known = known || value == engine.id;
     if (!known) return false;
+  } else if (key == "ntBackground") {
+    if (value != "sky" && value != "dots" && value != "plain" && value != "picture") return false;
+  } else if (key == "ntName") {
+    if (value.size() > 160) return false;
   } else if (key == "zoom") {
     if (value != "80" && value != "90" && value != "100" && value != "110" && value != "125" && value != "150" && value != "175") return false;
-  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion") {
+  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion" || key == "ntClock" || key == "ntShortcuts") {
     if (value != "on" && value != "off") return false;
   } else if (key == "downloads") {
     // (A folder as a full path, or from the user's own: ~/Downloads/Solar. Empty is the system's.)

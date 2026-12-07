@@ -75,12 +75,7 @@ std::string SidebarDocument() { return ExpandInterface(Joined(solar::web::kScrip
 
 bool IsInterfaceAddress(const std::string& address) { return address == kChromeAddress || address == kSideTabsAddress || address == kSidebarAddress; }
 
-std::string NewTabDocument() {
-  std::string text;
-  for (const char* const* piece = solar::web::kScriptNewTab; *piece; ++piece) text += *piece;
-  return text;
-}
-
+std::string NewTabDocument() { return ExpandIcons(Joined(solar::web::kScriptNewTab)); }
 
 std::string SettingsDocument() { return ExpandIcons(ExpandAbout(Joined(solar::web::kScriptSettingsPage))); }
 

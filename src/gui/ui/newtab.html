@@ -4,10 +4,227 @@
 <meta charset="utf-8">
 <title>New tab</title>
 <style>
-  :root { color-scheme: light dark; }
-  html, body { margin: 0; height: 100%; background: #ffffff; }
-  @media (prefers-color-scheme: dark) { html, body { background: #15171c; } }
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --dot: #d9dce3; --card: #ffffff; --edge: #e3e5eb; --text: #1b1f27; --dim: #6c7382;
+    --field: #f2f3f6; --pick: rgba(30, 40, 70, 0.07); --accent: #3b6cf6; --off: #c3c8d3; --knob: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171c; --dot: #2c303a; --card: #20232a; --edge: #30333d; --text: #e8eaf0; --dim: #949bab;
+      --field: #2a2d36; --pick: rgba(255, 255, 255, 0.08); --accent: #7a9bff; --off: #4a505e; --knob: #14161b;
+    }
+  }
+  :root[data-colors=graphite] { --accent: #7d838c; }
+  :root[data-colors=ocean] { --accent: #2f9bc4; }
+  :root[data-colors=forest] { --accent: #4a9a66; }
+  :root[data-colors=rose] { --accent: #d4607f; }
+  :root[data-colors=sand] { --accent: #bd8f3e; }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif; }
+  button { appearance: none; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; outline: 1px solid transparent; cursor: default; }
+  [hidden] { display: none !important; }
+
+  #back { position: fixed; left: 0; top: 0; width: 100%; height: 100%; }
+  #back svg, #back img { display: block; width: 100%; height: 100%; }
+  #back img { object-fit: cover; }
+  body[data-back=dots] #back { background-image: radial-gradient(var(--dot) 1.2px, transparent 1.6px); background-size: 22px 22px; }
+
+  main { position: relative; display: flex; flex-direction: column; align-items: center; width: 100%; height: 100%; padding: 17vh 24px 0; }
+  #time { font-size: 76px; line-height: 1; font-weight: 300; letter-spacing: -1px; }
+  #hello { margin-top: 10px; font-size: 17px; color: var(--dim); }
+  body.over #time, body.over #hello { color: #ffffff; text-shadow: 0 1px 8px rgba(10, 16, 36, 0.45); }
+
+  form { display: flex; align-items: center; width: 100%; max-width: 560px; height: 46px; margin: 30px 0 0; padding: 0 16px; border: 1px solid var(--edge); border-radius: 23px; background: var(--card); }
+  form:focus-within { border-color: var(--accent); }
+  body.over form { border-color: transparent; box-shadow: 0 4px 18px rgba(10, 16, 36, 0.22); }
+  form svg { flex: none; width: 18px; height: 18px; margin-right: 11px; color: var(--dim); }
+  #query { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; outline: 1px solid transparent; }
+
+  #sites { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: 100%; max-width: 600px; margin-top: 26px; }
+  .site { display: flex; flex-direction: column; align-items: center; width: 92px; padding: 10px 4px 8px; border-radius: 12px; }
+  .site:hover { background: var(--pick); }
+  body.over .site:hover { background: rgba(255, 255, 255, 0.16); }
+  .site .tile { display: flex; align-items: center; justify-content: center; width: 46px; height: 46px; border: 1px solid var(--edge); border-radius: 14px; background: var(--card); font-size: 19px; color: var(--dim); }
+  body.over .site .tile { border-color: transparent; background: #ffffff; color: #4a5060; }
+  /* (Site icons are drawn for light: a dark one would be lost on a dark tile.) */
+  .site .tile.icon { background: #ffffff; }
+  .site .tile img { width: 22px; height: 22px; object-fit: contain; }
+  .site .name { width: 100%; margin-top: 7px; font-size: 12px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.over .site .name { color: #ffffff; text-shadow: 0 1px 4px rgba(10, 16, 36, 0.7); }
+
+  #open { position: fixed; right: 18px; bottom: 18px; display: flex; align-items: center; height: 34px; padding: 0 13px; border: 1px solid var(--edge); border-radius: 17px; background: var(--card); font-size: 13px; }
+  #open svg { width: 15px; height: 15px; margin-right: 8px; color: var(--dim); }
+  #panel { position: fixed; right: 14px; bottom: 62px; width: 308px; padding: 14px 16px 8px; border: 1px solid var(--edge); border-radius: 14px; background: var(--card); box-shadow: 0 10px 34px rgba(10, 16, 36, 0.24); }
+  #panel h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--dim); }
+  .choices { display: flex; justify-content: space-between; margin-bottom: 12px; }
+  .choices button { width: 64px; font-size: 12px; color: var(--dim); text-align: center; }
+  .choices .look { display: flex; align-items: center; justify-content: center; width: 64px; height: 44px; margin-bottom: 5px; border: 1px solid var(--edge); border-radius: 9px; overflow: hidden; }
+  .choices button.on { color: var(--text); }
+  .choices button.on .look { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .look svg { width: 100%; height: 100%; }
+  .look.dots { background-image: radial-gradient(var(--dim) 1px, transparent 1.4px); background-size: 9px 9px; }
+  .look.picture svg { width: 18px; height: 18px; color: var(--dim); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; border-top: 1px solid var(--edge); font-size: 13px; }
+  .switch { position: relative; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--off); }
+  .switch .knob { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 7px; background: var(--knob); }
+  .switch.on { background: var(--accent); }
+  .switch.on .knob { left: 17px; }
+  #name { width: 150px; height: 28px; padding: 0 9px; border: 1px solid var(--edge); border-radius: 7px; background: var(--field); color: var(--text); font: inherit; outline: 1px solid transparent; }
+  #name:focus { border-color: var(--accent); }
+  .swatches { display: flex; gap: 7px; }
+  .swatches button { width: 18px; height: 18px; border: 2px solid var(--card); border-radius: 9px; }
+  .swatches button.on { box-shadow: 0 0 0 2px var(--accent); }
 </style>
 </head>
-<body></body>
+<body>
+<div id="back"></div>
+<main id="front" hidden>
+  <div id="time"></div>
+  <div id="hello"></div>
+  <form id="search">{{icon:search}}<input id="query" type="text" spellcheck="false" autocomplete="off" placeholder="Search or type an address"></form>
+  <div id="sites"></div>
+</main>
+<button id="open" hidden>{{icon:tune}}<span>Customize</span></button>
+<div id="panel" hidden>
+  <h2>Background</h2>
+  <div class="choices" id="backgrounds">
+    <button data-value="sky"><span class="look"><svg viewBox="0 0 64 44"><rect width="64" height="44" fill="#8fc3ea"/><circle cx="44" cy="14" r="6" fill="#ffe9a8"/><path d="M0 32 Q16 20 34 31 T64 28 V44 H0Z" fill="#6fa37c"/><path d="M0 40 Q22 30 44 39 T64 37 V44 H0Z" fill="#4d7f5e"/></svg></span>Sky</button>
+    <button data-value="dots"><span class="look dots"></span>Dots</button>
+    <button data-value="plain"><span class="look"></span>Plain</button>
+    <button data-value="picture"><span class="look picture">{{icon:image-outline}}</span>Picture</button>
+  </div>
+  <div class="row" id="pickrow"><span>Your picture</span><button id="pick" style="color:var(--accent)">Choose…</button></div>
+  <div class="row"><span>Clock</span><button class="switch" id="clock" role="switch"><span class="knob"></span></button></div>
+  <div class="row"><span>Shortcuts</span><button class="switch" id="shortcuts" role="switch"><span class="knob"></span></button></div>
+  <div class="row"><span>Your name</span><input id="name" type="text" spellcheck="false" autocomplete="off" maxlength="40"></div>
+  <div class="row"><span>Accent</span>
+    <div class="swatches" id="colors">
+      <button data-value="default" title="Default" style="background:#8fa6e8"></button>
+      <button data-value="graphite" title="Graphite" style="background:#8b9097"></button>
+      <button data-value="ocean" title="Ocean" style="background:#2f9bc4"></button>
+      <button data-value="forest" title="Forest" style="background:#4a9a66"></button>
+      <button data-value="rose" title="Rose" style="background:#d4607f"></button>
+      <button data-value="sand" title="Sand" style="background:#bd8f3e"></button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const send = (text) => { if (typeof __solarUiSend === "function") __solarUiSend(text); };
+  const set = (key, value) => send("set\t" + key + "\t" + value);
+  const two = (n) => (n < 10 ? "0" : "") + n;
+  let values = null, picture = "", drawn = "";
+
+  // The sky of the hour: its colours, and the sun (or the moon) where it is on its way across.
+  const SKIES = {
+    dawn:  { sky: "#e8a68c", disc: "#ffe3b0", hills: ["#a97b8e", "#7a5a7c", "#4f4064"] },
+    day:   { sky: "#7fb6e4", disc: "#ffedb0", hills: ["#8fbf9c", "#5f9a74", "#3f7355"] },
+    dusk:  { sky: "#d9806a", disc: "#ffd08a", hills: ["#8c5670", "#5e3d63", "#3a2b4d"] },
+    night: { sky: "#172140", disc: "#e6e9f5", hills: ["#26325a", "#1b2445", "#111830"] },
+  };
+  const periodOf = (hour) => hour < 5 || hour >= 20 ? "night" : hour < 8 ? "dawn" : hour < 17 ? "day" : "dusk";
+  const HILLS = ["M0 640 C180 560 330 560 500 625 S830 700 1010 610 S1300 540 1440 590 V900 H0Z",
+                 "M0 735 C200 660 380 690 560 745 S900 790 1090 715 S1330 680 1440 710 V900 H0Z",
+                 "M0 830 C240 765 460 800 680 840 S1060 860 1240 810 S1390 790 1440 800 V900 H0Z"];
+  const sky = (now) => {
+    const hour = now.getHours() + now.getMinutes() / 60, period = periodOf(Math.floor(hour)), c = SKIES[period];
+    // (Day from 6 to 20, the rest is the moon's: how far along its arc, 0 at the left.)
+    const sun = hour >= 6 && hour < 20, along = sun ? (hour - 6) / 14 : ((hour + 4) % 24) / 10;
+    const x = Math.round(150 + along * 1140), y = Math.round(500 - Math.sin(along * Math.PI) * 400);
+    let svg = '<svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMax slice"><rect width="1440" height="900" fill="' + c.sky + '"/>';
+    if (period === "night") {
+      for (let i = 0; i < 70; i++) svg += '<circle cx="' + (i * 397 % 1440) + '" cy="' + (i * 211 % 520) + '" r="' + (i % 5 === 0 ? 2.2 : 1.3) + '" fill="#cfd6ee" opacity="' + (i % 3 === 0 ? 0.9 : 0.5) + '"/>';
+    }
+    svg += '<circle cx="' + x + '" cy="' + y + '" r="46" fill="' + c.disc + '"/>';
+    if (!sun) svg += '<circle cx="' + (x + 20) + '" cy="' + (y - 12) + '" r="40" fill="' + c.sky + '"/>';
+    for (let i = 0; i < 3; i++) svg += '<path d="' + HILLS[i] + '" fill="' + c.hills[i] + '"/>';
+    return svg + "</svg>";
+  };
+
+  const tick = () => {
+    if (!values) return;
+    const now = new Date(), hour = now.getHours();
+    $("time").textContent = two(hour) + ":" + two(now.getMinutes());
+    const greeting = hour < 5 || hour >= 22 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    $("hello").textContent = greeting + (values.ntName ? ", " + values.ntName : "");
+    // (The sky is drawn again only when the sun has moved enough to be seen.)
+    const key = values.ntBackground + ":" + hour + ":" + Math.floor(now.getMinutes() / 10) + ":" + picture.length;
+    if (key === drawn) return;
+    drawn = key;
+    const back = $("back"), kind = values.ntBackground === "picture" && !picture ? "plain" : values.ntBackground;
+    document.body.dataset.back = kind;
+    document.body.className = kind === "sky" || kind === "picture" ? "over" : "";
+    back.textContent = "";
+    if (kind === "sky") back.innerHTML = sky(now);
+    if (kind === "picture") { const image = document.createElement("img"); image.src = picture; back.appendChild(image); }
+  };
+
+  const render = () => {
+    document.documentElement.dataset.colors = values.colors;
+    for (const b of $("backgrounds").children) b.className = b.dataset.value === values.ntBackground ? "on" : "";
+    for (const b of $("colors").children) b.className = b.dataset.value === values.colors ? "on" : "";
+    for (const [id, key] of [["clock", "ntClock"], ["shortcuts", "ntShortcuts"]]) $(id).className = "switch" + (values[key] === "on" ? " on" : "");
+    if (document.activeElement !== $("name")) $("name").value = values.ntName || "";
+    $("pickrow").hidden = values.ntBackground !== "picture";
+    $("time").hidden = $("hello").hidden = values.ntClock !== "on";
+    $("sites").hidden = values.ntShortcuts !== "on";
+    $("front").hidden = false;
+    $("open").hidden = false;
+    drawn = "";
+    tick();
+  };
+
+  const showSites = (sites, icons) => {
+    const box = $("sites");
+    box.textContent = "";
+    for (const entry of sites) {
+      const site = document.createElement("button");
+      site.className = "site";
+      site.title = entry.url;
+      const tile = document.createElement("span");
+      tile.className = "tile";
+      const name = (entry.title || entry.host || entry.url).trim();
+      if (icons[entry.host]) { tile.className = "tile icon"; const image = document.createElement("img"); image.src = icons[entry.host]; tile.appendChild(image); }
+      else tile.textContent = (entry.host || name).replace(/^www\./, "").charAt(0).toUpperCase();
+      const label = document.createElement("span");
+      label.className = "name";
+      label.textContent = name;
+      site.appendChild(tile);
+      site.appendChild(label);
+      site.addEventListener("click", () => send("go\t" + entry.url));
+      box.appendChild(site);
+    }
+  };
+
+  globalThis.__solarUiState = (next) => {
+    if (next.shortcuts) showSites(next.shortcuts, next.icons || {});
+    if (next.picture !== undefined) { picture = next.picture; drawn = ""; tick(); }
+    if (next.settings) { values = next.settings; render(); }
+  };
+
+  $("search").addEventListener("submit", (e) => { e.preventDefault(); if ($("query").value.trim()) send("go\t" + $("query").value); });
+  $("query").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if ($("query").value.trim()) send("go\t" + $("query").value); } });
+  $("open").addEventListener("click", () => { $("panel").hidden = !$("panel").hidden; });
+  $("back").addEventListener("click", () => { $("panel").hidden = true; });
+  $("front").addEventListener("click", () => { $("panel").hidden = true; });
+  $("backgrounds").addEventListener("click", (e) => {
+    const b = e.target.closest ? e.target.closest("button") : null;
+    if (!b) return;
+    set("ntBackground", b.dataset.value);
+    if (b.dataset.value === "picture" && !picture) send("pick");
+  });
+  $("colors").addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("button") : null; if (b) set("colors", b.dataset.value); });
+  $("pick").addEventListener("click", () => send("pick"));
+  $("clock").addEventListener("click", () => set("ntClock", values.ntClock === "on" ? "off" : "on"));
+  $("shortcuts").addEventListener("click", () => set("ntShortcuts", values.ntShortcuts === "on" ? "off" : "on"));
+  $("name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("name").blur(); });
+  $("name").addEventListener("blur", () => set("ntName", $("name").value));
+  setInterval(tick, 5000);
+  send("ready");
+})();
+</script>
+</body>
 </html>

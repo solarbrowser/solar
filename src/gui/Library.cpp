@@ -12,6 +12,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 
 #include "solar/web-api/Storage.h"
@@ -24,6 +25,8 @@ constexpr size_t kMostHistory = 3000;
 constexpr size_t kMostText = 2048;
 constexpr size_t kMostIcons = 300;
 constexpr size_t kMostIcon = 64 * 1024;
+constexpr size_t kMostShortcuts = 12;
+constexpr size_t kMostPicture = 8 * 1024 * 1024;
 
 bool Kept(const std::string& address) { return address.size() <= kMostText && (address.rfind("http://", 0) == 0 || address.rfind("https://", 0) == 0 || address.rfind("file:", 0) == 0); }
 
@@ -258,6 +261,45 @@ void Library::ClearBookmarks() {
   std::lock_guard<std::mutex> lock(mutex_);
   bookmarks_.clear();
   Write(PathOf("bookmarks"), bookmarks_);
+}
+
+std::string Library::ShortcutsJson() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<Entry> chosen;  // (the one to show first is last, as the lists are kept)
+  std::set<std::string> taken;
+  for (auto it = bookmarks_.rbegin(); it != bookmarks_.rend() && chosen.size() < kMostShortcuts; ++it) {
+    chosen.insert(chosen.begin(), *it);
+    taken.insert(HostIn(it->url));
+  }
+  for (auto it = history_.rbegin(); it != history_.rend() && chosen.size() < 6; ++it) {
+    const std::string host = HostIn(it->url);
+    if (host.empty() || !taken.insert(host).second) continue;
+    const std::string name = host.rfind("www.", 0) == 0 ? host.substr(4) : host;
+    chosen.insert(chosen.begin(), {it->url.substr(0, it->url.find("//") + 2) + host + "/", name, it->time});
+  }
+  return Json("shortcuts", chosen);
+}
+
+std::string Library::PictureAddress(const std::string& path) {
+  std::error_code error;
+  if (path.empty() || !std::filesystem::is_regular_file(path, error) || std::filesystem::file_size(path, error) > kMostPicture || error) return "";
+  std::ifstream in(path, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const char* type = bytes.rfind("\x89PNG", 0) == 0 ? "png" : bytes.rfind("\xff\xd8\xff", 0) == 0 ? "jpeg" : bytes.rfind("GIF8", 0) == 0 ? "gif" : bytes.size() > 12 && bytes.compare(8, 4, "WEBP") == 0 ? "webp" : nullptr;
+  if (!type) return "";
+  static const char* const kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string address = std::string("data:image/") + type + ";base64,";
+  address.reserve(address.size() + bytes.size() / 3 * 4 + 4);
+  for (size_t i = 0; i < bytes.size(); i += 3) {
+    const size_t left = bytes.size() - i;
+    const unsigned a = static_cast<unsigned char>(bytes[i]), b = left > 1 ? static_cast<unsigned char>(bytes[i + 1]) : 0, c = left > 2 ? static_cast<unsigned char>(bytes[i + 2]) : 0;
+    const unsigned bits = a << 16 | b << 8 | c;
+    address += kDigits[bits >> 18];
+    address += kDigits[bits >> 12 & 63];
+    address += left > 1 ? kDigits[bits >> 6 & 63] : '=';
+    address += left > 2 ? kDigits[bits & 63] : '=';
+  }
+  return address;
 }
 
 std::string Library::HistoryJson() const {

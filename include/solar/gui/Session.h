@@ -147,6 +147,7 @@ class Session {
   uint32_t chrome() const;
   // Whether the renderer is the one of the settings page (solar://settings/), which may change the settings.
   bool IsSettings(uint32_t host) const;
+  bool IsNewTabPage(uint32_t host) const;
   void SendChrome(wire::ToRenderer type, const std::string& bytes);
   // The title the shown page has (for the interface).
   void SetTitle(uint32_t host, const std::string& title);

@@ -39,6 +39,11 @@ class Library {
   std::vector<std::string> SavedTabs(size_t& active) const;
   void ForgetTabs();
 
+  // The sites a new tab offers: the bookmarks, then the sites last visited. {"shortcuts":[..],"icons":{..}}
+  std::string ShortcutsJson() const;
+  // A picture of the user's as a data: address; empty where the file is none or too large.
+  static std::string PictureAddress(const std::string& path);
+
   // {"history":[{"url":..,"title":..,"time":seconds,"host":..},..],"icons":{host:data}} newest first, and the same with "bookmarks".
   std::string HistoryJson() const;
   std::string BookmarksJson() const;

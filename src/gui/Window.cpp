@@ -89,6 +89,7 @@ SDL_HitTestResult HitTest(SDL_Window* window, const SDL_Point* point, void*) {
 
 // The system's dialog for opening files: its answer comes on any thread and is handed to the window's own as an event.
 constexpr int kPickedEvent = 4;
+constexpr int kPictureEvent = 5;  // (data1: the path chosen for the new tab's picture, data2: the host that asked)
 struct Picked {
   uint32_t host = 0, request = 0;
   std::vector<std::string> paths;
@@ -691,7 +692,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
       case wire::ToBrowser::UiCommand: {
         // What the interface asks (only its own process is heard).
         const bool fromBar = message.host == session.chrome(), fromSettings = !fromBar && session.IsSettings(message.host), fromDownloads = !fromBar && !fromSettings && session.IsDownloadsPage(message.host), fromTasks = !fromBar && !fromSettings && !fromDownloads && session.IsTaskManagerPage(message.host);
-        if (!fromBar && !fromSettings && !fromDownloads && !fromTasks) break;
+        const bool fromNewTab = !fromBar && !fromSettings && !fromDownloads && !fromTasks && session.IsNewTabPage(message.host);
+        if (!fromBar && !fromSettings && !fromDownloads && !fromTasks && !fromNewTab) break;
         const std::string& text = message.bytes;
         const size_t tab = text.find('\t');
         const std::string verb = text.substr(0, tab), rest = tab == std::string::npos ? "" : text.substr(tab + 1);
@@ -704,6 +706,37 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
         if (fromDownloads && verb != "ready" && verb.rfind("dl-", 0) != 0) break;  // (the page of the downloads asks of the downloads and of nothing else)
         if (fromDownloads && verb == "ready") {
           session.PushState();
+          break;
+        }
+        if (fromNewTab) {
+          // The page of a new tab may read and change how it looks, and go where the user asks.
+          if (verb == "ready") {
+            session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().ShortcutsJson());
+            session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
+            if (const std::string picture = Library::PictureAddress(Settings::Instance().Get("ntPicture")); !picture.empty()) session.Send(message.host, wire::ToRenderer::UiState, "{\"picture\":\"" + picture + "\"}");
+          } else if (verb == "go") {
+            const std::string where = AddressFromInput(rest, Settings::Instance().SearchAddress());
+            if (!where.empty()) session.Go(where);
+          } else if (verb == "set") {
+            const size_t second = rest.find('\t');
+            const std::string key = rest.substr(0, second);
+            const bool own = key == "ntBackground" || key == "ntClock" || key == "ntShortcuts" || key == "ntName" || key == "colors";
+            if (own && second != std::string::npos && Settings::Instance().Set(key, rest.substr(second + 1))) {
+              session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
+              if (key == "colors") session.PushState();
+            }
+          } else if (verb == "pick") {
+            static const SDL_DialogFileFilter kPictures[] = {{"Pictures", "png;jpg;jpeg;webp;gif"}};
+            SDL_ShowOpenFileDialog([](void* data, const char* const* files, int) {
+              if (!files || !files[0]) return;
+              SDL_Event event{};
+              event.type = SDL_EVENT_USER;
+              event.user.code = kPictureEvent;
+              event.user.data1 = new std::string(files[0]);
+              event.user.data2 = data;
+              SDL_PushEvent(&event);
+            }, reinterpret_cast<void*>(static_cast<uintptr_t>(message.host)), window, kPictures, 1, nullptr, false);
+          }
           break;
         }
         if (fromSettings) {
@@ -743,7 +776,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             }
           } else if (verb == "set") {
             const size_t second = rest.find('\t');
-            if (second != std::string::npos && Settings::Instance().Set(rest.substr(0, second), rest.substr(second + 1))) {
+            // (The picture's file is only ever one the user chose in the file window.)
+            if (second != std::string::npos && rest.substr(0, second) != "ntPicture" && Settings::Instance().Set(rest.substr(0, second), rest.substr(second + 1))) {
               session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
               if (rest.rfind("blockAds\t", 0) == 0) session.Broadcast(wire::ToRenderer::Blocking, Settings::Instance().Get("blockAds") == "on" ? "\x01" : std::string(1, '\0'));
               // The tabs are moved to the other layout at once: another interface is started for it, and the pages are told how large they are now.
@@ -1151,6 +1185,18 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           break;
         }
         case SDL_EVENT_USER: {
+          if (event.user.code == kPictureEvent) {
+            const std::unique_ptr<std::string> path(static_cast<std::string*>(event.user.data1));
+            const uint32_t host = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(event.user.data2));
+            const std::string picture = Library::PictureAddress(*path);
+            if (!picture.empty() && Settings::Instance().Set("ntPicture", *path)) {
+              Settings::Instance().Set("ntBackground", "picture");
+              session.Send(host, wire::ToRenderer::UiState, "{\"picture\":\"" + picture + "\"}");
+              session.Send(host, wire::ToRenderer::UiState, Settings::Instance().Json());
+            }
+            forward = false;
+            break;
+          }
           if (event.user.code == kPickedEvent) {
             const std::unique_ptr<Picked> picked(static_cast<Picked*>(event.user.data1));
             session.FilesPicked(picked->host, picked->request, picked->paths);

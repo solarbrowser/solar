@@ -2544,6 +2544,11 @@ bool Session::IsSettings(uint32_t host) const {
   return found && !found->gone && found->site == std::string("solar:") + kSettingsAddress;
 }
 
+bool Session::IsNewTabPage(uint32_t host) const {
+  std::shared_ptr<Host> found = impl_->Find(host);
+  return found && !found->gone && found->site == std::string("solar:") + kNewTabAddress;
+}
+
 void Session::SendChrome(wire::ToRenderer type, const std::string& bytes) { Send(impl_->chromeId.load(), type, bytes); }
 
 void Session::SetTitle(uint32_t host, const std::string& text) {
