@@ -65,6 +65,12 @@ class CookieJar {
   // The cookies that outlast the browser (those with a time they end), as bytes for a file, and back. A session cookie is not among them.
   std::string Save() const;
   void Load(std::string_view saved);
+  // Forgets every cookie (the user asks for it).
+  void Clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cookies_.clear();
+    ++version_;
+  }
   // Grows with every change of what Save would give.
   uint64_t version() const {
     std::lock_guard<std::mutex> lock(mutex_);

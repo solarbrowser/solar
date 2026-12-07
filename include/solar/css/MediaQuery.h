@@ -24,6 +24,7 @@ struct MediaEnvironment {
   double deviceHeight = 600;
   double resolution = 1;  // dppx
   std::string colorScheme = "light";
+  bool reducedMotion = false;
   std::string type = "screen";  // "print" while a document is printed
 };
 

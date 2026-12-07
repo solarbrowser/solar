@@ -86,6 +86,8 @@
 
   const shownUrl = () => (/^solar:\/\/newtab/.test(state.url) ? "" : state.url);
   globalThis.__solarUiState = (next) => {
+    if (next.colors) document.documentElement.setAttribute("data-colors", next.colors);
+    if (next.bookmarked !== undefined && $("star")) $("star").className = next.bookmarked === null ? "none" : next.bookmarked ? "marked" : "";
     if (next.openFind) { globalThis.__solarFindUi.open(); return; }
     if (next.find) { globalThis.__solarFindUi.show(next.find); return; }
     if (next.icon) {
@@ -189,7 +191,7 @@
   tabMenu.id = "tabmenu";
   document.body.appendChild(tabMenu);
   let tabMenuFor = 0, lastOverlay = "0";
-  const barTop = Number(document.body.dataset.top || 88);
+  const barTop = Number(document.body.dataset.top || 80);
   const FIND_WIDTH = 372;
   let findOpen = false, dlOpen = false, dlOverlay = 0;
   // What the page in front asks of the user (an alert, a confirm, a prompt, or a permission): a box under the address the browser has for it.
@@ -315,7 +317,7 @@
   globalThis.__solarDrmUi = showDrm;
   const syncOverlay = () => {
     // (A menu or a question has the window; the find box has only the place it is in. A question darkens all of the page.)
-    let wanted = asking || printJob ? "full" : menuOpen ? 330 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen || drmShown ? 62 : 0;
+    let wanted = asking || printJob ? "full" : menuOpen ? menu.offsetHeight + 36 : tabMenuFor ? 150 : dlOpen ? dlOverlay : findOpen || drmShown ? 62 : 0;
     // (A strip at the top takes only its own place of the page: the find box, or the notice, or both.)
     const alone = !asking && !printJob && !menuOpen && !tabMenuFor && !dlOpen;
     const place = !alone ? "" : findOpen && !drmShown ? "\t" + Math.max(0, window.innerWidth - FIND_WIDTH - 16) + "\t" + (window.innerWidth - 8)
@@ -403,7 +405,7 @@
     html += '<button class="all" data-do="downloads-page">Show all downloads</button>';
     dlPanel.innerHTML = html;
     // (How tall the interface is to be while the list is open: the list, and room around it.)
-    dlOverlay = 4 + 44 + Math.max(1, downloads.length) * 56 + 50 + (88 - barTop);
+    dlOverlay = 4 + 44 + Math.max(1, downloads.length) * 56 + 50 + (document.body.dataset.axis === "y" ? 88 - barTop : 0);
   };
   const placeDownloads = () => {
     // (Under the button, at the right; in the column that has everything, above its foot.)
@@ -446,6 +448,8 @@
     syncOverlay();
   };
   $("menuButton").addEventListener("click", () => setMenu(!menuOpen));
+  // (The star is inside the address field, which a click anywhere else on begins to edit.)
+  if ($("star")) $("star").addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); send("bookmark"); });
   menu.addEventListener("click", (e) => {
     // (The zoom is changed with the menu left open, so that it can be changed again.)
     const zoom = e.target.closest ? e.target.closest("[data-zoom]") : null;

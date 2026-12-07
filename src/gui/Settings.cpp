@@ -23,6 +23,7 @@ namespace {
 const std::map<std::string, std::string>& Defaults() {
   static const std::map<std::string, std::string> defaults = {
       {"theme", "system"},      // system, light, dark
+      {"colors", "default"},    // default, graphite, ocean, forest, rose, sand: the tint of the browser's own bars
       {"search", "duckduckgo"},  // the id of a search engine
       {"start", ""},             // an address; empty: the page of a new tab
       {"tabs", "top"},           // top: the tabs along the top of the window; side: in a column at its side; sidebar: the column has the buttons and the address as well
@@ -30,6 +31,10 @@ const std::map<std::string, std::string>& Defaults() {
       {"downloadAsk", "off"},    // on: each file is asked where it is to be kept
       {"blockAds", "on"},        // on: the requests of advertisements and trackers (the lists of the content blocker) are refused
       {"titlebar", "app"},       // app: the browser draws the buttons of the window; system: the system's bar
+      {"keepHistory", "on"},     // on: the pages visited are put in the history
+      {"restore", "off"},        // on: a start without an address opens the tabs there were
+      {"zoom", "100"},           // the zoom in percent of a site the user has not zoomed
+      {"reduceMotion", "off"},   // on: pages are told by prefers-reduced-motion
   };
   return defaults;
 }
@@ -105,11 +110,15 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
   std::string value = rawValue;
   if (key == "theme") {
     if (value != "system" && value != "light" && value != "dark") return false;
+  } else if (key == "colors") {
+    if (value != "default" && value != "graphite" && value != "ocean" && value != "forest" && value != "rose" && value != "sand") return false;
   } else if (key == "search") {
     bool known = false;
     for (const SearchEngine& engine : Engines()) known = known || value == engine.id;
     if (!known) return false;
-  } else if (key == "downloadAsk" || key == "blockAds") {
+  } else if (key == "zoom") {
+    if (value != "80" && value != "90" && value != "100" && value != "110" && value != "125" && value != "150" && value != "175") return false;
+  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion") {
     if (value != "on" && value != "off") return false;
   } else if (key == "downloads") {
     // (A folder as a full path, or from the user's own: ~/Downloads/Solar. Empty is the system's.)
@@ -143,6 +152,14 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
   }
   Save();
   return true;
+}
+
+void Settings::Reset() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    values_ = Defaults();
+  }
+  Save();
 }
 
 void Settings::Save() const {

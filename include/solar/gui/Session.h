@@ -87,6 +87,19 @@ class Session {
   void NewTab(const std::string& address);
   // The page of the browser at this address is shown: in the tab that already has it, or in a new one.
   void ShowPage(const std::string& address);
+  // The settings, at one of its sections ("about", "history", "bookmarks", "privacy"); what a settings page that has just come asks for.
+  void ShowSettings(const std::string& section);
+  std::string TakeSettingsSection();
+  // The page in front is marked, or no more.
+  void ToggleBookmark();
+  // The tabs of the last time, the one at `front` in front.
+  void Restore(const std::vector<std::string>& addresses, size_t front);
+  // {"permissions":[{"origin","what","state"}]}
+  std::string PermissionsJson() const;
+  void RemovePermission(const std::string& origin, const std::string& what);
+  void DefaultZoomChanged();
+  // "history", "cookies", "sitedata", "bookmarks" or "reset" (all of those, the permissions and the settings).
+  void ClearData(const std::string& what);
   void CloseTab(uint32_t tab);
   // The number of the tab that is shown (0: none).
   uint32_t activeTab() const;

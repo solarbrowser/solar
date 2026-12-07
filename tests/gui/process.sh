@@ -6,7 +6,7 @@ pass=0; fail=0
 check() { if [ "$2" = "ok" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1"; fi; }
 dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
 # (The settings are the test's own: the user's, which may put the tabs at the side or give the window the system's bar, change what is looked at.)
-export SOLAR_SETTINGS_FILE="$dir/settings.conf"
+export SOLAR_SETTINGS_FILE="$dir/settings.conf" SOLAR_IDB_DIR="$dir/idb"
 printf '<body style="margin:0;background:#c00"><input style="width:300px;height:40px;margin:10px"><p>process test</p>' > "$dir/page.html"
 
 # It paints (a picture of the window, made by the page's process and shown by the browser's).
@@ -25,7 +25,7 @@ while pos < len(d):
 raw = zlib.decompress(idat)
 bpp = 4
 stride = w * bpp
-print("ok" if (w, h) == (1280, 712) and len(raw) == h * (stride + 1) else "no")
+print("ok" if (w, h) == (1280, 720) and len(raw) == h * (stride + 1) else "no")
 P
 )"
 

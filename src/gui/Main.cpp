@@ -83,6 +83,7 @@
 #include "solar/gui/Chrome.h"
 #include "solar/gui/Platform.h"
 #include "solar/gui/Sandbox.h"
+#include "solar/gui/Library.h"
 #include "solar/gui/Settings.h"
 #include "solar/gui/UiNatives.h"
 #include "solar/gui/Renderer.h"
@@ -1289,6 +1290,7 @@ int RendererMain(int fd, int networkFd, int argc, char** argv, bool sandboxed = 
     shared.pixelHeight = geometry.pixelHeight;
     shared.density = geometry.density;
     shared.dark = geometry.dark;
+    shared.reducedMotion = geometry.reducedMotion;
     if (const char* forced = std::getenv("SOLAR_GUI_DENSITY")) {
       const float d = static_cast<float>(std::atof(forced));
       if (d >= 1) {
@@ -1531,7 +1533,10 @@ int main(int argc, char** argv) {
     // (A page that was asked for by a file may be taken to files; one that came from the network may not.)
     const std::string given = argc > 1 ? argv[1] : solar::gui::Settings::Instance().StartAddress();
     const std::string address = AddressOf(given);
-    result = solar::gui::RunWindow(window, renderer, services, std::move(launcher), address.starts_with("file://"), address);
+    std::vector<std::string> before;
+    size_t front = 0;
+    if (argc <= 1 && solar::gui::Settings::Instance().Get("restore") == "on") before = solar::gui::Library::Instance().SavedTabs(front);
+    result = solar::gui::RunWindow(window, renderer, services, std::move(launcher), address.starts_with("file://"), address, before, front);
   }
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
@@ -1673,6 +1678,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     environment.height = environment.deviceHeight = h;
     environment.resolution = shared.density.load();
     environment.colorScheme = shared.dark.load() ? "dark" : "light";
+    environment.reducedMotion = shared.reducedMotion.load();
     solar::net::SetPrefersDark(shared.dark.load());
     solar::css::SetCurrentMediaEnvironment(environment);
   };

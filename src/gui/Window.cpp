@@ -31,6 +31,7 @@
 
 #include "solar/gui/Chrome.h"
 #include "solar/gui/FrameBuffer.h"
+#include "solar/gui/Library.h"
 #include "solar/gui/Settings.h"
 #include "solar/gui/SdlAudio.h"
 #include "solar/gui/Wire.h"
@@ -131,7 +132,7 @@ void ShowFileDialog(SDL_Window* window, uint32_t host, uint32_t request, const s
 
 }  // namespace
 
-int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& services, Launcher launcher, bool allowFiles, const std::string& address) {
+int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& services, Launcher launcher, bool allowFiles, const std::string& address, const std::vector<std::string>& before, size_t front) {
   std::mutex mutex;
   std::deque<Message> inbox;
   const auto push = [&](Message message) {
@@ -239,6 +240,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     const std::string theme = Settings::Instance().Get("theme");
     return theme == "dark" || (theme == "system" && SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
   };
+  const auto reducedMotion = [] { return Settings::Instance().Get("reduceMotion") == "on"; };
   // What the interface is told its size is: the bar (and what comes down from it), or the whole window with the tabs at the side.
   const auto chromeGeometry = [&] {
     int w = 0, h = 0, pw = 0, ph = 0;
@@ -248,10 +250,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     if (overlayFull) overlay = std::max(0, h - kChromeHeight);
     Writer out;
     if (sideTabs) {
-      wire::Write(out, wire::Geometry{w, std::max(1, h), pw, std::max(1, ph), density, dark()});
+      wire::Write(out, wire::Geometry{w, std::max(1, h), pw, std::max(1, ph), density, dark(), reducedMotion()});
     } else {
       const int extra = barPoints() > 0 ? overlay : 0;
-      wire::Write(out, wire::Geometry{w, kChromeHeight + extra, pw, static_cast<int>(std::lround((kChromeHeight + extra) * density)), density, dark()});
+      wire::Write(out, wire::Geometry{w, kChromeHeight + extra, pw, static_cast<int>(std::lround((kChromeHeight + extra) * density)), density, dark(), reducedMotion()});
     }
     return out.bytes();
   };
@@ -286,7 +288,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     const float density = SDL_GetWindowPixelDensity(window);
     const int bar = barPixels(), barPts = barPoints(), left = leftPixels(), leftPts = leftPoints();
     Writer out;
-    wire::Write(out, wire::Geometry{std::max(1, w - leftPts), std::max(1, h - barPts), std::max(1, pw - left), std::max(1, ph - bar), density, dark()});
+    wire::Write(out, wire::Geometry{std::max(1, w - leftPts), std::max(1, h - barPts), std::max(1, pw - left), std::max(1, ph - bar), density, dark(), reducedMotion()});
     session.Broadcast(wire::ToRenderer::Resize, out.bytes());
     session.SendChrome(wire::ToRenderer::Resize, chromeGeometry());
   };
@@ -708,6 +710,37 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           // The settings page may read and change the settings, and do nothing else.
           if (verb == "ready") {
             session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
+            if (const std::string section = session.TakeSettingsSection(); !section.empty()) session.Send(message.host, wire::ToRenderer::UiState, "{\"page\":\"" + section + "\"}");
+          } else if (verb == "history") {
+            session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().HistoryJson());
+          } else if (verb == "bookmarks") {
+            session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().BookmarksJson());
+          } else if (verb == "permissions") {
+            session.Send(message.host, wire::ToRenderer::UiState, session.PermissionsJson());
+          } else if (verb == "unpermit") {
+            if (const size_t tab = rest.find('\t'); tab != std::string::npos) session.RemovePermission(rest.substr(0, tab), rest.substr(tab + 1));
+            session.Send(message.host, wire::ToRenderer::UiState, session.PermissionsJson());
+          } else if (verb == "forget") {
+            Library::Instance().Forget(rest);
+            session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().HistoryJson());
+          } else if (verb == "unbookmark") {
+            Library::Instance().RemoveBookmark(rest);
+            session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().BookmarksJson());
+            session.PushState();
+          } else if (verb == "open") {
+            // (From the lists of the history and the bookmarks: web and file addresses only.)
+            if (rest.rfind("http://", 0) == 0 || rest.rfind("https://", 0) == 0 || rest.rfind("file:", 0) == 0) session.NewTab(rest);
+          } else if (verb == "clear") {
+            if (rest == "history" || rest == "cookies" || rest == "sitedata" || rest == "reset") {
+              session.ClearData(rest);
+              if (rest == "reset") {
+                session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
+                session.DefaultZoomChanged();
+                sendGeometry();
+                present();
+              }
+              session.Send(message.host, wire::ToRenderer::UiState, "{\"cleared\":\"" + rest + "\"}");
+            }
           } else if (verb == "set") {
             const size_t second = rest.find('\t');
             if (second != std::string::npos && Settings::Instance().Set(rest.substr(0, second), rest.substr(second + 1))) {
@@ -715,7 +748,10 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
               if (rest.rfind("blockAds\t", 0) == 0) session.Broadcast(wire::ToRenderer::Blocking, Settings::Instance().Get("blockAds") == "on" ? "\x01" : std::string(1, '\0'));
               // The tabs are moved to the other layout at once: another interface is started for it, and the pages are told how large they are now.
               // The colours too: the pages and the interface are told (they are given the size again, with the colours the user wants).
-              if (rest.rfind("theme\t", 0) == 0) {
+              if (rest.rfind("colors\t", 0) == 0) session.PushState();
+              if (rest.rfind("zoom\t", 0) == 0) session.DefaultZoomChanged();
+              if (rest.rfind("restore\t", 0) == 0) session.PushState();
+              if (rest.rfind("theme\t", 0) == 0 || rest.rfind("reduceMotion\t", 0) == 0) {
                 sendGeometry();
                 present();
               }
@@ -783,6 +819,11 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
           session.PushState();
           session.SendChrome(wire::ToRenderer::UiState, Settings::Instance().Json());
         } else if (verb == "settings") session.ShowPage(kSettingsAddress);
+        else if (verb == "about") session.ShowSettings("about");
+        else if (verb == "history-page") session.ShowSettings("history");
+        else if (verb == "bookmarks-page") session.ShowSettings("bookmarks");
+        else if (verb == "bookmark") session.ToggleBookmark();
+        else if (verb == "printpage") session.Print();
         else if (verb == "overlay") {
           // The interface asks to be taller (a menu) or to be as it was: it takes the keys while it is, and the window tells the pages and it how large they are.
           overlayFull = rest.starts_with("full");
@@ -871,7 +912,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
   // (A run that only takes a picture has no one to answer.)
   session.SetLocator(LocatePosition);
   session.SetDialogsShown(!noBar && (!std::getenv("SOLAR_GUI_SHOT") || std::getenv("SOLAR_BROWSER_SCRIPT")));
-  session.Open(address);
+  if (before.empty()) session.Open(address);
+  else session.Restore(before, front);
   sendGeometry();
   // (SOLAR_BROWSER_SCRIPT="wait:ms;go:address;back;forward": what the user would do with the history and the address bar, for trying the browser's side without a window to click in.)
   std::thread script;
@@ -1311,6 +1353,12 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
               barFocused = true;
               session.SendChrome(wire::ToRenderer::UiState, "{\"focusAddress\":true}");
             }
+            forward = false;
+          } else if (ctrl && input.key == SDLK_H) {
+            session.ShowSettings("history");
+            forward = false;
+          } else if (ctrl && input.key == SDLK_D) {
+            session.ToggleBookmark();
             forward = false;
           } else if (ctrl && input.key == SDLK_J) {
             session.ShowPage(kDownloadsAddress);

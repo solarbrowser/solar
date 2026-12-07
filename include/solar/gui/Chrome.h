@@ -13,7 +13,7 @@
 namespace solar::gui {
 
 // The height of the bar, in points: the strip of the tabs and the bar of the address, when the tabs are along the top.
-constexpr int kChromeHeight = 88;
+constexpr int kChromeHeight = 80;
 // With the tabs at the side: the bar of the address alone is at the top, and the column of the tabs is this wide at the left.
 constexpr int kToolbarHeight = 48;
 constexpr int kSideWidth = 240;

@@ -300,6 +300,7 @@ struct World {
 int main() {
   // (The settings are the test's own: the user's decide where downloads go and whether they are asked about.)
   setenv("SOLAR_SETTINGS_FILE", (std::filesystem::temp_directory_path() / "solar-session-settings.conf").c_str(), 1);
+  setenv("SOLAR_IDB_DIR", (std::filesystem::temp_directory_path() / "solar-session-idb").c_str(), 1);  // (the history the session keeps is the test's own)
   std::filesystem::remove(std::filesystem::temp_directory_path() / "solar-session-settings.conf");
   std::atomic<int> servedA{0}, servedB{0};
   std::mutex postMutex;

@@ -61,6 +61,11 @@ class BrowserServices {
   // The browser's loop (where what the network tells is run), and a fetch of its own: a document of a navigation, with the cookies, the cache and the redirects, which `handler` hears of on
   // that loop. Both from any thread (the fetch returns at once; its handle is for the loop's thread to cancel).
   void Post(std::function<void()> task);
+
+  // What the user asks to be forgotten: every cookie; or everything the sites have stored (localStorage, IndexedDB, caches). A page
+  // that is open keeps what it holds in memory until it is loaded again.
+  void ClearCookies();
+  void ClearSiteData();
   net::FetchHandle Fetch(const url::Url& address, net::FetchHandler& handler, net::FetchOptions options);
 
   struct Impl;

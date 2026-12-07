@@ -6,77 +6,110 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f4f5f8; --side: #eceef3; --card: #ffffff; --edge: #dfe2ea; --text: #1b1f27; --dim: #697181;
-    --accent: #3b6cf6; --pick: rgba(30, 40, 70, 0.08); --field: #eff1f6; --on: #3b6cf6; --off: #b4bac8; --knob: #ffffff; --seg: #ffffff;
-    --shadow: 0 1px 2px rgba(25, 35, 70, 0.06);
+    --bg: #f6f7f9; --card: #ffffff; --edge: #e3e5eb; --text: #1b1f27; --dim: #6c7382;
+    --accent: #3b6cf6; --pick: rgba(30, 40, 70, 0.065); --pick-strong: rgba(30, 40, 70, 0.1); --field: #f0f1f5; --off: #c3c8d3; --knob: #ffffff; --seg: #ffffff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #15171c; --side: #1b1e25; --card: #1e2129; --edge: #2c303a; --text: #e8eaf0; --dim: #949bab;
-      --accent: #7a9bff; --pick: rgba(255, 255, 255, 0.08); --field: #292d37; --on: #7a9bff; --off: #4d5362; --knob: #14161b; --seg: #3a3f4c;
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+      --bg: #17191e; --card: #1f2128; --edge: #2c2f38; --text: #e8eaf0; --dim: #949bab;
+      --accent: #7a9bff; --pick: rgba(255, 255, 255, 0.065); --pick-strong: rgba(255, 255, 255, 0.11); --field: #2a2d36; --off: #4a505e; --knob: #14161b; --seg: #3a3f4c;
     }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; color: var(--text); font: 15px/1.45 system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif; }
+  html, body { margin: 0; height: 100%; color: var(--text); font: 14px/1.45 system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif; }
   body { display: flex; background: var(--bg); }
+  button { appearance: none; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; outline: 1px solid transparent; box-sizing: border-box; cursor: default; }
 
-  nav { flex: none; width: 250px; height: 100%; padding: 20px 12px; background: var(--side); }
-  .entry { all: unset; box-sizing: border-box; display: flex; align-items: center; width: 100%; height: 38px; padding: 0 12px; margin-bottom: 2px; border-radius: 8px; color: var(--text); cursor: default; }
-  .entry svg { flex: none; width: 20px; height: 20px; margin-right: 12px; color: var(--dim); }
+  nav { flex: none; width: 232px; height: 100%; padding: 18px 10px; overflow: auto; border-right: 1px solid var(--edge); }
+  nav h2 { margin: 0 10px 14px; font-size: 18px; font-weight: 600; }
+  .entry { display: flex; align-items: center; width: 100%; height: 34px; padding: 0 10px; margin-bottom: 1px; border-radius: 8px; }
+  .entry svg { flex: none; width: 17px; height: 17px; margin-right: 11px; color: var(--dim); }
   .entry:hover { background: var(--pick); }
-  .entry.on { background: var(--pick); font-weight: 500; }
-  .entry.on svg { color: var(--text); }
-  .entry.soon { color: var(--dim); opacity: 0.5; pointer-events: none; }
-  nav hr { border: none; border-top: 1px solid var(--edge); margin: 12px 12px; }
+  .entry.on { background: var(--pick-strong); font-weight: 500; }
+  .entry.on svg { color: var(--accent); }
+  nav .gap { height: 14px; }
 
   main { flex: 1; min-width: 0; height: 100%; overflow: auto; }
-  .page { max-width: 740px; margin: 0 auto; padding: 44px 40px 80px; }
+  .page { max-width: 700px; margin: 0; padding: 30px 34px 72px; }
   .page[hidden] { display: none; }
-  h1 { margin: 0; font-size: 26px; font-weight: 600; }
-  .lead { margin: 6px 0 28px; color: var(--dim); }
-  .card { background: var(--card); border: 1px solid var(--edge); border-radius: 12px; box-shadow: var(--shadow); }
-  .card + .card { margin-top: 16px; }
-  .row { display: flex; align-items: center; gap: 28px; padding: 18px 22px; }
+  h1 { margin: 0; font-size: 21px; font-weight: 600; }
+  .lead { margin: 3px 0 22px; color: var(--dim); font-size: 13px; }
+  h3 { margin: 22px 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
+  h3:first-of-type { margin-top: 0; }
+  .card { background: var(--card); border: 1px solid var(--edge); border-radius: 12px; }
+  .card + .card { margin-top: 12px; }
+  .row { display: flex; align-items: center; gap: 24px; min-height: 58px; padding: 11px 16px; }
   .row + .row { border-top: 1px solid var(--edge); }
   .label { flex: 1; min-width: 0; }
   .label b { display: block; font-weight: 500; }
-  .label span { display: block; margin-top: 2px; color: var(--dim); font-size: 13px; }
+  .label span { display: block; margin-top: 1px; color: var(--dim); font-size: 12.5px; }
   .control { flex: none; }
-  .segmented { display: flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--field); }
-  .segmented button { all: unset; box-sizing: border-box; padding: 7px 18px; border-radius: 9px; color: var(--dim); font-size: 14px; cursor: default; }
+
+  .segmented { display: flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--field); }
+  .segmented button { padding: 4px 14px; border-radius: 7px; color: var(--dim); font-size: 13px; }
   .segmented button:hover { color: var(--text); }
-  .segmented button.on { background: var(--seg); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(25, 35, 70, 0.2); }
-  select, input[type=text] { height: 38px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 11px; background: var(--field); color: var(--text); font: inherit; font-size: 14px; outline: 1px solid transparent; }
-  select { min-width: 200px; }
-  input[type=text] { width: 280px; }
+  .segmented button.on { background: var(--seg); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(25, 35, 70, 0.18); }
+  select, input[type=text] { height: 32px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; font-size: 13px; outline: 1px solid transparent; }
+  select { min-width: 170px; }
+  input[type=text] { width: 260px; }
   input[type=text]:focus, select:focus { border-color: var(--accent); background: var(--card); }
-  .switch { all: unset; box-sizing: border-box; position: relative; display: block; width: 46px; height: 27px; border-radius: 14px; background: var(--off); cursor: default; }
-  .switch .knob { position: absolute; top: 3px; left: 3px; width: 21px; height: 21px; border-radius: 11px; background: var(--knob); }
-  .switch.on { background: var(--on); }
-  .switch.on .knob { left: 22px; }
-  .note { margin: 14px 4px 0; color: var(--dim); font-size: 13px; }
+  .switch { position: relative; display: block; width: 38px; height: 22px; border-radius: 11px; background: var(--off); }
+  .switch .knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 8px; background: var(--knob); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+  .switch.on { background: var(--accent); }
+  .switch.on .knob { left: 19px; }
+  .swatches { display: flex; gap: 8px; }
+  .swatches button { width: 22px; height: 22px; border: 2px solid var(--card); border-radius: 11px; }
+  .swatches button.on { box-shadow: 0 0 0 2px var(--accent); }
+  .act { display: flex; align-items: center; justify-content: center; height: 30px; padding: 0 13px; border: 1px solid var(--edge); border-radius: 8px; background: var(--field); font-size: 13px; }
+  .act:hover { background: var(--pick-strong); }
+  .act.sure { border-color: #d93a3a; background: #d93a3a; color: #fff; }
+
+  .search { width: 100%; margin-bottom: 14px; }
+  input[type=text].search { width: 100%; height: 34px; background: var(--card); }
+  .list { padding: 5px; }
+  .list .none { padding: 14px 11px; color: var(--dim); font-size: 13px; }
+  .list .item { display: flex; align-items: center; gap: 12px; padding: 6px 8px 6px 11px; border-radius: 8px; }
+  .list .item:hover { background: var(--pick); }
+  .list .mark { flex: none; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+  .list .mark img { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; }
+  .list .mark svg { width: 16px; height: 16px; color: var(--dim); }
+  .list .where { flex: 1; min-width: 0; }
+  .list .where b { display: block; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list .where span { display: block; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list .when { flex: none; color: var(--dim); font-size: 12px; }
+  .list .drop { flex: none; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; color: var(--dim); }
+  .list .drop:hover { background: var(--pick-strong); color: var(--text); }
+  .list .drop svg { width: 15px; height: 15px; }
+  .note { margin: 10px 2px 0; color: var(--dim); font-size: 12.5px; }
 </style>
 </head>
 <body>
 <nav>
+  <h2>Settings</h2>
   <button class="entry on" data-page="appearance">{{icon:tune}}<span>Appearance</span></button>
   <button class="entry" data-page="search">{{icon:search}}<span>Search</span></button>
   <button class="entry" data-page="startup">{{icon:home}}<span>On startup</span></button>
-  <hr>
-  <button class="entry" data-page="privacy">{{icon:security}}<span>Privacy &amp; security</span></button>
   <button class="entry" data-page="downloads">{{icon:tray-download}}<span>Downloads</span></button>
-  <button class="entry soon">{{icon:public}}<span>Languages</span></button>
-  <button class="entry soon">{{icon:settings}}<span>Accessibility</span></button>
-  <button class="entry soon">{{icon:history}}<span>About</span></button>
+  <div class="gap"></div>
+  <button class="entry" data-page="privacy">{{icon:security}}<span>Privacy &amp; security</span></button>
+  <button class="entry" data-page="permissions">{{icon:video}}<span>Site permissions</span></button>
+  <button class="entry" data-page="accessibility">{{icon:public}}<span>Accessibility</span></button>
+  <button class="entry" data-page="system">{{icon:memory}}<span>System</span></button>
+  <div class="gap"></div>
+  <button class="entry" data-page="history">{{icon:history}}<span>History</span></button>
+  <button class="entry" data-page="bookmarks">{{icon:star-outline}}<span>Bookmarks</span></button>
+  <button class="entry" data-page="about">{{icon:information-outline}}<span>About</span></button>
 </nav>
+<template id="cross">{{icon:close}}</template>
+<template id="globe">{{icon:public}}</template>
 <main>
   <section class="page" id="appearance">
     <h1>Appearance</h1>
     <p class="lead">How the browser looks and where its tabs are.</p>
+    <h3>Colors</h3>
     <div class="card">
       <div class="row">
-        <div class="label"><b>Theme</b><span>Colours of the browser and of the pages that follow them. System: light or dark as the system is.</span></div>
+        <div class="label"><b>Theme</b><span>Of the browser and of the pages that follow it.</span></div>
         <div class="control segmented" id="theme">
           <button data-value="system">System</button>
           <button data-value="light">Light</button>
@@ -84,18 +117,26 @@
         </div>
       </div>
       <div class="row">
-        <div class="label"><b>Tabs</b><span>Along the top of the window; in a column at its side; or in a column that has the buttons and the address too.</span></div>
+        <div class="label"><b>Accent</b><span>The tint of the browser's own bars.</span></div>
+        <div class="control swatches" id="colors">
+          <button data-value="default" title="Default" style="background:#8fa6e8"></button>
+          <button data-value="graphite" title="Graphite" style="background:#8b9097"></button>
+          <button data-value="ocean" title="Ocean" style="background:#2f9bc4"></button>
+          <button data-value="forest" title="Forest" style="background:#4a9a66"></button>
+          <button data-value="rose" title="Rose" style="background:#d4607f"></button>
+          <button data-value="sand" title="Sand" style="background:#bd8f3e"></button>
+        </div>
+      </div>
+    </div>
+    <h3>Layout</h3>
+    <div class="card">
+      <div class="row">
+        <div class="label"><b>Tabs</b><span>Along the top, in a column at the side, or a sidebar with the address too.</span></div>
         <div class="control segmented" id="tabs">
           <button data-value="top">Top</button>
           <button data-value="side">Side</button>
           <button data-value="sidebar">Sidebar</button>
         </div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="row">
-        <div class="label"><b>Use the system's title bar</b><span>The bar with the buttons of the window that the system draws. Takes effect the next time Solar starts.</span></div>
-        <div class="control"><button class="switch" id="titlebar" role="switch"><span class="knob"></span></button></div>
       </div>
     </div>
   </section>
@@ -111,13 +152,17 @@
     </div>
   </section>
 
-  <section class="page" id="privacy" hidden>
-    <h1>Privacy &amp; security</h1>
-    <p class="lead">What the pages are kept from loading.</p>
+  <section class="page" id="startup" hidden>
+    <h1>On startup</h1>
+    <p class="lead">What Solar opens when it is started without an address.</p>
     <div class="card">
       <div class="row">
-        <div class="label"><b>Block advertisements and trackers</b><span>Requests for the addresses of EasyList, EasyPrivacy and the cookie notice list are refused. Reload a page after changing this.</span></div>
-        <div class="control"><button class="switch" id="blockads" role="switch"><span class="knob"></span></button></div>
+        <div class="label"><b>Reopen the tabs of last time</b><span>The pages that were open when Solar was closed.</span></div>
+        <div class="control"><button class="switch" id="restore" role="switch"><span class="knob"></span></button></div>
+      </div>
+      <div class="row">
+        <div class="label"><b>Start page</b><span>Empty: the page of a new tab.</span></div>
+        <div class="control"><input id="start" type="text" spellcheck="false" autocomplete="off" placeholder="New tab page"></div>
       </div>
     </div>
   </section>
@@ -127,75 +172,259 @@
     <p class="lead">Where the files go that you download.</p>
     <div class="card">
       <div class="row">
-        <div class="label"><b>Folder</b><span>Where files are kept. Empty: the downloads folder of your system.</span></div>
+        <div class="label"><b>Folder</b><span>Empty: the downloads folder of your system.</span></div>
         <div class="control"><input id="folder" type="text" spellcheck="false" autocomplete="off" placeholder="System default"></div>
       </div>
       <div class="row">
-        <div class="label"><b>Ask where to save each file</b><span>A window opens for each download, to choose the place and the name.</span></div>
+        <div class="label"><b>Ask where to save each file</b><span>A window opens for each download.</span></div>
         <div class="control"><button class="switch" id="ask" role="switch"><span class="knob"></span></button></div>
       </div>
     </div>
   </section>
 
-  <section class="page" id="startup" hidden>
-    <h1>On startup</h1>
-    <p class="lead">What Solar opens when it is started.</p>
+  <section class="page" id="privacy" hidden>
+    <h1>Privacy &amp; security</h1>
+    <p class="lead">What is kept from loading, and what is kept about you.</p>
+    <h3>Browsing</h3>
     <div class="card">
       <div class="row">
-        <div class="label"><b>Start page</b><span>The page Solar opens when it is started without an address. Empty: a new tab.</span></div>
-        <div class="control"><input id="start" type="text" spellcheck="false" autocomplete="off" placeholder="New tab"></div>
+        <div class="label"><b>Block advertisements and trackers</b><span>With EasyList, EasyPrivacy and the cookie notice list. Reload a page after changing this.</span></div>
+        <div class="control"><button class="switch" id="blockads" role="switch"><span class="knob"></span></button></div>
+      </div>
+      <div class="row">
+        <div class="label"><b>Keep a browsing history</b><span>Off: pages you visit are not added to the history.</span></div>
+        <div class="control"><button class="switch" id="keephistory" role="switch"><span class="knob"></span></button></div>
       </div>
     </div>
+    <h3>Clear data</h3>
+    <div class="card">
+      <div class="row">
+        <div class="label"><b>Browsing history</b><span>The list of the pages you have been on.</span></div>
+        <div class="control"><button class="act" data-clear="history">Clear history</button></div>
+      </div>
+      <div class="row">
+        <div class="label"><b>Cookies</b><span>You will be signed out of most sites.</span></div>
+        <div class="control"><button class="act" data-clear="cookies">Delete cookies</button></div>
+      </div>
+      <div class="row">
+        <div class="label"><b>Site data</b><span>Local storage, databases and offline caches. Reload open pages afterwards.</span></div>
+        <div class="control"><button class="act" data-clear="sitedata">Delete site data</button></div>
+      </div>
+    </div>
+    <h3>Reset</h3>
+    <div class="card">
+      <div class="row">
+        <div class="label"><b>Reset Solar</b><span>All of the above, bookmarks, site permissions and every setting.</span></div>
+        <div class="control"><button class="act" data-clear="reset">Reset everything</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="permissions" hidden>
+    <h1>Site permissions</h1>
+    <p class="lead">What you have let sites do, or refused them. Removing one makes the site ask again.</p>
+    <div class="card list" id="permissionlist"></div>
+  </section>
+
+  <section class="page" id="accessibility" hidden>
+    <h1>Accessibility</h1>
+    <p class="lead">Making pages easier to read.</p>
+    <div class="card">
+      <div class="row">
+        <div class="label"><b>Page zoom</b><span>For sites you have not zoomed yourself.</span></div>
+        <div class="control">
+          <select id="zoom">
+            <option value="80">80%</option>
+            <option value="90">90%</option>
+            <option value="100">100%</option>
+            <option value="110">110%</option>
+            <option value="125">125%</option>
+            <option value="150">150%</option>
+            <option value="175">175%</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="label"><b>Ask pages to reduce motion</b><span>Pages that listen to this show fewer animations.</span></div>
+        <div class="control"><button class="switch" id="reducemotion" role="switch"><span class="knob"></span></button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="system" hidden>
+    <h1>System</h1>
+    <p class="lead">How Solar sits in your system.</p>
+    <div class="card">
+      <div class="row">
+        <div class="label"><b>Use the system's title bar</b><span>Takes effect the next time Solar starts.</span></div>
+        <div class="control"><button class="switch" id="titlebar" role="switch"><span class="knob"></span></button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="history" hidden>
+    <h1>History</h1>
+    <p class="lead">The pages you have been on, the latest first.</p>
+    <input class="search" id="historysearch" type="text" spellcheck="false" autocomplete="off" placeholder="Search history">
+    <div id="historylist"></div>
+  </section>
+
+  <section class="page" id="bookmarks" hidden>
+    <h1>Bookmarks</h1>
+    <p class="lead">The pages you marked with the star in the address field.</p>
+    <div class="card list" id="bookmarklist"></div>
+  </section>
+
+  <section class="page" id="about" hidden>
+    <h1>About</h1>
+    <p class="lead">This browser and the software it is made with.</p>
+{{include:about}}
   </section>
 </main>
 <script>
 (() => {
-  "use strict";
   const $ = (id) => document.getElementById(id);
   const send = (text) => { if (typeof __solarUiSend === "function") __solarUiSend(text); };
   const set = (key, value) => send("set\t" + key + "\t" + value);
   let values = {};
+  let history = [], icons = {};
 
   const segment = (box, value) => { for (const b of box.children) b.className = b.dataset.value === value ? "on" : ""; };
+  // The switches: the element, its setting, and the two values (on first).
+  const switches = [["titlebar", "titlebar", "system", "app"], ["ask", "downloadAsk", "on", "off"], ["blockads", "blockAds", "on", "off"],
+    ["keephistory", "keepHistory", "on", "off"], ["restore", "restore", "on", "off"], ["reducemotion", "reduceMotion", "on", "off"]];
   const render = () => {
     segment($("theme"), values.theme);
+    segment($("colors"), values.colors);
     segment($("tabs"), values.tabs);
     $("engine").value = values.search;
+    $("zoom").value = values.zoom;
     if (document.activeElement !== $("start")) $("start").value = values.start || "";
-    $("titlebar").className = "switch" + (values.titlebar === "system" ? " on" : "");
-    $("ask").className = "switch" + (values.downloadAsk === "on" ? " on" : "");
-    $("blockads").className = "switch" + (values.blockAds === "on" ? " on" : "");
     if (document.activeElement !== $("folder")) $("folder").value = values.downloads || "";
+    for (const [id, key, on] of switches) $(id).className = "switch" + (values[key] === on ? " on" : "");
+  };
+
+  const make = (tag, className, text) => { const e = document.createElement(tag); if (className) e.className = className; if (text) e.textContent = text; return e; };
+  const two = (n) => (n < 10 ? "0" : "") + n;
+
+  // One line of a list: the site's icon, what it is, and a cross that takes it off.
+  const line = (entry, title, detail, when, open, remove) => {
+    const item = make("div", "item");
+    const mark = make("div", "mark");
+    if (entry.host && icons[entry.host]) {
+      const image = make("img");
+      image.src = icons[entry.host];
+      mark.appendChild(image);
+    } else {
+      mark.innerHTML = $("globe").innerHTML;
+    }
+    item.appendChild(mark);
+    const where = make("div", "where");
+    where.appendChild(make("b", "", title));
+    where.appendChild(make("span", "", detail));
+    if (open) where.addEventListener("click", () => send(open));
+    item.appendChild(where);
+    if (when) item.appendChild(make("div", "when", when));
+    const drop = make("button", "drop");
+    drop.title = "Remove";
+    drop.innerHTML = $("cross").innerHTML;
+    drop.addEventListener("click", () => send(remove));
+    item.appendChild(drop);
+    return item;
+  };
+
+  const day = (seconds) => {
+    const at = new Date(seconds * 1000), now = new Date(), yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (at.toDateString() === now.toDateString()) return "Today";
+    if (at.toDateString() === yesterday.toDateString()) return "Yesterday";
+    return two(at.getDate()) + "." + two(at.getMonth() + 1) + "." + at.getFullYear();
+  };
+
+  // The history by days, only what has the words searched for.
+  const showHistory = () => {
+    const box = $("historylist"), words = $("historysearch").value.toLowerCase();
+    box.textContent = "";
+    let last = "", card = null;
+    for (const entry of history) {
+      if (words && !(entry.title + " " + entry.url).toLowerCase().includes(words)) continue;
+      const name = day(entry.time);
+      if (name !== last) {
+        last = name;
+        box.appendChild(make("h3", "", name));
+        card = make("div", "card list");
+        box.appendChild(card);
+      }
+      const at = new Date(entry.time * 1000);
+      card.appendChild(line(entry, entry.title || entry.url, entry.url, two(at.getHours()) + ":" + two(at.getMinutes()), "open\t" + entry.url, "forget\t" + entry.url));
+    }
+    if (!card) {
+      const empty = make("div", "card list");
+      empty.appendChild(make("div", "none", words ? "No page has those words." : "Nothing here yet."));
+      box.appendChild(empty);
+    }
+  };
+
+  const showList = (box, entries, empty, row) => {
+    box.textContent = "";
+    if (!entries.length) box.appendChild(make("div", "none", empty));
+    for (const entry of entries) box.appendChild(row(entry));
+  };
+
+  const PERMISSIONS = { camera: "Camera", microphone: "Microphone", geolocation: "Location", notifications: "Notifications", "clipboard-read": "Reading the clipboard" };
+
+  const show = (name) => {
+    for (const entry of document.querySelectorAll(".entry")) entry.className = "entry" + (entry.dataset.page === name ? " on" : "");
+    for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== name;
+    document.querySelector("main").scrollTop = 0;  // (a section is read from its top, wherever the last one was left)
+    if (name === "history" || name === "bookmarks" || name === "permissions") send(name);
   };
 
   globalThis.__solarUiState = (next) => {
+    if (next.page) show(next.page);
+    if (next.icons) icons = next.icons;
+    if (next.history) { history = next.history; showHistory(); }
+    if (next.bookmarks) showList($("bookmarklist"), next.bookmarks, "No bookmarks yet.", (e) => line(e, e.title || e.url, e.url, "", "open\t" + e.url, "unbookmark\t" + e.url));
+    if (next.permissions) showList($("permissionlist"), next.permissions, "No site has asked for anything yet.", (p) => line(p, p.origin, (PERMISSIONS[p.what] || p.what) + ": " + (p.state === "granted" ? "allowed" : "refused"), "", "", "unpermit\t" + p.origin + "\t" + p.what));
     if (next.engines && $("engine").options.length === 0) {
       for (const e of next.engines) { const o = document.createElement("option"); o.value = e.id; o.textContent = e.name; $("engine").appendChild(o); }
     }
     if (next.settings) { values = next.settings; render(); }
   };
 
-  for (const id of ["theme", "tabs"]) {
+  for (const id of ["theme", "colors", "tabs"]) {
     $(id).addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("button") : null; if (b) set(id, b.dataset.value); });
   }
+  for (const [id, key, on, off] of switches) $(id).addEventListener("click", () => set(key, values[key] === on ? off : on));
   $("engine").addEventListener("change", () => set("search", $("engine").value));
-  const commitStart = () => set("start", $("start").value);
-  $("start").addEventListener("keydown", (e) => { if (e.key === "Enter") { commitStart(); $("start").blur(); } });
-  $("start").addEventListener("blur", commitStart);
-  const commitFolder = () => set("downloads", $("folder").value);
-  $("folder").addEventListener("keydown", (e) => { if (e.key === "Enter") { commitFolder(); $("folder").blur(); } });
-  $("folder").addEventListener("blur", commitFolder);
-  $("ask").addEventListener("click", () => set("downloadAsk", values.downloadAsk === "on" ? "off" : "on"));
-  $("blockads").addEventListener("click", () => set("blockAds", values.blockAds === "on" ? "off" : "on"));
-  $("titlebar").addEventListener("click", () => set("titlebar", values.titlebar === "system" ? "app" : "system"));
+  $("zoom").addEventListener("change", () => set("zoom", $("zoom").value));
+  for (const [id, key] of [["start", "start"], ["folder", "downloads"]]) {
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") { set(key, $(id).value); $(id).blur(); } });
+    $(id).addEventListener("blur", () => set(key, $(id).value));
+  }
+  $("historysearch").addEventListener("input", showHistory);
 
-  // The pages of the settings: one is shown, the one the list at the side says.
+  // Clearing asks once more: the button says so for a few seconds.
+  for (const button of document.querySelectorAll("[data-clear]")) {
+    const label = button.textContent;
+    let timer = 0;
+    button.addEventListener("click", () => {
+      clearTimeout(timer);
+      if (button.className === "act sure") {
+        button.className = "act";
+        button.textContent = "Done";
+        send("clear\t" + button.dataset.clear);
+        timer = setTimeout(() => { button.textContent = label; }, 2500);
+        return;
+      }
+      button.className = "act sure";
+      button.textContent = "Click again to confirm";
+      timer = setTimeout(() => { button.className = "act"; button.textContent = label; }, 4000);
+    });
+  }
+
   document.querySelector("nav").addEventListener("click", (e) => {
     const entry = e.target.closest ? e.target.closest(".entry") : null;
-    if (!entry || !entry.dataset.page) return;
-    for (const other of document.querySelectorAll(".entry")) other.className = other.className.replace(/\s*\bon\b/, "");
-    entry.className += " on";
-    for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== entry.dataset.page;
+    if (entry && entry.dataset.page) show(entry.dataset.page);
   });
   send("ready");
 })();

@@ -26,6 +26,7 @@
 
 #include "solar/gui/Chrome.h"
 #include "solar/gui/PdfViewer.h"
+#include "solar/gui/Library.h"
 #include "solar/gui/Settings.h"
 #include "solar/net/HttpClient.h"
 #include "solar/net/UserAgent.h"
@@ -55,6 +56,12 @@ std::string ZoomedGeometry(const std::string& bytes, double zoom) {
 }
 
 // The host of an address (what zoom is kept by).
+// The zoom of a site the user has not zoomed: what the settings say for the web's pages, none for the browser's own.
+double DefaultZoomFor(const std::string& address) {
+  if (address.rfind("http://", 0) != 0 && address.rfind("https://", 0) != 0 && address.rfind("file:", 0) != 0) return 1.0;
+  return std::atoi(Settings::Instance().Get("zoom").c_str()) / 100.0;
+}
+
 std::string HostOf(const std::string& address) {
   const size_t scheme = address.find("://");
   if (scheme == std::string::npos) return "";
@@ -299,6 +306,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   std::set<std::pair<uint32_t, uint32_t>> picking;  // the (host, request) a file dialog is open for (the loop's thread)
   void FilesPicked(uint32_t hostId, uint32_t request, const std::vector<std::string>& paths, int x = 0, int y = 0);
   std::string permissionsFile;
+  std::string settingsSection;  // the section a settings page that is on its way is to show
   void OnDialog(const std::shared_ptr<Host>& host, uint32_t request, wire::DialogKind kind, const std::string& text, const std::string& value);
   void ReplyDialog(uint32_t hostId, uint32_t request, bool ok, const std::string& text);
   void AnswerDialog(uint32_t id, bool ok, const std::string& text);
@@ -1355,6 +1363,7 @@ void Session::Impl::OnCommitted(const std::shared_ptr<Host>& host, const std::st
     t.kept.resize(t.entries.size());
     if (t.index >= 0) t.kept[static_cast<size_t>(t.index)].document = ++t.lastDocument;
   }
+  if ((info.kind == wire::Navigate::Kind::New || info.kind == wire::Navigate::Kind::Replace) && Settings::Instance().Get("keepHistory") == "on") Library::Instance().Visit(text);
   if (!host->current) Swap(host);
   ApplySiteZoom(host);
   SetLoading(host->tab, false);
@@ -1422,6 +1431,7 @@ void Session::Impl::OnSameDocument(const std::shared_ptr<Host>& host, uint8_t wh
       if (mover == 0) t.entries[static_cast<size_t>(to)] = text;
     }
   }
+  if (mover == 0 && parsed && (what == 0 || what == 1) && Settings::Instance().Get("keepHistory") == "on") Library::Instance().Visit(url::Serialize(*parsed));
   PushState();
 }
 
@@ -1437,7 +1447,7 @@ void Session::Impl::ApplySiteZoom(const std::shared_ptr<Host>& host) {
     TabState& t = found->second;
     const std::string address = t.index >= 0 && t.index < static_cast<int>(t.entries.size()) ? t.entries[static_cast<size_t>(t.index)] : "";
     const auto chosen = siteZoom.find(HostOf(address));
-    zoom = chosen == siteZoom.end() ? 1.0 : chosen->second;
+    zoom = chosen != siteZoom.end() ? chosen->second : DefaultZoomFor(address);
     if (zoom != t.zoom) {
       t.zoom = zoom;
       changed = true;
@@ -1460,14 +1470,14 @@ void Session::Impl::ChangeZoom(int step) {
     for (size_t i = 0; i < std::size(kZoomLevels); ++i) {
       if (std::abs(kZoomLevels[i] - t->zoom) < std::abs(kZoomLevels[at] - t->zoom)) at = i;
     }
-    if (step == 0) at = 7;
-    else if (step > 0 && at + 1 < std::size(kZoomLevels)) ++at;
+    if (step > 0 && at + 1 < std::size(kZoomLevels)) ++at;
     else if (step < 0 && at > 0) --at;
-    zoom = kZoomLevels[at];
-    t->zoom = zoom;
     const std::string address = t->index >= 0 && t->index < static_cast<int>(t->entries.size()) ? t->entries[static_cast<size_t>(t->index)] : "";
+    const double usual = DefaultZoomFor(address);
+    zoom = step == 0 ? usual : kZoomLevels[at];
+    t->zoom = zoom;
     if (!HostOf(address).empty()) {
-      if (zoom == 1.0) siteZoom.erase(HostOf(address));
+      if (zoom == usual) siteZoom.erase(HostOf(address));
       else siteZoom[HostOf(address)] = zoom;
     }
     const auto current = hosts.find(t->current);
@@ -1766,12 +1776,17 @@ void Session::Impl::OnFavicon(const std::shared_ptr<Host>& host, const std::stri
 }
 
 void Session::Impl::PushIcon(uint32_t tab, const std::string& address, const std::string& data) {
-  std::shared_ptr<Host> bar = Find(chromeId.load());
-  if (!bar || bar->gone) return;
+  std::string page;
   {
     std::lock_guard<std::mutex> lock(mutex);
-    if (!tabs.count(tab)) return;
+    const auto found = tabs.find(tab);
+    if (found == tabs.end()) return;
+    const TabState& t = found->second;
+    if (t.index >= 0 && t.index < static_cast<int>(t.entries.size())) page = t.entries[static_cast<size_t>(t.index)];
   }
+  Library::Instance().Icon(page, data);
+  std::shared_ptr<Host> bar = Find(chromeId.load());
+  if (!bar || bar->gone) return;
   SendTo(*bar, wire::ToRenderer::UiState, "{\"icon\":{\"tab\":" + std::to_string(tab) + ",\"url\":" + JsonString(address) + ",\"data\":" + JsonString(data) + "}}");
 }
 
@@ -2070,6 +2085,25 @@ void Session::Impl::PushState() {
     if (!pages.empty()) everything = "{\"downloads\":" + DownloadsJsonLocked(200) + "}";
   }
   for (auto& page : pages) SendTo(*page, wire::ToRenderer::UiState, everything);
+  if (Settings::Instance().Get("restore") == "on") {
+    std::vector<std::string> open;
+    size_t front = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      for (uint32_t id : order) {
+        const TabState& t = tabs.at(id);
+        if (t.index < 0 || t.index >= static_cast<int>(t.entries.size())) continue;
+        const std::string& address = t.entries[static_cast<size_t>(t.index)];
+        // (A file of the disk is not opened again by itself: a start for a file is what lets pages go to files.)
+        if (address.rfind("http://", 0) != 0 && address.rfind("https://", 0) != 0 && address.rfind("solar://", 0) != 0) continue;
+        if (id == active) front = open.size();
+        open.push_back(address);
+      }
+    }
+    if (!open.empty()) Library::Instance().SaveTabs(open, front);
+  } else {
+    Library::Instance().ForgetTabs();
+  }
   std::shared_ptr<Host> bar = Find(chromeId.load());
   if (!bar || bar->gone) return;
   std::string json;
@@ -2085,6 +2119,13 @@ void Session::Impl::PushState() {
       json += "{\"id\":" + std::to_string(id) + ",\"title\":" + JsonString(t.title) + ",\"url\":" + JsonString(addressOf(t)) + ",\"loading\":" + (t.loading ? "true" : "false") + ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"audible\":" + (TabSoundsLocked(id) ? "true" : "false") + ",\"camera\":" + (capturing.count(t.current) && capturing.at(t.current).first ? "true" : "false") + ",\"microphone\":" + (capturing.count(t.current) && capturing.at(t.current).second ? "true" : "false") + "}";
     }
     json += "],\"active\":" + std::to_string(active);
+    json += ",\"colors\":" + JsonString(Settings::Instance().Get("colors"));
+    // (null where there is nothing to mark: the browser's own pages.)
+    if (const TabState* marked = ActiveTab()) {
+      const std::string here = addressOf(*marked);
+      const bool markable = here.rfind("http://", 0) == 0 || here.rfind("https://", 0) == 0 || here.rfind("file:", 0) == 0;
+      json += std::string(",\"bookmarked\":") + (!markable ? "null" : Library::Instance().Bookmarked(here) ? "true" : "false");
+    }
     if (const TabState* t = ActiveTab()) {
       json += ",\"url\":" + JsonString(addressOf(*t)) + ",\"title\":" + JsonString(t->title) + ",\"back\":" + (t->index > 0 ? "true" : "false") + ",\"forward\":" + (t->index + 1 < static_cast<int>(t->entries.size()) ? "true" : "false") +
               ",\"loading\":" + (t->loading ? "true" : "false");
@@ -2140,6 +2181,114 @@ void Session::ShowPage(const std::string& address) {
     }
     if (found) impl->Activate(found);
     else impl->NewTab(address, true);
+  });
+}
+
+void Session::ShowSettings(const std::string& section) {
+  impl_->services.Post([impl = impl_, section] {
+    uint32_t found = 0, host = 0;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      for (uint32_t id : impl->order) {
+        const Impl::TabState& t = impl->tabs.at(id);
+        if (t.index >= 0 && t.index < static_cast<int>(t.entries.size()) && t.entries[static_cast<size_t>(t.index)] == kSettingsAddress) {
+          found = id;
+          host = t.current;
+        }
+      }
+      if (!found) impl->settingsSection = section;  // (asked for by the page when it has come)
+    }
+    if (!found) {
+      impl->NewTab(kSettingsAddress, true);
+      return;
+    }
+    impl->Activate(found);
+    const auto there = impl->hosts.find(host);
+    if (there != impl->hosts.end()) impl->SendTo(*there->second, wire::ToRenderer::UiState, "{\"page\":\"" + section + "\"}");
+  });
+}
+
+std::string Session::TakeSettingsSection() {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  std::string section;
+  section.swap(impl_->settingsSection);
+  return section;
+}
+
+void Session::ToggleBookmark() {
+  impl_->services.Post([impl = impl_] {
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      const Impl::TabState* t = impl->ActiveTab();
+      if (!t || t->index < 0 || t->index >= static_cast<int>(t->entries.size())) return;
+      Library::Instance().ToggleBookmark(t->entries[static_cast<size_t>(t->index)], t->title);
+    }
+    impl->PushState();
+  });
+}
+
+void Session::Restore(const std::vector<std::string>& addresses, size_t front) {
+  impl_->services.Post([impl = impl_, addresses, front] {
+    for (size_t i = 0; i < addresses.size(); ++i) {
+      if (url::Parse(addresses[i])) impl->NewTab(addresses[i], i == front);
+    }
+  });
+}
+
+std::string Session::PermissionsJson() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  std::string json = "{\"permissions\":[";
+  bool first = true;
+  for (const auto& [key, state] : impl_->permissions) {
+    const size_t tab = key.find('\t');
+    if (tab == std::string::npos || (state != "granted" && state != "denied")) continue;
+    const std::string origin = key.substr(0, tab);
+    if (!first) json += ",";
+    first = false;
+    json += "{\"origin\":" + JsonString(origin) + ",\"host\":" + JsonString(HostOf(origin)) + ",\"what\":" + JsonString(key.substr(tab + 1)) + ",\"state\":" + JsonString(state) + "}";
+  }
+  return json + "]}";
+}
+
+void Session::RemovePermission(const std::string& origin, const std::string& what) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (impl_->permissions.erase(origin + "\t" + what)) impl_->WritePermissionsLocked();
+}
+
+void Session::DefaultZoomChanged() {
+  impl_->services.Post([impl = impl_] {
+    std::vector<std::shared_ptr<Host>> shown;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      for (uint32_t id : impl->order) {
+        const auto host = impl->hosts.find(impl->tabs.at(id).current);
+        if (host != impl->hosts.end()) shown.push_back(host->second);
+      }
+    }
+    for (const auto& host : shown) impl->ApplySiteZoom(host);
+  });
+}
+
+void Session::ClearData(const std::string& what) {
+  impl_->services.Post([impl = impl_, what] {
+    const bool all = what == "reset";
+    if (all || what == "history") {
+      Library::Instance().ClearHistory();
+      Library::Instance().ForgetTabs();
+    }
+    if (all || what == "bookmarks") Library::Instance().ClearBookmarks();
+    if (all || what == "cookies") impl->services.ClearCookies();
+    if (all || what == "sitedata") impl->services.ClearSiteData();
+    if (all) {
+      {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        impl->permissions.clear();
+        impl->siteZoom.clear();
+        if (!impl->permissionsFile.empty()) std::remove(impl->permissionsFile.c_str());
+      }
+      Settings::Instance().Reset();
+    }
+    impl->PushState();
   });
 }
 
@@ -2304,6 +2453,11 @@ void Session::SetPermissionsFile(const std::string& path) {
 }
 
 void Session::Go(const std::string& address) {
+  // (The addresses of what is a section of the settings page.)
+  for (const char* section : {"about", "history", "bookmarks"}) {
+    const std::string own = std::string("solar://") + section;
+    if (address == own || address == own + "/") return ShowSettings(section);
+  }
   impl_->services.Post([impl = impl_, address] {
     uint32_t tab;
     {
@@ -2397,7 +2551,9 @@ void Session::SetTitle(uint32_t host, const std::string& text) {
     {
       std::lock_guard<std::mutex> lock(impl->mutex);
       for (auto& [id, t] : impl->tabs) {
-        if (t.current == host) t.title = text;
+        if (t.current != host) continue;
+        t.title = text;
+        if (t.index >= 0 && t.index < static_cast<int>(t.entries.size())) Library::Instance().Title(t.entries[static_cast<size_t>(t.index)], text);
       }
     }
     impl->PushState();

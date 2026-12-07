@@ -36,6 +36,28 @@ static std::string Joined(const char* const* pieces) {
   return text;
 }
 
+// What About says, in the page of its own and in the settings: {{include:about}}, with the logo in it as a data: address.
+static std::string ExpandAbout(std::string text) {
+  const size_t at = text.find("{{include:about}}");
+  if (at == std::string::npos) return text;
+  text.replace(at, std::strlen("{{include:about}}"), Joined(solar::web::kScriptAboutContent));
+  const std::string svg = Joined(solar::web::kScriptSolarLogo);
+  static const char* const kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string address = "data:image/svg+xml;base64,";
+  for (size_t i = 0; i < svg.size(); i += 3) {
+    const size_t left = svg.size() - i;
+    const unsigned a = static_cast<unsigned char>(svg[i]), b = left > 1 ? static_cast<unsigned char>(svg[i + 1]) : 0, c = left > 2 ? static_cast<unsigned char>(svg[i + 2]) : 0;
+    const unsigned bits = a << 16 | b << 8 | c;
+    address += kDigits[bits >> 18];
+    address += kDigits[bits >> 12 & 63];
+    address += left > 1 ? kDigits[bits >> 6 & 63] : '=';
+    address += left > 2 ? kDigits[bits & 63] : '=';
+  }
+  const size_t logo = text.find("{{logo}}");
+  if (logo != std::string::npos) text.replace(logo, std::strlen("{{logo}}"), address);
+  return text;
+}
+
 // The two layouts of the interface share a style and a script: {{include:css}} and {{include:js}}.
 static std::string ExpandInterface(std::string text) {
   for (const auto& [name, pieces] : {std::pair<const char*, const char* const*>{"{{include:css}}", solar::web::kScriptUiCommonCss}, {"{{include:js}}", solar::web::kScriptUiCommonJs}, {"{{include:menu}}", solar::web::kScriptUiMenu}}) {
@@ -59,11 +81,8 @@ std::string NewTabDocument() {
   return text;
 }
 
-std::string SettingsDocument() {
-  std::string text;
-  for (const char* const* piece = solar::web::kScriptSettingsPage; *piece; ++piece) text += *piece;
-  return ExpandIcons(text);
-}
+
+std::string SettingsDocument() { return ExpandIcons(ExpandAbout(Joined(solar::web::kScriptSettingsPage))); }
 
 std::string DownloadsDocument() { return ExpandIcons(Joined(solar::web::kScriptDownloadsPage)); }
 

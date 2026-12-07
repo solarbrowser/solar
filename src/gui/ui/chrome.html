@@ -5,21 +5,31 @@
 <title>Solar</title>
 <style>
 {{include:css}}
-  #strip { display: flex; align-items: flex-end; height: 40px; padding: 0 0 0 8px; background: var(--strip); }
+  #strip { display: flex; align-items: flex-end; height: 38px; padding: 0 0 0 8px; background: var(--strip); }
   #tabs { display: flex; align-items: flex-end; min-width: 0; flex: 0 1 auto; gap: 2px; }
-  .tab { position: relative; display: flex; align-items: center; flex: 0 1 220px; min-width: 44px; width: 220px; height: 34px; padding: 0 6px 0 12px; border-radius: 10px 10px 0 0; color: var(--dim); }
+  .tab { position: relative; display: flex; align-items: center; flex: 0 1 220px; min-width: 44px; width: 220px; height: 32px; padding: 0 5px 0 10px; border-radius: 9px 9px 0 0; color: var(--dim); }
   .tab:hover { background: var(--tab-hover); }
   .tab.active { background: var(--bar); color: var(--text); }
-  .tab.pinned { flex: none; width: 40px; min-width: 40px; padding: 0; justify-content: center; }
+  .tab.pinned { flex: none; width: 36px; min-width: 36px; padding: 0; justify-content: center; }
   .tab.pinned .label, .tab.pinned .close { display: none; }
   .tab.pinned .icon { margin: 0; }
-  #newtab { width: 30px; height: 30px; margin: 0 4px 3px 4px; border-radius: 15px; }
-  #newtab svg { width: 20px; height: 20px; }
+  #newtab { width: 28px; height: 28px; margin: 0 4px 2px 4px; border-radius: 14px; }
+  #newtab svg { width: 18px; height: 18px; }
   #drag { flex: 1; align-self: stretch; min-width: 20px; }
   #controls { align-self: center; }
+  .win { height: 28px; }
+  /* The bar of the address, lower than in the layouts that have it alone. */
+  #bar { height: 42px; padding: 0 8px; gap: 3px; }
+  #bar > button { width: 32px; height: 32px; border-radius: 7px; }
+  #bar > button svg { width: 20px; height: 20px; }
+  #field { height: 32px; margin: 0 7px; border-radius: 9px; font-size: 14px; }
+  #site { width: 18px; height: 18px; }
+  #site svg { width: 16px; height: 16px; }
+  #menu { top: 84px; }
+  #ask, #print { top: 80px; }
 </style>
 </head>
-<body data-top="88">
+<body data-top="80">
 <div id="strip">
   <div id="tabs"></div>
   <button id="newtab" title="New tab">{{icon:add}}</button>
@@ -39,6 +49,7 @@
     <div id="shown">Search or enter an address</div>
     <input id="address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter an address">
     <button id="zoomchip" title="Reset the zoom"></button>
+    <button id="star" title="Bookmark this page (Ctrl+D)"><span class="off">{{icon:star-outline}}</span><span class="on">{{icon:star}}</span></button>
   </div>
   <button id="dlbutton" title="Downloads">{{icon:tray-download}}</button>
   <button id="menuButton" title="Menu">{{icon:hamburger-menu}}</button>

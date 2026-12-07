@@ -1,9 +1,12 @@
 <div id="menu">
   <button class="item" data-do="newtab">{{icon:add}}<span>New tab</span><small>Ctrl+T</small></button>
   <hr>
-  <button class="item" data-do="downloads">{{icon:tray-download}}<span>Downloads</span></button>
-  <button class="item" data-do="taskmanager">{{icon:memory}}<span>Task manager</span></button>
+  <button class="item" data-do="history-page">{{icon:history}}<span>History</span><small>Ctrl+H</small></button>
+  <button class="item" data-do="bookmarks-page">{{icon:star-outline}}<span>Bookmarks</span></button>
+  <button class="item" data-do="downloads">{{icon:tray-download}}<span>Downloads</span><small>Ctrl+J</small></button>
   <button class="item" data-do="find">{{icon:search}}<span>Find in page</span><small>Ctrl+F</small></button>
+  <button class="item" data-do="printpage">{{icon:printer-outline}}<span>Print...</span><small>Ctrl+P</small></button>
+  <hr>
   <div class="item zoomrow">
     <span>Zoom</span>
     <button data-zoom="-1" title="Zoom out">{{icon:minimize}}</button>
@@ -11,6 +14,9 @@
     <button data-zoom="1" title="Zoom in">{{icon:add}}</button>
   </div>
   <hr>
+  <button class="item" data-do="taskmanager">{{icon:memory}}<span>Task manager</span></button>
+  <hr>
+  <button class="item" data-do="about">{{icon:information-outline}}<span>About Solar</span></button>
   <button class="item" data-do="settings">{{icon:settings}}<span>Settings</span></button>
   <button class="item" data-do="quit">{{icon:close}}<span>Exit</span></button>
 </div>

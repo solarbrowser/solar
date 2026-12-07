@@ -152,14 +152,19 @@ $(BUILD_DIR)/EmbedIcons: tools/EmbedIcons.cpp
 	@echo "[BUILD] $<"
 	@$(CXX) -std=c++20 -Wall -Wextra -O2 -Iinclude -o $@ $<
 
-ICONS = $(sort $(wildcard assets/icons/*.svg))
+# (The logo is not an icon: it keeps its own size and colours, and is embedded as it is.)
+ICONS = $(sort $(filter-out assets/icons/solar.svg,$(wildcard assets/icons/*.svg)))
+$(GEN_DIR)/SolarLogoScript.cpp: assets/icons/solar.svg $(BUILD_DIR)/EmbedScripts
+	@mkdir -p $(GEN_DIR)
+	@echo "[EMBED] $@"
+	@$(BUILD_DIR)/EmbedScripts SolarLogo $< > $@
 $(GEN_DIR)/IconsTable.cpp: $(ICONS) $(BUILD_DIR)/EmbedIcons
 	@mkdir -p $(GEN_DIR)
 	@echo "[EMBED] $@"
 	@$(BUILD_DIR)/EmbedIcons $(ICONS) > $@
 
 # The documents of the browser's own pages (src/gui/ui): each is embedded as a string (EmbedScripts <Name> <file>); the interface's two layouts share a style and a script.
-UI_DOCUMENTS = ChromeUi:chrome.html SideTabsUi:sidetabs-ui.html SidebarUi:sidebar-ui.html NewTab:newtab.html SettingsPage:settings.html UiCommonCss:ui-common.css UiCommonJs:ui-common.js UiMenu:ui-menu.html DownloadsPage:downloads.html TaskManagerPage:taskmanager.html
+UI_DOCUMENTS = ChromeUi:chrome.html SideTabsUi:sidetabs-ui.html SidebarUi:sidebar-ui.html NewTab:newtab.html SettingsPage:settings.html UiCommonCss:ui-common.css UiCommonJs:ui-common.js UiMenu:ui-menu.html DownloadsPage:downloads.html TaskManagerPage:taskmanager.html AboutContent:about-content.html
 define UI_DOCUMENT_RULE
 $$(GEN_DIR)/$(word 1,$(subst :, ,$(1)))Script.cpp: src/gui/ui/$(word 2,$(subst :, ,$(1))) $$(BUILD_DIR)/EmbedScripts
 	@mkdir -p $$(GEN_DIR)
@@ -175,7 +180,7 @@ $(GEN_DIR)/FilterListsScript.cpp: $(FILTER_LISTS) $(BUILD_DIR)/EmbedScripts
 	@echo "[EMBED] $@"
 	@$(BUILD_DIR)/EmbedScripts FilterLists $(FILTER_LISTS) > $@
 
-UI_DOCUMENT_OBJECTS = $(OBJ_DIR)/$(GEN_DIR)/FilterListsScript.o $(foreach doc,$(UI_DOCUMENTS),$(OBJ_DIR)/$(GEN_DIR)/$(word 1,$(subst :, ,$(doc)))Script.o) $(OBJ_DIR)/$(GEN_DIR)/IconsTable.o
+UI_DOCUMENT_OBJECTS = $(OBJ_DIR)/$(GEN_DIR)/FilterListsScript.o $(foreach doc,$(UI_DOCUMENTS),$(OBJ_DIR)/$(GEN_DIR)/$(word 1,$(subst :, ,$(doc)))Script.o) $(OBJ_DIR)/$(GEN_DIR)/IconsTable.o $(OBJ_DIR)/$(GEN_DIR)/SolarLogoScript.o
 
 XHR_JS = $(sort $(wildcard src/web/js/xhr-*.js))
 $(GEN_DIR)/XhrScript.cpp: $(XHR_JS) $(BUILD_DIR)/EmbedScripts
@@ -287,7 +292,7 @@ $(OBJ_DIR)/src/gui/LocationMac.o: src/gui/LocationMac.mm
 	@echo "[BUILD] $<"
 	@$(CXX) $(CXXFLAGS) -fobjc-arc -c $< -o $@
 
-solar: $(OBJ_DIR)/src/paint/Canvas.o $(OBJ_DIR)/src/paint/CanvasNatives.o $(OBJ_DIR)/src/paint/WebGl.o $(OBJ_DIR)/src/paint/GlRuntime.o $(OBJ_DIR)/src/gui/Main.o $(OBJ_DIR)/src/gui/Compositor.o $(OBJ_DIR)/src/gui/Window.o $(OBJ_DIR)/src/gui/SdlAudio.o $(OBJ_DIR)/src/gui/GpuSurface.o $(OBJ_DIR)/src/gui/VulkanSurface.o $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/src/gui/FrameBuffer.o $(OBJ_DIR)/src/gui/Navigation.o $(OBJ_DIR)/src/gui/RemoteAudio.o $(OBJ_DIR)/src/gui/RemoteStorage.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/UiNatives.o $(OBJ_DIR)/src/gui/Capture.o $(OBJ_DIR)/src/gui/Print.o $(OBJ_DIR)/src/gui/Pip.o $(OBJ_DIR)/src/gui/PdfViewer.o $(LOCATION_OBJECTS) $(NOTIFIER_OBJECTS) $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Settings.o $(OBJ_DIR)/src/gui/Sandbox.o $(OBJ_DIR)/src/gui/GpuRaster.o $(OBJ_DIR)/src/gui/GpuProcess.o $(OBJ_DIR)/src/gui/GpuClient.o $(OBJ_DIR)/src/gui/GpuWire.o $(OBJ_DIR)/src/gui/GlWire.o $(OBJ_DIR)/src/gui/RemoteGl.o $(OBJ_DIR)/src/gui/VideoDecode.o $(OBJ_DIR)/src/paint/SkiaPainter.o $(OBJ_DIR)/src/paint/ListCodec.o $(PAINT_OBJECTS) $(URL_OBJECTS) $(NET_OBJECTS) $(DOM_OBJECTS) $(CSS_OBJECTS) $(FONT_OBJECTS) $(LAYOUT_OBJECTS) $(TEXT_OBJECTS) $(HTML_OBJECTS) $(WEB_OBJECTS) $(QUANTA_LIBS)
+solar: $(OBJ_DIR)/src/paint/Canvas.o $(OBJ_DIR)/src/paint/CanvasNatives.o $(OBJ_DIR)/src/paint/WebGl.o $(OBJ_DIR)/src/paint/GlRuntime.o $(OBJ_DIR)/src/gui/Main.o $(OBJ_DIR)/src/gui/Compositor.o $(OBJ_DIR)/src/gui/Window.o $(OBJ_DIR)/src/gui/SdlAudio.o $(OBJ_DIR)/src/gui/GpuSurface.o $(OBJ_DIR)/src/gui/VulkanSurface.o $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/src/gui/FrameBuffer.o $(OBJ_DIR)/src/gui/Navigation.o $(OBJ_DIR)/src/gui/RemoteAudio.o $(OBJ_DIR)/src/gui/RemoteStorage.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/UiNatives.o $(OBJ_DIR)/src/gui/Capture.o $(OBJ_DIR)/src/gui/Print.o $(OBJ_DIR)/src/gui/Pip.o $(OBJ_DIR)/src/gui/PdfViewer.o $(LOCATION_OBJECTS) $(NOTIFIER_OBJECTS) $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Settings.o $(OBJ_DIR)/src/gui/Library.o $(OBJ_DIR)/src/gui/Sandbox.o $(OBJ_DIR)/src/gui/GpuRaster.o $(OBJ_DIR)/src/gui/GpuProcess.o $(OBJ_DIR)/src/gui/GpuClient.o $(OBJ_DIR)/src/gui/GpuWire.o $(OBJ_DIR)/src/gui/GlWire.o $(OBJ_DIR)/src/gui/RemoteGl.o $(OBJ_DIR)/src/gui/VideoDecode.o $(OBJ_DIR)/src/paint/SkiaPainter.o $(OBJ_DIR)/src/paint/ListCodec.o $(PAINT_OBJECTS) $(URL_OBJECTS) $(NET_OBJECTS) $(DOM_OBJECTS) $(CSS_OBJECTS) $(FONT_OBJECTS) $(LAYOUT_OBJECTS) $(TEXT_OBJECTS) $(HTML_OBJECTS) $(WEB_OBJECTS) $(QUANTA_LIBS)
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) $(QUANTA_LINK) -o $@ $^ $(NET_LIBS) $(HARFBUZZ_LIBS) $(SKIA_LIBS) $(SDL_LIBS)
 
@@ -371,7 +376,7 @@ $(BUILD_DIR)/WireTest: $(OBJ_DIR)/tests/WireTest.o $(OBJ_DIR)/src/gui/GlWire.o $
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) $(QUANTA_LINK) -o $@ $^ $(NET_LIBS)
 
-$(BUILD_DIR)/SessionTest: $(OBJ_DIR)/tests/SessionTest.o $(OBJ_DIR)/src/web-api/Storage.o $(OBJ_DIR)/src/web-api/WebStorageArea.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/Settings.o $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/tests/support/TestServer.o $(URL_OBJECTS) $(NET_OBJECTS)
+$(BUILD_DIR)/SessionTest: $(OBJ_DIR)/tests/SessionTest.o $(OBJ_DIR)/src/web-api/Storage.o $(OBJ_DIR)/src/web-api/WebStorageArea.o $(OBJ_DIR)/src/gui/Services.o $(OBJ_DIR)/src/gui/Session.o $(OBJ_DIR)/src/gui/Chrome.o $(OBJ_DIR)/src/gui/Settings.o $(OBJ_DIR)/src/gui/Library.o $(UI_DOCUMENT_OBJECTS) $(OBJ_DIR)/src/gui/Wire.o $(OBJ_DIR)/tests/support/TestServer.o $(URL_OBJECTS) $(NET_OBJECTS)
 	@echo "[LINK] $@"
 	@$(CXX) $(CXXFLAGS) $(QUANTA_LINK) -o $@ $^ $(NET_LIBS)
 

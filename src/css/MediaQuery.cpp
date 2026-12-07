@@ -101,7 +101,7 @@ FeatureInfo InfoOf(const std::string& name, const MediaEnvironment& e) {
   else if (name == "hover" || name == "any-hover") keyword("hover", {"none", "hover"});
   else if (name == "pointer" || name == "any-pointer") keyword("fine", {"none", "coarse", "fine"});
   else if (name == "prefers-color-scheme") keyword(e.colorScheme == "dark" ? "dark" : "light", {"light", "dark"});
-  else if (name == "prefers-reduced-motion") keyword("no-preference", {"no-preference", "reduce"});
+  else if (name == "prefers-reduced-motion") keyword(e.reducedMotion ? "reduce" : "no-preference", {"no-preference", "reduce"});
   else if (name == "prefers-contrast") keyword("no-preference", {"no-preference", "more", "less", "custom"});
   else if (name == "prefers-reduced-transparency") keyword("no-preference", {"no-preference", "reduce"});
   else if (name == "prefers-reduced-data") keyword("no-preference", {"no-preference", "reduce"});
@@ -382,7 +382,7 @@ bool MediaQueryMatches(const std::string& query, const MediaEnvironment& e) {
   static bool haveLast = false;
   static std::unordered_map<std::string, bool> answers;
   if (!haveLast || last.width != e.width || last.height != e.height || last.deviceWidth != e.deviceWidth || last.deviceHeight != e.deviceHeight || last.resolution != e.resolution ||
-      last.colorScheme != e.colorScheme || last.type != e.type) {
+      last.colorScheme != e.colorScheme || last.reducedMotion != e.reducedMotion || last.type != e.type) {
     last = e;
     haveLast = true;
     answers.clear();

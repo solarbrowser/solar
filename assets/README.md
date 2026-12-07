@@ -7,7 +7,7 @@ The browser's own interface (tabs, toolbar, window buttons, address bar) uses th
 ### Where they come from
 
 - **Set:** Material Design Icons (MDI), by [Pictogrammers](https://pictogrammers.com/).
-- **Downloaded from:** <https://icon-sets.iconify.design/mdi/> (Iconify), on 9 November 2026.
+- **Downloaded from:** <https://icon-sets.iconify.design/mdi/> (Iconify), on 9 November 2026 (`printer-outline`, `information-outline` on 7 December 2026).
 - **License:** Apache License 2.0. The icons belong to Pictogrammers and the other contributors of the set. The license
   text is at <https://www.apache.org/licenses/LICENSE-2.0>. The icons are used as they were downloaded, with the file
   names Iconify gives them.

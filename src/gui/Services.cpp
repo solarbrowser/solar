@@ -287,6 +287,23 @@ BrowserServices::~BrowserServices() {
   impl_->storageThread.join();
 }
 
+void BrowserServices::ClearCookies() {
+  impl_->cookies->Clear();  // (the storage thread writes the file when it sees the jar has changed)
+}
+
+void BrowserServices::ClearSiteData() {
+  impl_->DoStorage([impl = impl_.get()] {
+    for (auto& [key, area] : impl->webAreas) {
+      area.items = webapi::WebStorageArea();
+      area.dirty = false;
+    }
+    const std::string base = webapi::StorageDirectory();
+    if (base.empty()) return;
+    std::error_code error;
+    for (const char* kind : {"", "-cache", "-kv"}) std::filesystem::remove_all(base + kind, error);
+  });
+}
+
 std::unique_ptr<BrowserServices::Tab> BrowserServices::OpenTab(int networkFd, net::ipc::Channel& link) {
   auto tab = std::unique_ptr<Tab>(new Tab());
   tab->impl_ = std::make_shared<Tab::Impl>(*impl_, link);

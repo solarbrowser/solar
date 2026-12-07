@@ -1,0 +1,60 @@
+<style>
+  .about .card { border: 1px solid var(--edge); border-radius: 12px; background: var(--card); }
+  .about .top { display: flex; align-items: center; gap: 24px; padding: 22px 24px; }
+  .about .top img { flex: none; width: 108px; height: 64px; }
+  .about .top b { display: block; font-size: 22px; font-weight: 600; }
+  .about .top div div { color: var(--dim); font-size: 13px; line-height: 1.6; }
+  .about h2 { margin: 28px 0 10px; font-size: 15px; font-weight: 600; }
+  .about .libs { padding: 10px 24px; }
+  .about .lib { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; font-size: 13px; line-height: 1.5; }
+  .about .lib span:last-child { color: var(--dim); text-align: right; }
+</style>
+<div class="about">
+  <div class="card top">
+    <img src="{{logo}}" alt="Solar">
+    <div>
+      <b>Solar</b>
+      <div>Version <span class="solar-version"></span></div>
+      <div>a web browser</div>
+      <div>Mozilla Public License 2.0 &middot; github.com/solarbrowser</div>
+    </div>
+  </div>
+  <h2>Open source software</h2>
+  <div class="card libs">
+    <div class="lib"><span>Quanta</span><span>Mozilla Public License 2.0</span></div>
+    <div class="lib"><span>Skia</span><span>BSD 3-Clause</span></div>
+    <div class="lib"><span>ANGLE</span><span>BSD 3-Clause</span></div>
+    <div class="lib"><span>SDL</span><span>zlib License</span></div>
+    <div class="lib"><span>HarfBuzz</span><span>MIT</span></div>
+    <div class="lib"><span>FreeType</span><span>FreeType License</span></div>
+    <div class="lib"><span>FFmpeg</span><span>LGPL or GPL, as built on this system</span></div>
+    <div class="lib"><span>OpenSSL</span><span>Apache License 2.0</span></div>
+    <div class="lib"><span>nghttp2</span><span>MIT</span></div>
+    <div class="lib"><span>liburing</span><span>MIT or LGPL</span></div>
+    <div class="lib"><span>zlib</span><span>zlib License</span></div>
+    <div class="lib"><span>Brotli</span><span>MIT</span></div>
+    <div class="lib"><span>Zstandard</span><span>BSD 3-Clause or GPL 2.0</span></div>
+    <div class="lib"><span>libpng</span><span>PNG Reference Library License</span></div>
+    <div class="lib"><span>libjpeg-turbo</span><span>IJG and BSD 3-Clause</span></div>
+    <div class="lib"><span>libwebp</span><span>BSD 3-Clause</span></div>
+    <div class="lib"><span>Expat</span><span>MIT</span></div>
+    <div class="lib"><span>Wuffs</span><span>Apache License 2.0</span></div>
+    <div class="lib"><span>mimalloc</span><span>MIT</span></div>
+    <div class="lib"><span>PCRE2</span><span>BSD 3-Clause with PCRE2 exception</span></div>
+    <div class="lib"><span>utf8proc</span><span>MIT</span></div>
+    <div class="lib"><span>minicoro</span><span>Unlicense or MIT No Attribution</span></div>
+    <div class="lib"><span>ICU4X</span><span>Unicode License v3</span></div>
+    <div class="lib"><span>PDF.js</span><span>Apache License 2.0</span></div>
+    <div class="lib"><span>Material Design Icons</span><span>Apache License 2.0</span></div>
+    <div class="lib"><span>EasyList and EasyPrivacy</span><span>GPL 3.0 or CC BY-SA 3.0</span></div>
+    <div class="lib"><span>EasyList Cookie List</span><span>CC BY 3.0</span></div>
+    <div class="lib"><span>Public Suffix List</span><span>Mozilla Public License 2.0</span></div>
+    <div class="lib"><span>Unicode Character Database</span><span>Unicode License v3</span></div>
+  </div>
+</div>
+<script>
+(() => {
+  const found = /Solar\/([0-9.]+)/.exec(navigator.userAgent);
+  for (const place of document.querySelectorAll(".solar-version")) place.textContent = found ? found[1] : "";
+})();
+</script>

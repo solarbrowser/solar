@@ -29,6 +29,8 @@ class Settings {
   std::string Get(const std::string& key) const;
   // False where the key is none, or the value is not one the setting may have. The file is written.
   bool Set(const std::string& key, const std::string& value);
+  // Every setting back to what it is at first.
+  void Reset();
   // All of them for the settings page, as JSON: {"theme":"system", ..., "engines":[{"id","name"}]}.
   std::string Json() const;
   // Where the words typed in the address bar go for a search.
