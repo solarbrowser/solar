@@ -1079,11 +1079,73 @@ bool UnmapPoint(const Matrix& m, double x, double y, double& ox, double& oy) {
 
 }  // namespace
 
+namespace {
+
+// What asking for a point needs of each box that can be hit: the topmost first, each with where it is in the page. Making it walks the whole tree and up
+// from every box, so it is kept while the layout and the scrolling are what they were (a page may ask for thousands of points in a row).
+struct HitList {
+  struct Entry {
+    const Box* box;
+    Rect rect;          // of a block; of an inline or a text, only the origin its fragments are placed from
+    double dx, dy;      // what scrolling adds to a point to bring it to the box
+    bool transformed;
+    Matrix matrix;
+  };
+  uint64_t builtFor = 0;
+  size_t scrolled = 0;
+  std::vector<Entry> entries;
+};
+
+size_t ScrollStamp(const Tree& tree) {
+  size_t stamp = tree.scroll.size();
+  for (const auto& [node, at] : tree.scroll) {
+    // (summed: the order of the map is not part of it)
+    stamp += std::hash<const void*>()(node) * 31 + std::hash<double>()(at.first) * 17 + std::hash<double>()(at.second);
+  }
+  return stamp;
+}
+
+const HitList& HitListOf(Tree& tree) {
+  const size_t stamp = ScrollStamp(tree);
+  if (tree.hitCache) {
+    const HitList& kept = *static_cast<const HitList*>(tree.hitCache.get());
+    if (tree.builtFor != 0 && kept.builtFor == tree.builtFor && kept.scrolled == stamp) return kept;
+  }
+  auto list = std::make_shared<HitList>();
+  list->builtFor = tree.builtFor;
+  list->scrolled = stamp;
+  std::vector<const Box*> order;
+  PaintOrder(*tree.root, order);
+  list->entries.reserve(order.size());
+  for (size_t i = order.size(); i-- > 0;) {
+    const Box& b = *order[i];
+    if (b.style->visibility != Visibility::Visible || b.style->pointerEventsNone) continue;
+    bool skipped = false;
+    for (const Box* p = b.parent; p; p = p->parent) if (p->style && p->style->skipContents) skipped = true;
+    if (skipped) continue;
+    HitList::Entry entry{&b, {}, 0, 0, false, {}};
+    const Box* placed = &b;
+    if (b.kind == Box::Kind::Inline || b.kind == Box::Kind::Text) {
+      placed = b.parent;
+      while (placed && placed->kind != Box::Kind::Block) placed = placed->parent;
+      if (!placed) continue;
+    } else if (b.kind != Box::Kind::Block) {
+      continue;
+    }
+    entry.rect = AbsoluteBorderBox(*placed);
+    ScrolledBy(tree, placed, placed != &b, entry.dx, entry.dy);
+    entry.transformed = CumulativeTransform(*placed, entry.matrix) && entry.matrix.Is2d();
+    list->entries.push_back(entry);
+  }
+  tree.hitCache = list;
+  return *list;
+}
+
+}  // namespace
+
 std::vector<dom::Element*> ElementsAtPoint(Tree& tree, double x, double y) {
   std::vector<dom::Element*> hits;
   if (x < 0 || y < 0 || x >= tree.viewportWidth || y >= tree.viewportHeight || !tree.root) return hits;
-  std::vector<const Box*> order;
-  PaintOrder(*tree.root, order);
   const auto add = [&](dom::Node* node) {
     // (a text node directly in a shadow root is stood for by the host)
     while (node && !node->IsElement()) {
@@ -1095,43 +1157,21 @@ std::vector<dom::Element*> ElementsAtPoint(Tree& tree, double x, double y) {
     dom::Element* element = static_cast<dom::Element*>(node);
     if (std::find(hits.begin(), hits.end(), element) == hits.end()) hits.push_back(element);
   };
-  for (size_t i = order.size(); i-- > 0;) {
-    const Box& b = *order[i];
-    if (b.style->visibility != Visibility::Visible || b.style->pointerEventsNone) continue;
-    bool skipped = false;
-    for (const Box* p = b.parent; p; p = p->parent) if (p->style && p->style->skipContents) skipped = true;
-    if (skipped) continue;
+  for (const HitList::Entry& entry : HitListOf(tree).entries) {
+    const Box& b = *entry.box;
+    double px = x + entry.dx, py = y + entry.dy;  // (the point in the page)
+    if (entry.transformed) {
+      double ux = 0, uy = 0;
+      if (!UnmapPoint(entry.matrix, px, py, ux, uy)) continue;
+      px = ux;
+      py = uy;
+    }
     bool inside = false;
     if (b.kind == Box::Kind::Block) {
-      Rect r = AbsoluteBorderBox(b);
-      double dx = 0, dy = 0;
-      ScrolledBy(tree, &b, false, dx, dy);
-      Matrix moved;
-      double px = x + dx, py = y + dy;  // (the point in the page)
-      if (CumulativeTransform(b, moved) && moved.Is2d()) {
-        double ux = 0, uy = 0;
-        if (!UnmapPoint(moved, px, py, ux, uy)) continue;
-        px = ux;
-        py = uy;
-      }
-      inside = Contains(r, px, py);
-    } else if (b.kind == Box::Kind::Inline || b.kind == Box::Kind::Text) {
-      const Box* container = b.parent;
-      while (container && container->kind != Box::Kind::Block) container = container->parent;
-      if (!container) continue;
-      const Rect origin = AbsoluteBorderBox(*container);
-      double dx = 0, dy = 0;
-      ScrolledBy(tree, container, true, dx, dy);
-      Matrix moved;
-      double px = x + dx, py = y + dy;
-      if (CumulativeTransform(*container, moved) && moved.Is2d()) {
-        double ux = 0, uy = 0;
-        if (!UnmapPoint(moved, px, py, ux, uy)) continue;
-        px = ux;
-        py = uy;
-      }
+      inside = Contains(entry.rect, px, py);
+    } else {
       for (const Rect& f : b.fragments) {
-        if (Contains({origin.x + f.x, origin.y + f.y, f.width, f.height}, px, py)) inside = true;
+        if (Contains({entry.rect.x + f.x, entry.rect.y + f.y, f.width, f.height}, px, py)) inside = true;
       }
     }
     if (!inside || Clipped(tree, b, x, y)) continue;

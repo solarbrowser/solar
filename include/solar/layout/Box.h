@@ -268,6 +268,7 @@ struct Tree {
   // list of what is painted is made again as the page is scrolled, from the same boxes. It is the painter's: it is of its own type.
   std::shared_ptr<void> paintCache;
   uint64_t paintCacheFor = 0;
+  std::shared_ptr<void> hitCache;  // the same for asking what is at a point (ElementsAtPoint)
   // How far elements (and the viewport, under the document) are scrolled; carried over when the tree is made again.
   std::unordered_map<const dom::Node*, std::pair<double, double>> scroll;
   std::vector<std::unique_ptr<Box>> detached;  // boxes the tree no longer holds, kept so that pointers stay good

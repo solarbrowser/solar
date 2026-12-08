@@ -664,6 +664,20 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
 
   void Prefetch(const std::string& url) override { Start(url, Kind::Module); }  // (the modules a module imports)
 
+  void PreloadResource(const std::string& url, const std::string& as, std::function<void(bool)> done) override {
+    const Kind kind = as == "style" ? Kind::Style : as == "script" ? Kind::Script : as == "image" ? Kind::Image : as == "font" ? Kind::Font : as == "module" ? Kind::Module : Kind::Generic;
+    // (What a page preloads for its own fetch() is asked for by that fetch: getting it here too would bring it twice.)
+    const bool remote = url.starts_with("http://") || url.starts_with("https://");
+    Resource* resource = remote && kind != Kind::Generic ? Start(url, kind) : nullptr;
+    if (!resource) {
+      done(true);
+      return;
+    }
+    const auto answer = [resource, done = std::move(done)] { done(!resource->failed && resource->status >= 200 && resource->status < 300); };
+    if (resource->done) answer();
+    else resource->whenDone.push_back(answer);
+  }
+
   std::optional<std::string> Load(const std::string& url) override { return LoadAs(url, Kind::Generic); }
   // A script or a style sheet, with no CORS (a response from another origin that Opaque Response Blocking blocks comes back with no text); a module and a font, with it.
   std::optional<std::string> LoadNoCors(const std::string& url, bool styleSheet) override { return LoadAs(url, styleSheet ? Kind::Style : Kind::Script); }

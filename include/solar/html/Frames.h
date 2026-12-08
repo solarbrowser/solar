@@ -86,6 +86,9 @@ class FrameEnvironment {
   // when (the script is then loaded where it is run, and the page waits for it there).
   virtual bool WhenScriptReady(const std::string&, std::function<void()>) { return false; }
 
+  // <link rel=preload> and modulepreload: `done` says whether it could be had, once it is here. `as` is what it is for ("module" for modulepreload).
+  virtual void PreloadResource(const std::string& url, const std::string& /*as*/, std::function<void(bool)> done) { done(Load(url).has_value()); }
+
   // The resource at `url` will be asked for soon (the modules a module imports): start getting it, without waiting.
   virtual void Prefetch(const std::string&) {}
 

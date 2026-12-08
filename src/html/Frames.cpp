@@ -662,6 +662,26 @@ bool HasToken(const std::string& list, std::string_view wanted) {
   return false;
 }
 
+// <link rel=preload|modulepreload>: what it names starts to come, and load or error follows when it is here. A page may hold back what it shows until then
+// (React does for the style sheets of the page it is going to), so one that is never fired leaves that page unseen.
+void UpdatePreload(dom::Element* link, bool module) {
+  dom::Document* document = link->nodeDocument;
+  const dom::Attr* href = link->FindAttribute("", "href");
+  if (!href || href->value.empty()) return;
+  std::string as = "module";
+  if (!module) {
+    const dom::Attr* given = link->FindAttribute("", "as");
+    as = given ? given->value : "";
+    for (char& c : as) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  const std::string address = Resolve(href->value, BaseOf(document));
+  if (address.empty()) return;
+  auto keep = std::make_shared<qe::Persistent>(*document->context, qe::FromObject(link));
+  g_environment->PreloadResource(address, as, [document, link, keep](bool ok) {
+    QueueTask(document, "link preload", link, [link, ok] { FireEvent(*link->nodeDocument->context, link, ok ? "load" : "error"); });
+  });
+}
+
 // "update a style block" for a link element: the sheet at its href, loaded now (the loader answers at once) and its imports
 // with it; load or error follows as a task.
 void UpdateLink(dom::Element* link) {
@@ -677,6 +697,10 @@ void UpdateLink(dom::Element* link) {
   if (!root || !root->IsDocument()) return;
   const dom::Attr* rel = link->FindAttribute("", "rel");
   const dom::Attr* href = link->FindAttribute("", "href");
+  if (rel && !HasToken(rel->value, "stylesheet") && (HasToken(rel->value, "preload") || HasToken(rel->value, "modulepreload"))) {
+    UpdatePreload(link, HasToken(rel->value, "modulepreload"));
+    return;
+  }
   if (!rel || !HasToken(rel->value, "stylesheet") || !href || href->value.empty()) return;
   if (link->FindAttribute("", "disabled")) return;  // not fetched until it is enabled
   if (const dom::Attr* type = link->FindAttribute("", "type")) {
