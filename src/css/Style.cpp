@@ -222,6 +222,9 @@ dialog:modal { position: fixed; overflow: auto; inset-block: 0; max-width: calc(
 :fullscreen { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100% !important; height: 100% !important;
   max-width: none !important; max-height: none !important; margin: 0 !important; z-index: 2147483647 !important; box-sizing: border-box !important; background-color: #000; }
 video:fullscreen { object-fit: contain; }
+/* (The parts of an svg are turned and scaled about the origin of its coordinates, not about their own middle as a box is.) */
+svg * { transform-origin: 0px 0px; }
+svg foreignObject * { transform-origin: 50% 50%; }
 )CSS";
 
 struct UserAgentRule {

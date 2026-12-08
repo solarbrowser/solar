@@ -211,6 +211,57 @@ dom::Element* PartUnder(Quanta::Context& ctx, dom::Element* parent, double x, do
   return nullptr;
 }
 
+// The point transform-origin names, in the coordinates of the element: from the view box's corner, or from the element's own box where transform-box says
+// fill-box (known for rectangles, circles and ellipses).
+void OriginOf(Quanta::Context& ctx, dom::Element* element, double& x, double& y) {
+  x = y = 0;
+  const std::string text = css::ComputedValue(ctx, element, "transform-origin");
+  if (text.empty() || text == "0px 0px") return;
+  double left = 0, top = 0, width = 0, height = 0;
+  if (css::ComputedValue(ctx, element, "transform-box") == "fill-box") {
+    const std::string& tag = element->localName;
+    if (tag == "circle" || tag == "ellipse") {
+      const double rx = NumberOf(element, tag == "circle" ? "r" : "rx"), ry = NumberOf(element, tag == "circle" ? "r" : "ry");
+      left = NumberOf(element, "cx") - rx;
+      top = NumberOf(element, "cy") - ry;
+      width = 2 * rx;
+      height = 2 * ry;
+    } else {
+      left = NumberOf(element, "x");
+      top = NumberOf(element, "y");
+      width = NumberOf(element, "width");
+      height = NumberOf(element, "height");
+    }
+  } else {
+    for (dom::Node* node = element->parentNode; node && node->IsElement(); node = node->parentNode) {
+      const dom::Element* parent = static_cast<dom::Element*>(node);
+      if (parent->localName != "svg") continue;
+      const std::vector<double> box = Numbers(AttributeOf(parent, "viewBox"));
+      width = box.size() == 4 ? box[2] : NumberOf(parent, "width");
+      height = box.size() == 4 ? box[3] : NumberOf(parent, "height");
+      break;
+    }
+  }
+  std::vector<std::string> words;
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = std::min(text.find(' ', at), text.size());
+    if (end > at) words.push_back(text.substr(at, end - at));
+    at = end + 1;
+  }
+  if (words.empty()) return;
+  if (words[0] == "top" || words[0] == "bottom") words.insert(words.begin(), "center");
+  if (words.size() < 2) words.push_back("center");
+  const auto along = [](const std::string& word, double size) {
+    if (word == "center") return size / 2;
+    if (word == "right" || word == "bottom") return size;
+    if (word == "left" || word == "top") return 0.0;
+    const double value = std::strtod(word.c_str(), nullptr);
+    return word.find('%') != std::string::npos ? value / 100 * size : value;
+  };
+  x = left + along(words[0], width);
+  y = top + along(words[1], height);
+}
+
 }  // namespace
 
 bool Affine::Invert(Affine& out) const {
@@ -236,8 +287,12 @@ Affine SvgTransformOf(Quanta::Context& ctx, dom::Element* element) {
   std::string css = css::ComputedValue(ctx, element, "transform");
   for (char& c : css) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   Matrix matrix;
-  if (!css.empty() && css != "none" && ParseTransformList(css, 0, 0, matrix)) return {matrix.m[0], matrix.m[1], matrix.m[4], matrix.m[5], matrix.m[12], matrix.m[13]};
-  return TransformAttribute(AttributeOf(element, "transform"));
+  const Affine own = !css.empty() && css != "none" && ParseTransformList(css, 0, 0, matrix) ? Affine{matrix.m[0], matrix.m[1], matrix.m[4], matrix.m[5], matrix.m[12], matrix.m[13]}
+                                                                                            : TransformAttribute(AttributeOf(element, "transform"));
+  if (own.a == 1 && own.b == 0 && own.c == 0 && own.d == 1) return own;  // (a move is the same about any point)
+  double x = 0, y = 0;
+  OriginOf(ctx, element, x, y);
+  return Affine{1, 0, 0, 1, x, y} * own * Affine{1, 0, 0, 1, -x, -y};
 }
 
 dom::Element* OuterSvgOf(dom::Element* element) {

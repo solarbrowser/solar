@@ -1386,7 +1386,12 @@ Side StaticSide(const Box& a, const Box* parent, bool inlineAxis, WritingMode cb
   // (justify-self is about the lines of the containing block, which are this box's block axis when the two are orthogonal.)
   const bool cbInline = inlineAxis != orthogonalToCb;
   Align self = cbInline ? s.justifySelf : s.alignSelf;
-  if (self.kind == Align::Kind::Auto && IsGridDisplay(ps.display)) self = cbInline ? ps.justifyItems : ps.alignItems;
+  if (self.kind == Align::Kind::Auto && IsGridDisplay(ps.display)) {
+    // As in a flex container: the container's alignment is for the static position. A box with an inset on the axis is placed, and stretched, by its insets.
+    const bool vertical = inlineAxis == IsVertical(a.Mode());
+    if (!s.inset[vertical ? 0 : 3].IsAuto() || !s.inset[vertical ? 2 : 1].IsAuto()) return Side::None;
+    self = cbInline ? ps.justifyItems : ps.alignItems;
+  }
   const Align::Kind kind = self.kind;
   if (kind == Align::Kind::Auto || kind == Align::Kind::Normal || kind == Align::Kind::Stretch) return Side::None;
   if (kind == Align::Kind::Center || kind == Align::Kind::SpaceAround || kind == Align::Kind::SpaceEvenly || kind == Align::Kind::AnchorCenter) return Side::Center;

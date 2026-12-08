@@ -3361,26 +3361,22 @@ int PageMain(Shared& shared, int argc, char** argv) {
             moveDrag();
             break;
           }
+          // What the drag does by itself (selecting, moving a slider's thumb) is beside what the page is told: it hears of the moves as ever.
           if (dragField) {
             const size_t at = textPositionAt(dragField, pointerX, pointerY);
             setSelection(dragField, dragAnchor, at);
             caretReset();
-            break;
-          }
-          if (pageSelecting) {
+          } else if (pageSelecting) {
             solar::dom::Node* node = nullptr;
             uint32_t offset = 0;
             if (pageTextPointAt(pointerX, pointerY, node, offset, nullptr)) {
               solar::html::RunInRealm(*realm, [&] { solar::html::SelectText(document, pageAnchor, pageAnchorOffset, node, offset); });
               dirty = true;
             }
-            break;
-          }
-          if (dragRange) {
+          } else if (dragRange) {
             const double fraction = rangeFraction(dragRange, pointerX);
             solar::html::RunInRealm(*realm, [&] { solar::html::SetRange(document, dragRange, fraction, false); });
             dirty = true;
-            break;
           }
           // (While the page is scrolling, what is under the pointer is looked at when it stops: a change of hover is a change of style, and a frame is not the time for one.)
           if (shared.gliding.load() || Clock::now() - lastScrollInput < std::chrono::milliseconds(150)) hoverStale = true;
