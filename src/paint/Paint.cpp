@@ -2041,6 +2041,20 @@ class Painter {
       layer = true;
     }
     layout::Matrix matrix;
+    // A fixed box stays where it is in the viewport, wherever the page is drawn from: marked so whether or not it is scrolled as the list is made, since
+    // what draws the list may have scrolled by then. (Not one held by a transformed box, and not one inside another that is marked.)
+    if (box.style->position == layout::Position::Fixed) {
+      bool held = false;
+      for (const Box* p = box.parent; p && !held; p = p->parent) {
+        layout::Matrix above;
+        held = p->style && (p->style->position == layout::Position::Fixed || (layout::TransformOf(*p, above) && !above.IsIdentity()));
+      }
+      if (!held) {
+        PushTransformOf(scrollX_, scrollY_);
+        std::get<PushTransform>(list_->items.back()).followsScroll = true;
+        fixedUndo = true;
+      }
+    }
     if (layout::TransformOf(box, matrix) && !matrix.IsIdentity()) {
       PushTransform item;
       // About the box's origin: it is the matrix of the box, in the coordinates of its own border box.
@@ -2054,11 +2068,6 @@ class Painter {
       list_->items.push_back(item);
       ++transformDepth_;
       transformed = true;
-    }
-    if (box.style->position == layout::Position::Fixed && (scrollX_ != 0 || scrollY_ != 0) && !transformed) {
-      PushTransformOf(scrollX_, scrollY_);  // (a fixed box stays where it is in the viewport)
-      std::get<PushTransform>(list_->items.back()).followsScroll = true;
-      fixedUndo = true;
     }
     if (box.style->position == layout::Position::Sticky && !transformed && !fixedUndo) {
       paint::StickyInfo sticky;
@@ -2087,11 +2096,11 @@ class Painter {
       list_->items.push_back(PopTransform{});
       --transformDepth_;
     }
-    if (fixedUndo) {
+    if (transformed) {
       list_->items.push_back(PopTransform{});
       --transformDepth_;
     }
-    if (transformed) {
+    if (fixedUndo) {
       list_->items.push_back(PopTransform{});
       --transformDepth_;
     }

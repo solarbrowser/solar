@@ -1193,7 +1193,7 @@ std::shared_ptr<const std::vector<CssStyleSheet*>> SheetsOfTreeShared(dom::Node*
     return found->second.sheets;
   }
   auto sheets = std::make_shared<const std::vector<CssStyleSheet*>>(SheetsOfTreeUncached(root, ctx));
-  if (cache.size() > 64) cache.clear();
+  if (cache.size() > 4096) cache.clear();  // (a list of pointers for each tree: a page of components has hundreds)
   cache[root] = {version, owners, structure, sheets};
   return sheets;
 }
@@ -3464,11 +3464,9 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
     }
     const std::vector<CssStyleSheet*>& sheets = *sheetsPointer;
     // The layers there are, and their order, are the same for every element of the tree (unless a container query decides on them): they are worked out once.
-    struct LayerSnapshot {
-      uint64_t version = 0;
-      std::shared_ptr<const std::map<std::string, int>> rank;
-    };
-    static std::unordered_map<const dom::Node*, LayerSnapshot> snapshots;
+    // (Kept by what they are made from, the sheets and the media, and not by the tree: a page of components has hundreds of shadow trees with the same few
+    // sheets, which would each have its own and push the others out.)
+    static std::unordered_map<uint64_t, std::shared_ptr<const std::map<std::string, int>>> snapshots;
     const bool shareable = true;  // (the layers a container query holds are all taken into account when they are collected)
     uint64_t snapshotVersion = static_cast<uint64_t>(g_authorVersion) * 1000003 + SheetsSignature(sheets);  // (the rules, not the tree: a page that is being built has them listed once for each sheet)
     {
@@ -3477,9 +3475,9 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
       snapshotVersion = (snapshotVersion * 31 + static_cast<uint64_t>(m.resolution * 100)) * 31 + std::hash<std::string>()(m.colorScheme) + std::hash<std::string>()(m.type);
       snapshotVersion = (snapshotVersion * 31 + static_cast<uint64_t>(m.deviceWidth)) * 31 + static_cast<uint64_t>(m.deviceHeight);
     }
-    auto snapshot = snapshots.find(treeRoot);
-    if (shareable && snapshot != snapshots.end() && snapshot->second.version == snapshotVersion) {
-      gatherer.sharedRank = snapshot->second.rank;
+    auto snapshot = snapshots.find(snapshotVersion);
+    if (shareable && snapshot != snapshots.end()) {
+      gatherer.sharedRank = snapshot->second;
       gatherer.anonymousLayers = 0;
     } else {
       gatherer.collecting = true;
@@ -3489,22 +3487,18 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
       }
       gatherer.RankLayers();
       if (shareable) {
-        if (snapshots.size() > 64) snapshots.clear();
-        snapshots[treeRoot] = {snapshotVersion, std::make_shared<const std::map<std::string, int>>(gatherer.layerRank)};
+        if (snapshots.size() > 256) snapshots.clear();
+        snapshots[snapshotVersion] = std::make_shared<const std::map<std::string, int>>(gatherer.layerRank);
       }
     }
     gatherer.collecting = false;
-    // The rules, with the conditions of their groups settled, are listed once for the tree (until its rules or the environment change): an element
+    // The rules, with the conditions of their groups settled, are listed once for the sheets (until their rules or the environment change): an element
     // reads the ones of its own keys off one index.
-    struct FlatEntry {
-      uint64_t version = 0;
-      std::shared_ptr<const FlatList> list;  // (null: the rules cannot be listed)
-    };
-    static std::unordered_map<const dom::Node*, FlatEntry> flats;
+    static std::unordered_map<uint64_t, std::shared_ptr<const FlatList>> flats;  // (null: the rules cannot be listed)
     std::shared_ptr<const FlatList> flat;
     if (shareable && !gatherer.startingMode && !NoFlatRules()) {
-      auto entry = flats.find(treeRoot);
-      if (entry == flats.end() || entry->second.version != snapshotVersion) {
+      auto entry = flats.find(snapshotVersion);
+      if (entry == flats.end()) {
         auto list = std::make_shared<FlatList>();
         bool unsafe = false;
         gatherer.anonymousLayers = 0;
@@ -3543,10 +3537,10 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
             list->altOf[i] = static_cast<uint32_t>(list->alts.size());
           }
         }
-        if (flats.size() > 64) flats.clear();
-        entry = flats.insert_or_assign(treeRoot, FlatEntry{snapshotVersion, unsafe ? nullptr : std::shared_ptr<const FlatList>(list)}).first;
+        if (flats.size() > 256) flats.clear();
+        entry = flats.insert_or_assign(snapshotVersion, unsafe ? nullptr : std::shared_ptr<const FlatList>(list)).first;
       }
-      flat = entry->second.list;
+      flat = entry->second;
     }
     if (flat) {
       gatherer.FlatRules(*flat);
@@ -3587,11 +3581,10 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
       // What the rules of a tree for ::slotted() and ::part() are, and the layers of it, are the same for every element that asks (the other rules are for none of
       // them): they are worked out once for the tree and the way it is asked.
       struct Special {
-        uint64_t version = 0;
         std::shared_ptr<const std::map<std::string, int>> rank;
         std::shared_ptr<const FlatList> list;
       };
-      static std::map<std::pair<const dom::Node*, int>, Special> specials;
+      static std::map<std::pair<uint64_t, int>, Special> specials;
       uint64_t version = static_cast<uint64_t>(g_authorVersion) * 1000003 + SheetsSignature(sheets);
       {
         const MediaEnvironment& m = g.media;
@@ -3599,11 +3592,10 @@ void BuildUntimed(dom::Element* element, ElementStyle& style, const std::string&
         version = (version * 31 + static_cast<uint64_t>(m.resolution * 100)) * 31 + std::hash<std::string>()(m.colorScheme) + std::hash<std::string>()(m.type);
         version = (version * 31 + static_cast<uint64_t>(m.deviceWidth)) * 31 + static_cast<uint64_t>(m.deviceHeight);
       }
-      const auto key = std::make_pair(static_cast<const dom::Node*>(tree), static_cast<int>(g.mode));
+      const auto key = std::make_pair(version, static_cast<int>(g.mode));
       auto found = specials.find(key);
-      if (found == specials.end() || found->second.version != version) {
+      if (found == specials.end()) {
         Special made;
-        made.version = version;
         g.collecting = true;
         for (CssStyleSheet* sheet : sheets) {
           if (sheet->disabled || !MediaListMatches(sheet->media ? sheet->media->queries : std::vector<std::string>(), g.media)) continue;
