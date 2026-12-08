@@ -1463,6 +1463,11 @@ class Painter {
         }
       }
       if (value.empty()) value = css::ComputedValue(ctx_, part, property.name, pseudo);
+      // (The picture reads rgb() and rgba(): a colour computed to color(), oklab() and the like would be painted black.)
+      if (value.starts_with("color(") || value.starts_with("oklab(") || value.starts_with("oklch(") || value.starts_with("lab(") || value.starts_with("lch(")) {
+        const Color ink = ParseColor(value);
+        value = "rgba(" + std::to_string(ink.r) + ", " + std::to_string(ink.g) + ", " + std::to_string(ink.b) + ", " + std::to_string(ink.a / 255.0) + ")";
+      }
       if (value.starts_with("url(") && value.find('#') != std::string::npos) {
         const size_t hash = value.find('#'), end = value.find_first_of("\"')", hash);
         if (end != std::string::npos) value = "url(" + value.substr(hash, end - hash) + ")";

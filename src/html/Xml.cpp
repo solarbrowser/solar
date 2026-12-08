@@ -1168,11 +1168,22 @@ struct Serialization {
 
     std::string out = "<g";
     std::string style = shownBy ? useStyle(use, shownBy) : extraStyle(use);
-    std::string transform = PlainAttribute(use, "transform");
+    std::string styled;  // (the transform its style gives, taken from the front as for any element)
+    if (style.size() > 1 && style[0] == '\x01') {
+      if (const size_t end = style.find('\x01', 1); end != std::string::npos) {
+        styled = style.substr(1, end - 1);
+        style.erase(0, end + 1);
+      }
+    }
+    std::string transform = styled.empty() ? PlainAttribute(use, "transform") : styled;
     for (const dom::Attr* attribute : use->attributes) {
       const std::string& name = attribute->localName;
       if (!attribute->namespaceUri.empty() || name == "href" || name == "x" || name == "y" || name == "width" || name == "height" || name == "transform") continue;
-      if (name == "style") { style += attribute->value; continue; }
+      if (name == "style") {
+        if (!style.empty() && style.back() != ';') style += ';';
+        style += attribute->value;
+        continue;
+      }
       Want(attribute->value);
       out += " " + name + "=\"" + AttributeValue(attribute->value) + "\"";
     }
@@ -1293,6 +1304,8 @@ struct Serialization {
     }
     if (!transform.empty()) result += " transform=\"" + transform + "\"";
     // (After the element's own: what is computed has that in it already, and the last of two declarations is the one taken.)
+    // (One semicolon between the two: Skia stops reading a style at an empty declaration.)
+    while (!styleValue.empty() && (styleValue.back() == ';' || std::isspace(static_cast<unsigned char>(styleValue.back())))) styleValue.pop_back();
     if (!extra.empty()) result += " style=\"" + AttributeValue(styleValue.empty() ? extra : styleValue + ";" + extra) + "\"";
     return result;
   }
