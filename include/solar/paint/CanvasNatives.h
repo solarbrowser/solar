@@ -35,6 +35,18 @@ struct Natives {
   uint32_t next = 1;
   std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
+  // The picture to draw with. A file is only decoded when it is first drawn: most pictures a page loads never reach a canvas, and as pixels they were most of its memory.
+  // A very big one stays a file and is decoded where it is drawn.
+  sk_sp<SkImage> Pixels(uint32_t id) {
+    const auto found = images.find(id);
+    if (found == images.end()) return nullptr;
+    sk_sp<SkImage>& image = found->second;
+    constexpr int64_t kKeepEncodedAbove = 4 * 1024 * 1024;  // bytes of pixels
+    if (image->isLazyGenerated() && static_cast<int64_t>(image->width()) * image->height() * 4 <= kKeepEncodedAbove) {
+      if (sk_sp<SkImage> raster = image->makeRasterImage(nullptr)) image = std::move(raster);
+    }
+    return image;
+  }
   // What was drawn is shown a moment later: one task for all of it.
   void Touch(uint32_t id) {
     const auto found = surfaces.find(id);

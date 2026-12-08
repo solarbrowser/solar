@@ -570,6 +570,7 @@ Value StyleRuleSetSelectorText(Context& ctx, Value t, qe::Args args, Value) {
   // In place: the rules nested in this one hold the very list that & stands for.
   if (self->quick_) self->quick_->state = 0;
   ++self->selectorsChanged;
+  self->compiled.reset();
   if (self->selectors) *self->selectors = std::move(*list);
   else self->selectors = std::make_shared<SelectorList>(std::move(*list));
   self->selectorText = RareString();

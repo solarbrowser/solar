@@ -169,6 +169,10 @@ void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::Me
   }
   walk();
   media_ = nullptr;
+  rules_.shrink_to_fit();
+  selectors_.shrink_to_fit();
+  signedBy_.shrink_to_fit();
+  signature_->shrink_to_fit();
 }
 
 void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, Layers& layers) {
@@ -317,7 +321,14 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     features_.Add(selector);
     Sign(rules_.back(), selectors, Invalidation::KeyOf(selector.compounds.back()));
     const auto at = static_cast<uint32_t>(selectors_.size());
-    selectors_.push_back({number, CompiledSelector(selector), css::SpecificityOf(selector)});
+    if (!selectors.compiled) {
+      auto all = std::make_shared<std::vector<CompiledSelector>>();
+      all->reserve(selectors.selectors->size());
+      for (const css::ComplexSelector& each : *selectors.selectors) all->emplace_back(each);
+      selectors.compiled = std::move(all);
+    }
+    const size_t which = static_cast<size_t>(&selector - selectors.selectors->data());
+    selectors_.push_back({number, std::shared_ptr<const CompiledSelector>(selectors.compiled, &(*selectors.compiled)[which]), css::SpecificityOf(selector)});
     bool pseudo = false;
     for (const SimpleSelector& simple : selector.compounds.back().simples) pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
     Index& index = index_[pseudo];
@@ -488,17 +499,17 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   };
   for (const uint32_t at : candidates) {
     const Selector& selector = selectors_[at];
-    if (above && !selector.compiled.CanMatch(*above)) continue;
+    if (above && !selector.compiled->CanMatch(*above)) continue;
     const Rule& rule = rules_[selector.rule];
     if (rule.starting && !starting) continue;
     if (rule.scope < 0) {
-      if (selector.compiled.Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
+      if (selector.compiled->Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
       continue;
     }
     for (const auto& [root, distance] : rootsOf(rule.scope)) {
       css::MatchContext scoped = context;
       scoped.scope = root;
-      if (selector.compiled.Matches(element, scoped) && holds(rule.container)) matched(selector.rule, selector.specificity, distance);
+      if (selector.compiled->Matches(element, scoped) && holds(rule.container)) matched(selector.rule, selector.specificity, distance);
     }
   }
   if (bare_.empty()) return;

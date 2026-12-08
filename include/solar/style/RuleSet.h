@@ -93,7 +93,7 @@ class RuleSet {
   };
   struct Selector {
     uint32_t rule;  // in rules_
-    CompiledSelector compiled;
+    std::shared_ptr<const CompiledSelector> compiled;  // (one of the rule's, which all the sets share)
     css::Specificity specificity;
     bool content = false;  // (of a pseudo-element's rule) it declares content
   };

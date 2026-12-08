@@ -479,6 +479,10 @@ void ServeVideo(int fd, uint64_t token) {
 media::HardwareDecoderFactory MakeRemoteVideoDecoderFactory(int fd) {
   auto connection = std::make_shared<Connection>(fd);
   return [connection](const AVCodecParameters& parameters, AVRational timeBase) -> std::unique_ptr<media::HardwareDecoder> {
+    // A small picture is decoded by the processor: the card's decoder takes some 140 MB of memory for its driver whatever the size, and a feed's little clips are not worth
+    // that. AV1 is left to the card at any size.
+    constexpr int kSmallPicture = 854 * 480;
+    if (parameters.codec_id != AV_CODEC_ID_AV1 && parameters.width > 0 && parameters.height > 0 && parameters.width * parameters.height <= kSmallPicture) return nullptr;
     if (!media::LoadFfmpeg()) return nullptr;
     const uint32_t id = connection->NewId();
     net::ipc::Writer out;

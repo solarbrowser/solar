@@ -141,13 +141,13 @@ sk_sp<SkShader> ShaderOf(Natives& n, const std::string& text) {
     }
   }
   if (numbers.count("p")) {
-    const auto image = n.images.find(static_cast<uint32_t>(numbers["p"][0]));
-    if (image == n.images.end()) return nullptr;
+    const sk_sp<SkImage> image = n.Pixels(static_cast<uint32_t>(numbers["p"][0]));
+    if (!image) return nullptr;
     const bool x = repeat == "repeat" || repeat == "repeat-x", y = repeat == "repeat" || repeat == "repeat-y";
     SkMatrix matrix = SkMatrix::I();
     const auto m = numbers["m"];
     if (m.size() == 6) matrix = SkMatrix::MakeAll(static_cast<float>(m[0]), static_cast<float>(m[2]), static_cast<float>(m[4]), static_cast<float>(m[1]), static_cast<float>(m[3]), static_cast<float>(m[5]), 0, 0, 1);
-    return image->second->makeShader(x ? SkTileMode::kRepeat : SkTileMode::kDecal, y ? SkTileMode::kRepeat : SkTileMode::kDecal, SkSamplingOptions(SkFilterMode::kLinear), &matrix);
+    return image->makeShader(x ? SkTileMode::kRepeat : SkTileMode::kDecal, y ? SkTileMode::kRepeat : SkTileMode::kDecal, SkSamplingOptions(SkFilterMode::kLinear), &matrix);
   }
   const int kind = numbers.count("t") ? static_cast<int>(numbers["t"][0]) : 0;
   const std::vector<double>& c = numbers["c"];
@@ -498,10 +498,10 @@ Value DrawImageCall(Context& ctx, Value, qe::Args args, Value) {
   Natives* n = NativesOf(ctx);
   if (!n || args.size() < 10) return qe::Undefined();
   CanvasSurface* s = SurfaceOf(*n, ctx, args[0]);
-  const auto image = n->images.find(qe::ToUint32(ctx, args[1]));
-  if (!s || image == n->images.end()) return qe::Undefined();
+  const sk_sp<SkImage> image = n->Pixels(qe::ToUint32(ctx, args[1]));
+  if (!s || !image) return qe::Undefined();
   auto rect = [&](size_t i) { return SkRect::MakeXYWH(static_cast<float>(Num(ctx, args, i)), static_cast<float>(Num(ctx, args, i + 1)), static_cast<float>(Num(ctx, args, i + 2)), static_cast<float>(Num(ctx, args, i + 3))); };
-  s->DrawImage(image->second, rect(2).makeSorted(), rect(6).makeSorted());
+  s->DrawImage(image, rect(2).makeSorted(), rect(6).makeSorted());
   n->Touch(qe::ToUint32(ctx, args[0]));
   return qe::Undefined();
 }
@@ -541,8 +541,7 @@ Value Encode(Context& ctx, Value, qe::Args args, Value) {
   sk_sp<SkImage> image;
   const uint32_t id = qe::ToUint32(ctx, args[1]);
   if (qe::ToBoolean(args[0])) {
-    const auto found = n->images.find(id);
-    if (found != n->images.end()) image = found->second;
+    image = n->Pixels(id);
   } else if (CanvasSurface* s = SurfaceOf(*n, ctx, args[1])) {
     image = s->Snapshot();
   }

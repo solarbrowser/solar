@@ -21,6 +21,10 @@
 
 // The CSS Object Model (https://drafts.csswg.org/cssom/): style sheets, their rules and declaration blocks, as
 // objects of the same heap the DOM lives in. Script holds the very cells that the engine reads its style from.
+namespace solar::style {
+class CompiledSelector;
+}
+
 namespace solar::css {
 
 struct CssRule;
@@ -248,6 +252,8 @@ struct CssRule : Quanta::DOMObject {
   // Scope rule: <scope-start> and <scope-end> (none: absent).
   bool isNested = false;  // a style rule inside another
   uint32_t selectorsChanged = 0;  // how many times script has given a style rule other selectors
+  // `selectors` compiled, one for each, for the rule sets: a sheet that many shadow trees adopt is in a set for each of them.
+  mutable std::shared_ptr<const std::vector<style::CompiledSelector>> compiled;
   // No other rule has had it: what is kept of a rule is not taken for one that came to the same address.
   static uint32_t NextSerial() {
     static uint32_t last = 0;
