@@ -677,9 +677,23 @@
 
   // ---- createImageBitmap ----
   const bitmapFrom = (picture) => new ImageBitmap(token, picture.id, picture.w, picture.h);
+  // imageOrientation: "flipY", the one of the options that changes the pixels a page sees: the bitmap upside down.
+  const flipped = (bitmap) => {
+    const picture = pixelsOf(bitmap, "createImageBitmap");
+    if (!picture) return bitmap;
+    const { width, height, data } = picture;
+    const rows = new Uint8Array(data.length), row = width * 4;
+    for (let y = 0; y < height; y++) rows.set(data.subarray((height - 1 - y) * row, (height - y) * row), y * row);
+    const made = N.ImageFromPixels(width, height, rows);
+    if (!made) return bitmap;
+    bitmap.close();
+    return new ImageBitmap(token, made[0], made[1], made[2]);
+  };
   define(globalThis, "createImageBitmap", function createImageBitmap(source, ...a) {
-    return new Promise((resolve, reject) => {
+    const options = a.length === 1 || a.length === 5 ? a[a.length - 1] : undefined;
+    return new Promise((done, reject) => {
       try {
+        const resolve = (bitmap) => done(options && options.imageOrientation === "flipY" ? flipped(bitmap) : bitmap);
         let crop = null;
         if (a.length >= 4 && typeof a[0] === "number") crop = a.slice(0, 4).map(num);
         const finish = (picture) => {

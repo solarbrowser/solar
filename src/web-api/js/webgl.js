@@ -337,8 +337,10 @@
     if (!picture) return null;
     let { width, height, data } = picture;
     const u = gl._unpack;
-    if (u.flipY) data = flipRows(data, width, height, width * 4);
-    if (u.premultiply) {
+    // (An ImageBitmap was made the way it is to be: the unpack settings for turning and premultiplying are not for it.)
+    const bitmap = typeof ImageBitmap === "function" && source instanceof ImageBitmap;
+    if (u.flipY && !bitmap) data = flipRows(data, width, height, width * 4);
+    if (u.premultiply && !bitmap) {
       const out = new Uint8Array(data);
       for (let i = 0; i < out.length; i += 4) { const a = out[i + 3]; if (a !== 255) { out[i] = Math.round(out[i] * a / 255); out[i + 1] = Math.round(out[i + 1] * a / 255); out[i + 2] = Math.round(out[i + 2] * a / 255); } }
       data = out;
