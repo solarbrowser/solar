@@ -2163,7 +2163,6 @@ void Session::Impl::PushState() {
     }
     json += "],\"active\":" + std::to_string(active);
     json += ",\"tabsAt\":" + JsonString(Settings::Instance().Get("tabs")) + ",\"side\":" + JsonString(Settings::Instance().Get("tabSide"));
-    json += ",\"colors\":" + JsonString(Settings::Instance().Get("colors"));
     // (null where there is nothing to mark: the browser's own pages.)
     if (const TabState* marked = ActiveTab()) {
       const std::string here = addressOf(*marked);

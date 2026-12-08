@@ -6,12 +6,14 @@
 
 #include "solar/gui/Settings.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 
 #include "solar/gui/Chrome.h"
 #include "solar/url/Parser.h"
@@ -24,7 +26,7 @@ namespace {
 const std::map<std::string, std::string>& Defaults() {
   static const std::map<std::string, std::string> defaults = {
       {"theme", "system"},      // system, light, dark
-      {"colors", "default"},    // default, graphite, ocean, forest, rose, sand: the tint of the browser's own bars
+      {"palette", ""},           // the name of a theme of the themes' file; empty: the colours of the light or dark theme itself
       {"search", "duckduckgo"},  // the id of a search engine
       {"start", ""},             // an address; empty: the page of a new tab
       {"tabs", "top"},           // top: the tabs along the top of the window; bottom: along its bottom; side: in a column at its side; sidebar: the column has the buttons and the address as well
@@ -47,6 +49,36 @@ const std::map<std::string, std::string>& Defaults() {
   };
   return defaults;
 }
+
+// What the file of themes is made with where there is none.
+const char* const kFirstThemes =
+    "# Solar's themes, a line each:  name = tabstrip toolbar addressfield accent\n"
+    "# Add lines of your own; the settings page reads this file each time it is opened. Delete the file to get these back.\n"
+    "1 = #42275a #5d3b64 #6c4c72 #c592bc\n"
+    "2 = #29323c #3a4551 #4c5661 #869cb3\n"
+    "3 = #1e130c #625147 #706158 #c2ada2\n"
+    "4 = #0f2027 #1f3c49 #334e59 #3696c0\n"
+    "5 = #3c3b3f #504d3d #605d4f #b2a964\n"
+    "6 = #1f1c2c #534f65 #625f73 #b1acca\n"
+    "7 = #0f2027 #1d4431 #315544 #29a950\n"
+    "8 = #2e1f1b #483731 #594944 #ad8878\n"
+    "9 = #141e30 #263d5a #3a4f69 #5993d4\n"
+    "10 = #2c0f12 #4f171b #5f2c30 #eb3743\n"
+    "11 = #0b3037 #0f404c #25525d #049fc9\n"
+    "12 = #2d1e2f #3f2541 #503852 #bd5cc0\n"
+    "13 = #141e30 #1d2e44 #314155 #4485ce\n"
+    "14 = #00c9ff #5fecbf #b7f6e2 #007a9b\n"
+    "15 = #0f2027 #1f3c49 #334e59 #3696c0\n"
+    "16 = #f8b500 #fbd77a #fdedc3 #966e00\n"
+    "17 = #3e2f5b #82385d #8e4a6c #ff8b9e\n"
+    "18 = #ada996 #dad8d2 #eeeeeb #726f63\n"
+    "19 = #232526 #4c5260 #5c626e #a5aec6\n"
+    "20 = #134e5e #1c5861 #316770 #62c178\n"
+    "21 = #2c3e50 #455652 #566562 #a4b76b\n"
+    "22 = #000428 #002d62 #174070 #007fee\n"
+    "23 = #1a1a1a #5c5037 #6b5f49 #d5a74d\n"
+    "24 = #2e003e #4f035b #5f1969 #e000f1\n"
+    "25 = #232526 #343637 #464849 #878a8e\n";
 
 std::string JsonText(const std::string& text) {
   std::string out = "\"";
@@ -119,8 +151,8 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
   std::string value = rawValue;
   if (key == "theme") {
     if (value != "system" && value != "light" && value != "dark") return false;
-  } else if (key == "colors") {
-    if (value != "default" && value != "graphite" && value != "ocean" && value != "forest" && value != "rose" && value != "sand") return false;
+  } else if (key == "palette") {
+    if (value.size() > 30) return false;
   } else if (key == "search") {
     bool known = false;
     for (const SearchEngine& engine : Engines()) known = known || value == engine.id;
@@ -210,7 +242,14 @@ std::string Settings::Json() const {
     first = false;
     json += JsonText(key) + ":" + JsonText(value);
   }
-  json += "},\"engines\":[";
+  json += "},\"themesPath\":" + JsonText(ThemesPath()) + ",\"themes\":[";
+  first = true;
+  for (const Theme& theme : Themes()) {
+    if (!first) json += ",";
+    first = false;
+    json += "{\"name\":" + JsonText(theme.name) + ",\"colors\":[" + JsonText(theme.colors[0]) + "," + JsonText(theme.colors[1]) + "," + JsonText(theme.colors[2]) + "," + JsonText(theme.colors[3]) + "]}";
+  }
+  json += "],\"engines\":[";
   first = true;
   for (const SearchEngine& engine : Engines()) {
     if (!first) json += ",";
@@ -254,6 +293,51 @@ std::string Settings::UserStyleJson() const { return "{\"userCss\":" + JsonText(
 
 std::string Settings::CustomizeJson() const {
   return "{\"customize\":{\"css\":" + JsonText(UserStyle()) + ",\"cssPath\":" + JsonText(UserStylePath()) + ",\"folder\":" + JsonText(UserInterfaceDirectory()) + "}}";
+}
+
+std::string Settings::ThemesPath() { return (std::filesystem::path(Path()).parent_path() / "themes.conf").string(); }
+
+std::vector<Theme> Settings::Themes() {
+  std::error_code error;
+  if (!std::filesystem::exists(ThemesPath(), error)) {
+    std::filesystem::create_directories(std::filesystem::path(ThemesPath()).parent_path(), error);
+    std::ofstream(ThemesPath()) << kFirstThemes;
+  }
+  std::vector<Theme> themes;
+  std::ifstream file(ThemesPath());
+  for (std::string line; std::getline(file, line) && themes.size() < 200;) {
+    const size_t equals = line.find('=');
+    if (line.empty() || line[0] == '#' || equals == std::string::npos) continue;
+    Theme theme;
+    theme.name = line.substr(0, equals);
+    while (!theme.name.empty() && (theme.name.back() == ' ' || theme.name.back() == '\t')) theme.name.pop_back();
+    std::istringstream words(line.substr(equals + 1));
+    int count = 0;
+    for (std::string word; count < 4 && words >> word; ++count) {
+      if (word.size() != 7 || word[0] != '#' || word.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos) break;
+      theme.colors[count] = word;
+    }
+    if (count == 4 && !theme.colors[3].empty() && !theme.name.empty() && theme.name.size() <= 30) themes.push_back(theme);
+  }
+  return themes;
+}
+
+bool Settings::AddTheme(const std::string& colors) {
+  std::istringstream words(colors);
+  std::string line, word;
+  int count = 0;
+  for (; words >> word; ++count) {
+    if (word.size() != 7 || word[0] != '#' || word.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos) return false;
+    line += " " + word;
+  }
+  if (count != 4) return false;
+  // (Its name is the next number that no theme has.)
+  const std::vector<Theme> themes = Themes();
+  if (themes.size() >= 200) return false;
+  int number = 1;
+  while (std::any_of(themes.begin(), themes.end(), [&](const Theme& t) { return t.name == std::to_string(number); })) ++number;
+  std::ofstream(ThemesPath(), std::ios::app) << number << " =" << line << "\n";
+  return Set("palette", std::to_string(number));
 }
 
 std::string Settings::DownloadDirectory() const { return Get("downloads"); }

@@ -21,6 +21,12 @@ struct SearchEngine {
   const char* address;  // what the words typed are put after
 };
 
+// A theme of the browser's own colours: the tab strip, the toolbar, the address field and the accent.
+struct Theme {
+  std::string name;
+  std::string colors[4];
+};
+
 class Settings {
  public:
   static Settings& Instance();
@@ -52,6 +58,12 @@ class Settings {
   std::string UserStyleJson() const;
   // {"customize":{"css","cssPath","folder"}} for the settings page.
   std::string CustomizeJson() const;
+
+  // The themes are a file of the user's (made with the browser's own where there is none), read when asked for.
+  static std::string ThemesPath();
+  static std::vector<Theme> Themes();
+  // Four colours become a theme of that file, and the one in use.
+  bool AddTheme(const std::string& colors);
 
   static const std::vector<SearchEngine>& Engines();
   // Where the file is (SOLAR_SETTINGS_FILE for tests).

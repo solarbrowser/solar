@@ -73,9 +73,23 @@
     into.appendChild($("controls"));
   };
   // The design made in the settings' editor, under the user's own style sheet where there is one.
-  let lastDesign = null;
+  let lastDesign = null, lastRows = "";
+  // (The sidebar has two rows of buttons, over the address and at the bottom: the design's list says which a button is in by being before or after the field.)
+  const arrangeSidebar = (items) => {
+    if (!$("fieldrow") || !items || items.join() === lastRows) return;
+    lastRows = items.join();
+    const field = items.indexOf("field");
+    items.forEach((id, i) => {
+      const button = document.querySelector(solarDesign.ITEMS[id].element);
+      if (!button || id === "field") return;
+      if (i < field) $("sidehead").insertBefore(button, $("drag"));
+      else $("foot").appendChild(button);
+    });
+  };
   const applyDesign = () => {
-    const text = solarDesign.css(solarDesign.parse(state.settings && state.settings.design), $("strip") ? "top" : $("fieldrow") ? "sidebar" : "side", state.tabsAt, state.side);
+    const design = solarDesign.parse(state.settings && state.settings.design);
+    arrangeSidebar(design.items || (lastRows ? solarDesign.USUAL : null));
+    const text = solarDesign.css(design, $("strip") ? "top" : $("fieldrow") ? "sidebar" : "side", state.tabsAt, state.side, "", solarDesign.palette(state.themes, state.settings && state.settings.palette));
     if (text === lastDesign) return;
     lastDesign = text;
     let style = $("design");
@@ -133,7 +147,6 @@
 
   const shownUrl = () => (/^solar:\/\/newtab/.test(state.url) ? "" : state.url);
   globalThis.__solarUiState = (next) => {
-    if (next.colors) document.documentElement.setAttribute("data-colors", next.colors);
     if (next.userCss !== undefined) { userStyle(next.userCss); if (state.tabsAt) reportInsets(); reportDrag(); return; }
     if (next.bookmarked !== undefined && $("star")) $("star").className = next.bookmarked === null ? "none" : next.bookmarked ? "marked" : "";
     if (next.openFind) { globalThis.__solarFindUi.open(); return; }

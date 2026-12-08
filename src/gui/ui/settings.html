@@ -58,9 +58,6 @@
   .switch .knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 8px; background: var(--knob); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
   .switch.on { background: var(--accent); }
   .switch.on .knob { left: 19px; }
-  .swatches { display: flex; gap: 8px; }
-  .swatches button { width: 22px; height: 22px; border: 2px solid var(--card); border-radius: 11px; }
-  .swatches button.on { box-shadow: 0 0 0 2px var(--accent); }
   .act { display: flex; align-items: center; justify-content: center; height: 30px; padding: 0 13px; border: 1px solid var(--edge); border-radius: 8px; background: var(--field); font-size: 13px; }
   .act:hover { background: var(--pick-strong); }
   .act.sure { border-color: #d93a3a; background: #d93a3a; color: #fff; }
@@ -70,45 +67,81 @@
   .actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
   .actions .note { margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #folderpath { word-break: break-all; }
-  /* The editor: a small picture of the browser, whose parts are dragged and clicked. */
-  #pv { display: flex; height: 236px; border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; -webkit-user-select: none; user-select: none;
-        --pv-strip: #e4e7ee; --pv-bar: #f3f4f7; --pv-field: #e6e8ee; --pv-text: #1d2026; --pv-icon: #3d4351; }
-  @media (prefers-color-scheme: dark) { #pv { --pv-strip: #15171c; --pv-bar: #22252d; --pv-field: #30343e; --pv-text: #e8eaf0; --pv-icon: #c9ced9; } }
+  /* The editor: a picture of the browser at its own size, built as the browser is, so that the same style fits both. */
+  #pv { position: relative; display: flex; height: 250px; border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; -webkit-user-select: none; user-select: none;
+        --strip: #e4e7ee; --bar: #f3f4f7; --field: #e6e8ee; --bar-edge: #d9dce3; --text: #1d2026; --dim: #6b7280; --icon: #3d4351; --tab-hover: rgba(255, 255, 255, 0.55); }
+  @media (prefers-color-scheme: dark) { #pv { --strip: #15171c; --bar: #22252d; --field: #30343e; --bar-edge: #101216; --text: #e8eaf0; --dim: #949bab; --icon: #c9ced9; --tab-hover: rgba(255, 255, 255, 0.07); } }
   #pv .col { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-  #pv .strip { display: flex; align-items: flex-end; gap: 2px; flex: none; padding: 0 8px; background: var(--pv-strip); }
-  #pv .strip.below { align-items: flex-start; }
-  #pv .side { display: flex; flex-direction: column; flex: none; gap: 3px; padding: 8px; background: var(--pv-strip); }
-  #pv .tab { display: flex; align-items: center; flex: none; padding: 0 10px; color: var(--pv-text); font-size: 12px; white-space: nowrap; overflow: hidden; }
-  #pv .tab.on { background: var(--pv-bar); }
-  #pv .bar { display: flex; align-items: center; flex: none; gap: 3px; padding: 0 8px; background: var(--pv-bar); }
-  #pv .side .bar { flex-wrap: wrap; padding: 0; background: transparent; }
   #pv .pvpage { flex: 1; min-height: 0; background: var(--card); }
-  .item-button, .item-field { flex: none; display: flex; align-items: center; justify-content: center; }
-  #pv .item-button { color: var(--pv-icon); }
-  #pv .item-button:hover { background: var(--pick-strong); }
-  #pv .item-button svg { width: 18px; height: 18px; }
-  #pv .item-field { flex: 1; min-width: 60px; justify-content: flex-start; margin: 0 4px; padding: 0 10px; background: var(--pv-field); color: var(--pv-text); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  #pv #strip { display: flex; align-items: flex-end; flex: none; height: 38px; padding-left: 8px; background: var(--strip); }
+  #pv #strip.below { align-items: flex-start; }
+  #pv #tabs { display: flex; align-items: flex-end; gap: 2px; }
+  #pv #strip.below #tabs { align-items: flex-start; }
+  #pv .tab { display: flex; align-items: center; flex: none; padding: 0 12px; color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; }
+  #pv .tab.active { background: var(--bar); color: var(--text); }
+  #pv #strip .tab { width: 220px; height: 32px; border-radius: 9px 9px 0 0; }
+  #pv #strip.below .tab { border-radius: 0 0 9px 9px; }
+  #pv #bar { display: flex; align-items: center; flex: none; height: 42px; padding: 0 8px; gap: 3px; background: var(--bar); }
+  #pv.side-layout #bar { height: 48px; }
+  #pv #side { display: flex; flex-direction: column; flex: none; background: var(--strip); }
+  #pv.side-layout #side { width: 240px; }
+  #pv.sidebar-layout #side { width: 272px; }
+  #pv #sidehead { display: flex; align-items: center; flex: none; height: 44px; padding: 0 8px; gap: 2px; }
+  #pv #fieldrow { display: flex; flex: none; padding: 2px 10px 10px; }
+  #pv #fieldrow #field { margin: 0; height: 40px; border-radius: 12px; }
+  #pv #list { flex: 1; min-height: 0; padding: 4px 8px; }
+  #pv.sidebar-layout #list { padding: 4px 10px; }
+  #pv #list .tab { width: 100%; height: 36px; margin-bottom: 2px; border-radius: 8px; }
+  #pv.sidebar-layout #list .tab { height: 38px; border-radius: 10px; }
+  #pv #list .tab.active { box-shadow: 0 1px 2px rgba(10, 16, 36, 0.18); }
+  #pv #foot { display: flex; align-items: center; flex: none; height: 48px; padding: 0 10px; gap: 4px; border-top: 1px solid var(--bar-edge); }
+  #pv .tool { display: flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border-radius: 7px; color: var(--icon); }
+  #pv .tool:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+  #pv .tool svg { width: 20px; height: 20px; }
+  #pv #field { display: flex; align-items: center; flex: 1; min-width: 60px; height: 32px; margin: 0 7px; padding: 0 12px; border-radius: 9px; background: var(--field); color: var(--text); font-size: 13px; white-space: nowrap; overflow: hidden; }
   #pv .picked { outline: 2px solid var(--accent); outline-offset: -2px; }
   #pv .moving, #trayitems .moving { opacity: 0.4; }
-  #tray { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 8px 0 12px; padding: 6px 14px; border: 1px dashed var(--off); border-radius: 12px; -webkit-user-select: none; user-select: none; }
+
+  #kinds { margin: 14px 0 16px; }
+  #kinds button { padding: 5px 13px; }
+  .cards { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+  .cards button { width: 124px; padding: 0; text-align: center; color: var(--dim); font-size: 12.5px; }
+  .cards .shape { display: block; position: relative; width: 124px; height: 66px; margin-bottom: 6px; border: 1px solid var(--edge); border-radius: 10px; background: var(--card); overflow: hidden; }
+  .cards button:hover .shape { border-color: var(--off); }
+  .cards button.on { color: var(--text); font-weight: 500; }
+  .cards button.on .shape { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .shape i { position: absolute; display: block; }
+
+  #tray { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 0 0 16px; padding: 6px 14px; border: 1px dashed var(--off); border-radius: 12px; -webkit-user-select: none; user-select: none; }
   #tray .what { flex: none; color: var(--dim); font-size: 12.5px; }
   #trayitems { display: flex; flex-wrap: wrap; gap: 6px; }
   #trayitems .chip { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border: 1px solid var(--edge); border-radius: 8px; background: var(--card); font-size: 12.5px; }
   #trayitems .chip svg { width: 16px; height: 16px; color: var(--dim); }
-  #inspector .empty { padding: 18px 16px; color: var(--dim); font-size: 13px; }
   .slide { display: flex; align-items: center; gap: 12px; }
   .slider { position: relative; width: 200px; height: 22px; }
   .slider .track { position: absolute; left: 0; right: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--off); }
   .slider .fill { position: absolute; left: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--accent); }
   .slider .knob { position: absolute; top: 3px; width: 16px; height: 16px; margin-left: -8px; border: 2px solid var(--accent); border-radius: 8px; background: var(--card); }
   .slide .number { width: 44px; text-align: right; color: var(--dim); font-size: 12.5px; }
-  .colors { display: flex; gap: 7px; }
-  .colors button { width: 22px; height: 22px; border: 1px solid var(--off); border-radius: 11px; }
-  .colors button.none { background: var(--field); color: var(--dim); font-size: 11px; text-align: center; }
-  .colors button.on { box-shadow: 0 0 0 2px var(--accent); }
   #advancedtoggle { display: flex; align-items: center; gap: 6px; margin: 24px 0 12px; color: var(--dim); font-size: 13px; font-weight: 600; }
   #advancedtoggle svg { width: 18px; height: 18px; }
   #advancedtoggle.open svg { transform: rotate(90deg); }
+  .themes { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 4px; }
+  .themes button { width: 76px; padding: 0; text-align: center; color: var(--dim); font-size: 12.5px; }
+  .themes .name { display: block; margin-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .themes .quad { display: flex; flex-wrap: wrap; width: 76px; height: 76px; border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; }
+  .themes .quad i { display: block; width: 37px; height: 37px; }
+  .themes button:hover .quad { border-color: var(--off); }
+  .themes button.on { color: var(--text); font-weight: 600; }
+  .themes button.on .quad { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  .well { width: 54px; height: 28px; border: 1px solid var(--off); border-radius: 8px; }
+  .well.open { box-shadow: 0 0 0 2px var(--accent); }
+  .picker { display: flex; gap: 16px; padding: 4px 16px 14px; }
+  .picker .plane { position: relative; width: 240px; height: 140px; border-radius: 8px; }
+  .picker .hue { position: relative; width: 240px; height: 14px; margin-top: 10px; border-radius: 7px; background: linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000); }
+  .picker .dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #ffffff; border-radius: 7px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
+  .picker input[type=text] { width: 110px; font-family: monospace; }
+  .picker .sample { width: 110px; height: 56px; margin-bottom: 10px; border-radius: 8px; border: 1px solid var(--off); }
   .search { width: 100%; margin-bottom: 14px; }
   input[type=text].search { width: 100%; height: 34px; background: var(--card); }
   .list { padding: 5px; }
@@ -161,57 +194,29 @@
 <main>
   <section class="page" id="appearance">
     <h1>Appearance</h1>
-    <p class="lead">The colors of the browser. Its shape is under Customize.</p>
-    <h3>Colors</h3>
-    <div class="card">
-      <div class="row">
-        <div class="label"><b>Theme</b><span>Of the browser and of the pages that follow it.</span></div>
-        <div class="control segmented" id="theme">
-          <button data-value="system">System</button>
-          <button data-value="light">Light</button>
-          <button data-value="dark">Dark</button>
-        </div>
-      </div>
-      <div class="row">
-        <div class="label"><b>Accent</b><span>The tint of the browser's own bars.</span></div>
-        <div class="control swatches" id="colors">
-          <button data-value="default" title="Default" style="background:#8fa6e8"></button>
-          <button data-value="graphite" title="Graphite" style="background:#8b9097"></button>
-          <button data-value="ocean" title="Ocean" style="background:#2f9bc4"></button>
-          <button data-value="forest" title="Forest" style="background:#4a9a66"></button>
-          <button data-value="rose" title="Rose" style="background:#d4607f"></button>
-          <button data-value="sand" title="Sand" style="background:#bd8f3e"></button>
-        </div>
-      </div>
-    </div>
+    <p class="lead">The colors of the browser. System, Light and Dark are also what the pages are told; the numbered ones color the browser itself.</p>
+    <h3>Theme</h3>
+    <div class="themes" id="themegrid"></div>
+    <p class="note" id="themesnote"></p>
+    <div class="actions"><button class="act" id="makeown">Make your own colors</button></div>
   </section>
 
   <section class="page" id="customize" hidden>
     <h1>Customize</h1>
-    <p class="lead">Drag the buttons where you want them. Click a part to change its shape. The browser follows as you go.</p>
+    <p class="lead">Pick a look, or shape each part. Drag the buttons in the picture to move them. The browser follows as you go.</p>
+    <style id="pvstyle"></style>
     <div id="pv"></div>
-    <div id="tray"><span class="what">Not shown</span><div id="trayitems"></div></div>
-    <div class="card" id="inspector"></div>
-    <div class="actions"><button class="act" id="resetdesign">Reset the design</button></div>
-    <h3>Layout</h3>
-    <div class="card">
-      <div class="row">
-        <div class="label"><b>Tabs</b><span>Along the top or the bottom, in a column, or a sidebar with the address too.</span></div>
-        <div class="control segmented" id="tabs">
-          <button data-value="top">Top</button>
-          <button data-value="bottom">Bottom</button>
-          <button data-value="side">Side</button>
-          <button data-value="sidebar">Sidebar</button>
-        </div>
-      </div>
-      <div class="row" id="siderow">
-        <div class="label"><b>Side</b><span>Which side the column is at.</span></div>
-        <div class="control segmented" id="tabSide">
-          <button data-value="left">Left</button>
-          <button data-value="right">Right</button>
-        </div>
-      </div>
+    <div class="segmented" id="kinds">
+      <button data-value="looks">Looks</button>
+      <button data-value="tabs">Tabs</button>
+      <button data-value="field">Address bar</button>
+      <button data-value="buttons">Buttons</button>
+      <button data-value="layout">Layout</button>
+      <button data-value="colors">Colors</button>
     </div>
+    <div id="tray"><span class="what">Not shown</span><div id="trayitems"></div></div>
+    <div id="options"></div>
+    <div class="actions"><button class="act" id="resetdesign">Reset the design</button></div>
     <button id="advancedtoggle">{{icon:chevron-right}}<span>Advanced</span></button>
     <div id="advanced" hidden>
       <div class="card">
@@ -385,7 +390,8 @@
   let history = [], icons = {};
 
   // ---- The editor of the interface ----
-  let design = {}, picked = "", moving = null, sliding = null, saveTimer = 0;
+  let design = {}, picked = "", kind = "looks", moving = null, sliding = null, saveTimer = 0;
+  let themes = [], openColor = "", hsv = [0, 0, 0];
   const layoutName = () => (values.tabs === "side" || values.tabs === "sidebar" ? values.tabs : "top");
   const save = () => {
     clearTimeout(saveTimer);
@@ -395,150 +401,321 @@
   const saveSoon = () => { if (!saveTimer) saveTimer = setTimeout(save, 80); };
   const itemsNow = () => (design.items || solarDesign.USUAL).slice();
   const amount = (key) => (design[key] !== undefined ? design[key] : solarDesign.usual(key, layoutName()));
-  const element = (tag, className, parent) => { const e = document.createElement(tag); e.className = className; if (parent) parent.appendChild(e); return e; };
+  const element = (tag, className, parent, id) => { const e = document.createElement(tag); e.className = className; if (id) e.id = id; if (parent) parent.appendChild(e); return e; };
 
   const drawPreview = () => {
     const pv = $("pv"), layout = layoutName(), bottom = values.tabs === "bottom";
     pv.textContent = "";
-    // (The colours chosen, and a text that can be read on them, as the browser itself does it.)
-    const ground = design.barColor || design.stripColor;
-    const dim = ground && (parseInt(ground.slice(1, 3), 16) * 299 + parseInt(ground.slice(3, 5), 16) * 587 + parseInt(ground.slice(5, 7), 16) * 114) / 1000 < 128;
-    const colors = [];
-    if (design.stripColor) colors.push("--pv-strip:" + design.stripColor);
-    if (design.barColor) colors.push("--pv-bar:" + design.barColor);
-    if (design.fieldColor) colors.push("--pv-field:" + design.fieldColor);
-    else if (design.barColor) colors.push("--pv-field:" + (dim ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.06)"));
-    if (ground) colors.push("--pv-text:" + (dim ? "#eceef4" : "#1d2026"), "--pv-icon:" + (dim ? "#d6dae4" : "#3d4351"));
-    pv.setAttribute("style", colors.join(";"));
+    pv.className = layout + "-layout";
+    $("pvstyle").textContent = solarDesign.css(design, layout, values.tabs, values.tabSide, "#pv", solarDesign.palette(themes, values.palette));
 
-    const tabs = (box) => {
-      for (const [name, on] of [["Example", true], ["New tab", false]]) {
-        const tab = element("div", "tab" + (on ? " on" : "") + (picked === "tab" ? " picked" : ""), box);
-        tab.dataset.part = "tab";
-        tab.textContent = name;
-        const r = amount("tabRadius");
-        if (layout === "top") tab.setAttribute("style", "width:" + Math.round(amount("tabWidth") * 0.7) + "px;height:" + (amount("stripHeight") - 6) + "px;border-radius:" + (bottom ? "0 0 " + r + "px " + r + "px" : r + "px " + r + "px 0 0"));
-        else tab.setAttribute("style", "height:" + Math.min(40, amount("tabHeight")) + "px;border-radius:" + r + "px");
+    const state = (id) => (picked === id ? " picked" : "") + (moving && moving.id === id ? " moving" : "");
+    const address = (parent) => { const e = element("div", state("field"), parent, "field"); e.dataset.item = "field"; e.textContent = "example.com"; };
+    // (The buttons of the real bar are its children: the style for them is written so.)
+    const buttonsAsButtons = (parent, ids) => {
+      for (const id of ids) {
+        if (id === "field") { address(parent); continue; }
+        const b = element("button", "tool" + state(id), parent);
+        b.dataset.item = id;
+        b.title = solarDesign.ITEMS[id].name;
+        b.innerHTML = $("i-" + id).innerHTML;
       }
     };
-    const bar = (box) => {
-      const row = element("div", "bar" + (picked === "bar" ? " picked" : ""), box);
-      row.dataset.part = "bar";
-      if (layout !== "sidebar") row.setAttribute("style", "height:" + amount("barHeight") + "px");
-      for (const id of itemsNow()) {
-        const field = id === "field";
-        const item = element("div", (field ? "item-field" : "item-button") + (picked === id ? " picked" : "") + (moving && moving.id === id ? " moving" : ""), row);
-        item.dataset.item = id;
-        item.title = solarDesign.ITEMS[id].name;
-        if (field) {
-          item.textContent = "example.com";
-          item.setAttribute("style", "height:" + amount("fieldHeight") + "px;border-radius:" + amount("fieldRadius") + "px");
-        } else {
-          item.innerHTML = $("i-" + id).innerHTML;
-          const size = layout === "sidebar" ? Math.min(28, amount("buttonSize")) : amount("buttonSize");
-          item.setAttribute("style", "width:" + size + "px;height:" + size + "px;border-radius:" + amount("buttonRadius") + "px");
-        }
-      }
-    };
-    const page = (box) => element("div", "pvpage", box);
+    const tab = (parent, name, active) => { const t = element("div", "tab" + (active ? " active" : ""), parent); t.dataset.part = "tabs"; t.textContent = name; };
+    const bar = (parent) => buttonsAsButtons(element("div", "", parent, "bar"), itemsNow());
+    const page = (parent) => element("div", "pvpage", parent);
 
     if (layout === "top") {
       const col = element("div", "col", pv);
       const strip = () => {
-        const s = element("div", "strip" + (bottom ? " below" : "") + (picked === "strip" ? " picked" : ""), col);
-        s.dataset.part = "strip";
-        s.setAttribute("style", "height:" + amount("stripHeight") + "px");
-        tabs(s);
+        const s = element("div", bottom ? "below" : "", col, "strip");
+        const box = element("div", "", s, "tabs");
+        tab(box, "Example", true);
+        tab(box, "New tab", false);
       };
       if (bottom) { bar(col); page(col); strip(); } else { strip(); bar(col); page(col); }
-    } else {
-      const column = () => {
-        const s = element("div", "side" + (picked === "column" ? " picked" : ""), pv);
-        s.dataset.part = "column";
-        s.setAttribute("style", "width:" + Math.round(amount("sideWidth") * (layout === "sidebar" ? 0.9 : 0.75)) + "px");
-        if (layout === "sidebar") bar(s);
-        tabs(s);
-      };
-      const main = () => { const col = element("div", "col", pv); if (layout === "side") bar(col); page(col); };
-      if (values.tabSide === "right") { main(); column(); } else { column(); main(); }
+      return;
     }
-
-    const tray = $("trayitems");
-    tray.textContent = "";
-    for (const id in solarDesign.ITEMS) {
-      if (itemsNow().includes(id)) continue;
-      const chip = element("div", "chip" + (moving && moving.id === id ? " moving" : ""), tray);
-      chip.dataset.item = id;
-      chip.innerHTML = $("i-" + id).innerHTML + "<span>" + solarDesign.ITEMS[id].name + "</span>";
-    }
-  };
-
-  const SWATCHES = ["#ffffff", "#f3e9d8", "#dbeafe", "#e3efe3", "#f6e1e8", "#2b2250", "#123a3a", "#1b1d23", "#000000"];
-  const drawInspector = () => {
-    const box = $("inspector"), layout = layoutName();
-    box.textContent = "";
-    const button = picked && solarDesign.ITEMS[picked] && picked !== "field";
-    const parts = {
-      tab: ["Tabs", [["tabRadius", "Corner radius"], layout === "top" ? ["tabWidth", "Width"] : ["tabHeight", "Height"]]],
-      strip: ["Tab strip", [["stripHeight", "Height"], ["stripColor", "Color"]]],
-      column: ["Column", [["sideWidth", "Width"], ["stripColor", "Color"]]],
-      bar: ["Toolbar", layout === "sidebar" ? [["barColor", "Color"]] : [["barHeight", "Height"], ["barColor", "Color"]]],
-      field: ["Address field", [["fieldRadius", "Corner radius"], ["fieldHeight", "Height"], ["fieldColor", "Color"]]],
-      button: ["Buttons", [["buttonRadius", "Corner radius"], ["buttonSize", "Size"]]],
-    };
-    const chosen = parts[button ? "button" : picked];
-    if (!chosen) { element("div", "empty", box).textContent = "Click a part of the picture above to change it."; return; }
-    for (const [key, name] of chosen[1]) {
-      const row = element("div", "row", box);
-      element("div", "label", row).innerHTML = "<b>" + name + "</b>";
-      if (key.endsWith("Color")) {
-        const colors = element("div", "colors", row);
-        const choice = (value, className) => {
-          const b = element("button", className + ((design[key] || "") === value ? " on" : ""), colors);
-          if (value) b.setAttribute("style", "background:" + value);
-          else { b.textContent = "A"; b.title = "As the theme has it"; }
-          b.addEventListener("click", () => { if (value) design[key] = value; else delete design[key]; save(); drawEditor(); });
-        };
-        choice("", "none");
-        for (const c of SWATCHES) choice(c, "");
-      } else {
-        const slide = element("div", "slide", row);
-        const slider = element("div", "slider", slide);
-        element("div", "track", slider);
-        const fill = element("div", "fill", slider), knob = element("div", "knob", slider);
-        const number = element("div", "number", slide);
-        const [least, most] = solarDesign.NUMBERS[key];
-        const place = () => {
-          const at = Math.round((amount(key) - least) / (most - least) * 200);
-          fill.setAttribute("style", "width:" + at + "px");
-          knob.setAttribute("style", "left:" + at + "px");
-          number.textContent = amount(key) + " px";
-        };
-        place();
-        slider.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          sliding = (x) => {
-            const r = slider.getBoundingClientRect();
-            design[key] = Math.round(least + Math.max(0, Math.min(1, (x - r.left) / r.width)) * (most - least));
-            place();
-            drawPreview();
-            saveSoon();
-          };
-          sliding(e.clientX);
-        });
+    const column = () => {
+      const s = element("div", "", pv, "side");
+      const items = itemsNow(), field = items.indexOf("field");
+      if (layout === "sidebar") {
+        buttonsAsButtons(element("div", "", s, "sidehead"), items.slice(0, field));
+        address(element("div", "", s, "fieldrow"));
       }
-    }
-    if (button && !solarDesign.ITEMS[picked].fixed) {
-      const row = element("div", "row", box);
-      element("div", "label", row).innerHTML = "<b>" + solarDesign.ITEMS[picked].name + " button</b>";
-      const remove = element("button", "act", row);
-      remove.textContent = "Remove from the toolbar";
-      remove.addEventListener("click", () => { design.items = itemsNow().filter((id) => id !== picked); picked = ""; save(); drawEditor(); });
+      const list = element("div", "", s, "list");
+      tab(list, "Example", true);
+      tab(list, "New tab", false);
+      if (layout === "sidebar") buttonsAsButtons(element("div", "", s, "foot"), items.slice(field + 1));
+    };
+    const main = () => { const col = element("div", "col", pv); if (layout === "side") bar(col); page(col); };
+    if (values.tabSide === "right") { main(); column(); } else { column(); main(); }
+  };
+
+  // The small pictures of the choices: boxes placed in a card ([left, top, width, height, radius, strong]).
+  const picture = (boxes) => boxes.map(([x, y, w, h, r, how]) => '<i style="left:' + x + "px;top:" + y + "px;width:" + w + "px;height:" + h + "px;border-radius:" + r + ";" +
+    (how === "ring" ? "box-shadow: inset 0 0 0 1px var(--dim)" : "background: var(--" + (how === "on" ? "accent" : how === "soft" ? "off" : "field") + ")") + '"></i>').join("");
+  const PICTURES = {
+    tabStyle: {
+      joined: picture([[0, 0, 122, 34, "0"], [10, 14, 50, 20, "8px 8px 0 0", "soft"], [64, 18, 40, 12, "4px"], [0, 34, 122, 12, "0", "soft"]]),
+      floating: picture([[0, 0, 122, 44, "0"], [10, 14, 50, 20, "8px", "soft"], [66, 14, 44, 20, "8px", "ring"]]),
+      underline: picture([[18, 24, 34, 5, "2px", "soft"], [10, 42, 50, 3, "0", "on"], [74, 24, 30, 5, "2px", "soft"]]),
+      blocks: picture([[0, 18, 61, 28, "0", "soft"], [61, 18, 61, 28, "0", "ring"]]),
+    },
+    fieldStyle: {
+      soft: picture([[10, 22, 102, 20, "6px", "soft"]]),
+      pill: picture([[10, 22, 102, 20, "10px", "soft"]]),
+      square: picture([[10, 22, 102, 20, "0", "soft"]]),
+      outline: picture([[10, 22, 102, 20, "6px", "ring"]]),
+      line: picture([[10, 40, 102, 2, "0", "soft"], [14, 28, 44, 5, "2px", "soft"]]),
+    },
+    buttonStyle: {
+      plain: picture([[24, 28, 10, 10, "2px", "soft"], [56, 28, 10, 10, "2px", "soft"], [88, 28, 10, 10, "2px", "soft"]]),
+      filled: picture([[17, 21, 24, 24, "6px", "soft"], [49, 21, 24, 24, "6px", "soft"], [81, 21, 24, 24, "6px", "soft"]]),
+      round: picture([[17, 21, 24, 24, "12px", "soft"], [49, 21, 24, 24, "12px", "soft"], [81, 21, 24, 24, "12px", "soft"]]),
+      outline: picture([[17, 21, 24, 24, "6px", "ring"], [49, 21, 24, 24, "6px", "ring"], [81, 21, 24, 24, "6px", "ring"]]),
+    },
+    tabs: {
+      top: picture([[0, 0, 122, 12, "0", "soft"], [0, 13, 122, 8, "0"]]),
+      bottom: picture([[0, 0, 122, 8, "0"], [0, 52, 122, 12, "0", "soft"]]),
+      side: picture([[0, 0, 32, 64, "0", "soft"], [33, 0, 89, 10, "0"]]),
+      sidebar: picture([[0, 0, 40, 64, "0", "soft"], [5, 8, 30, 8, "3px"]]),
+    },
+  };
+  const NAMES = { joined: "Joined", floating: "Floating", underline: "Underline", blocks: "Blocks", soft: "Soft", pill: "Pill", square: "Square", outline: "Outline", line: "Line",
+    plain: "Plain", filled: "Filled", round: "Round", top: "Top", bottom: "Bottom", side: "Side", sidebar: "Sidebar" };
+
+  // Whole looks. Each sets the shapes and sizes it has and leaves the others as the browser has them; the buttons' places and the colours stay.
+  const SIZES = ["stripHeight", "barHeight", "buttonSize", "fieldHeight", "tabHeight"];
+  const DENSITIES = { compact: [34, 38, 28, 28, 30], normal: [], roomy: [44, 52, 36, 38, 42] };
+  const SHAPES = ["tabStyle", "fieldStyle", "buttonStyle", "tabRadius", "fieldRadius", "buttonRadius"].concat(SIZES);
+  const sized = (name, extra) => { const out = Object.assign({}, extra); DENSITIES[name].forEach((v, i) => { out[SIZES[i]] = v; }); return out; };
+  const LOOKS = [
+    ["Solar", {}, picture([[0, 0, 122, 22, "0"], [8, 6, 40, 16, "6px 6px 0 0", "soft"], [8, 28, 106, 14, "5px", "soft"]])],
+    ["Floating", { tabStyle: "floating", fieldStyle: "pill", stripHeight: 42 }, picture([[8, 8, 44, 18, "9px", "soft"], [56, 8, 44, 18, "9px", "ring"], [8, 34, 106, 16, "8px", "soft"]])],
+    ["Bubble", { tabStyle: "floating", fieldStyle: "pill", buttonStyle: "round", tabRadius: 16, stripHeight: 42 }, picture([[8, 8, 48, 18, "9px", "soft"], [8, 34, 16, 16, "8px", "soft"], [28, 34, 66, 16, "8px", "soft"], [98, 34, 16, 16, "8px", "soft"]])],
+    ["Minimal", sized("compact", { tabStyle: "underline", fieldStyle: "line" }), picture([[14, 14, 30, 5, "2px", "soft"], [8, 24, 44, 2, "0", "on"], [8, 46, 106, 1, "0", "soft"]])],
+    ["Sharp", sized("compact", { tabStyle: "blocks", fieldStyle: "square", buttonStyle: "outline", buttonRadius: 0 }), picture([[0, 0, 56, 22, "0", "soft"], [56, 0, 56, 22, "0", "ring"], [8, 32, 16, 16, "0", "ring"], [28, 32, 86, 16, "0", "soft"]])],
+    ["Roomy", sized("roomy", {}), picture([[8, 4, 52, 24, "8px 8px 0 0", "soft"], [8, 36, 106, 22, "7px", "soft"]])],
+  ];
+  const isLook = (look) => SHAPES.every((key) => design[key] === look[key]);
+
+  const cards = (box, title, choices) => {
+    if (title) element("h3", "", box).textContent = title;
+    const row = element("div", "cards", box);
+    for (const [name, on, drawing, choose] of choices) {
+      const b = element("button", on ? "on" : "", row);
+      b.innerHTML = '<span class="shape">' + drawing + "</span>" + name;
+      b.addEventListener("click", choose);
     }
   };
-  const drawEditor = () => { drawPreview(); drawInspector(); };
+  const styleCards = (box, title, key) => {
+    const usual = key === "tabStyle" ? (layoutName() === "top" ? "joined" : "floating") : solarDesign.STYLES[key][0];
+    cards(box, title, solarDesign.STYLES[key].map((id) => [NAMES[id], (design[key] || usual) === id, PICTURES[key][id], () => {
+      if (id === usual) delete design[key]; else design[key] = id;
+      // (A radius set by hand would hide the shape just chosen.)
+      if (key === "fieldStyle") delete design.fieldRadius;
+      if (key === "buttonStyle") delete design.buttonRadius;
+      save();
+      drawEditor();
+    }]));
+  };
+
+  const slider = (row, key) => {
+    const slide = element("div", "slide", row);
+    const bar = element("div", "slider", slide);
+    element("div", "track", bar);
+    const fill = element("div", "fill", bar), knob = element("div", "knob", bar);
+    const number = element("div", "number", slide);
+    const [least, most] = solarDesign.NUMBERS[key];
+    const place = () => {
+      const at = Math.round((amount(key) - least) / (most - least) * 200);
+      fill.setAttribute("style", "width:" + at + "px");
+      knob.setAttribute("style", "left:" + at + "px");
+      number.textContent = amount(key) + " px";
+    };
+    place();
+    bar.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      sliding = (x) => {
+        const r = bar.getBoundingClientRect();
+        design[key] = Math.round(least + Math.max(0, Math.min(1, (x - r.left) / r.width)) * (most - least));
+        place();
+        drawPreview();
+        saveSoon();
+      };
+      sliding(e.clientX);
+    });
+  };
+
+  // ---- Themes and colours ----
+  const OWN = { light: ["#e4e7ee", "#f3f4f7", "#e6e8ee", "#3b6cf6"], dark: ["#15171c", "#22252d", "#30343e", "#7a9bff"] };
+  const darkNow = () => matchMedia("(prefers-color-scheme: dark)").matches;
+  // The four colours there are now, whatever they come from.
+  const colorsNow = () => solarDesign.colorsOf(design, solarDesign.palette(themes, values.palette)).map((c, i) => c || OWN[darkNow() ? "dark" : "light"][i]);
+  const useTheme = (theme, palette) => {
+    for (const key of solarDesign.COLORS) delete design[key];
+    openColor = "";
+    if (theme) set("theme", theme);
+    set("palette", palette);
+    save();
+  };
+  const themeBoxes = (box) => {
+    box.textContent = "";
+    const add = (name, colors, on, choose) => {
+      const b = element("button", on ? "on" : "", box);
+      element("span", "name", b).textContent = name;
+      const quad = element("span", "quad", b);
+      for (const c of colors) element("i", "", quad).setAttribute("style", "background:" + c);
+      b.addEventListener("click", choose);
+    };
+    const plain = !values.palette;
+    add("System", [OWN.light[0], OWN.dark[0], OWN.light[3], OWN.dark[3]], plain && values.theme === "system", () => useTheme("system", ""));
+    add("Light", OWN.light, plain && values.theme === "light", () => useTheme("light", ""));
+    add("Dark", OWN.dark, plain && values.theme === "dark", () => useTheme("dark", ""));
+    for (const t of themes) add(t.name, t.colors, values.palette === t.name, () => useTheme("", t.name));
+  };
+
+  const toHsv = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const most = Math.max(r, g, b), span = most - Math.min(r, g, b);
+    const h = !span ? 0 : most === r ? ((g - b) / span + 6) % 6 : most === g ? (b - r) / span + 2 : (r - g) / span + 4;
+    return [h * 60, most ? span / most : 0, most];
+  };
+  const toHex = ([h, s, v]) => "#" + [5, 3, 1].map((n) => {
+    const k = (n + h / 60) % 6;
+    return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255).toString(16).padStart(2, "0");
+  }).join("");
+
+  const picker = (card, key, color) => {
+    const box = element("div", "picker", card);
+    const left = element("div", "", box), right = element("div", "", box);
+    const plane = element("div", "plane", left), planeDot = element("div", "dot", plane);
+    const hue = element("div", "hue", left), hueDot = element("div", "dot", hue);
+    const sample = element("div", "sample", right);
+    const text = element("input", "", right);
+    text.type = "text";
+    text.spellcheck = false;
+    const show = () => {
+      const hex = toHex(hsv);
+      plane.setAttribute("style", "background: linear-gradient(to top, #000000, rgba(0,0,0,0)), linear-gradient(to right, #ffffff, " + toHex([hsv[0], 1, 1]) + ")");
+      planeDot.setAttribute("style", "left:" + Math.round(hsv[1] * 240) + "px;top:" + Math.round((1 - hsv[2]) * 140) + "px");
+      hueDot.setAttribute("style", "left:" + Math.round(hsv[0] / 360 * 240) + "px;top:7px");
+      sample.setAttribute("style", "background:" + hex);
+      if (document.activeElement !== text) text.value = hex;
+    };
+    const take = () => { design[key] = toHex(hsv); show(); drawPreview(); saveSoon(); };
+    const drag = (surface, move) => surface.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      sliding = (x, y) => {
+        const r = surface.getBoundingClientRect();
+        move(Math.max(0, Math.min(1, (x - r.left) / r.width)), Math.max(0, Math.min(1, (y - r.top) / r.height)));
+        take();
+      };
+      sliding(e.clientX, e.clientY);
+    });
+    drag(plane, (x, y) => { hsv = [hsv[0], x, 1 - y]; });
+    drag(hue, (x) => { hsv = [Math.min(359.9, x * 360), hsv[1], hsv[2]]; });
+    text.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const typed = text.value.trim().replace(/^#?/, "#");
+      if (/^#[0-9a-f]{6}$/i.test(typed)) { hsv = toHsv(typed); take(); }
+    });
+    show();
+  };
+
+  const colorRows = (box) => {
+    element("h3", "", box).textContent = "Your own colors";
+    const card = element("div", "card", box);
+    card.setAttribute("style", "margin-bottom:12px");
+    const names = [layoutName() === "top" ? "Tab strip" : "Column", "Toolbar", "Address field", "Accent"];
+    const colors = colorsNow();
+    solarDesign.COLORS.forEach((key, i) => {
+      const row = element("div", "row", card);
+      element("div", "label", row).innerHTML = "<b>" + names[i] + "</b>";
+      const well = element("button", "well" + (openColor === key ? " open" : ""), row);
+      well.setAttribute("style", "background:" + colors[i]);
+      well.addEventListener("click", () => {
+        openColor = openColor === key ? "" : key;
+        if (openColor) hsv = toHsv(colors[i]);
+        drawEditor();
+      });
+      if (openColor === key) picker(card, key, colors[i]);
+    });
+    const actions = element("div", "actions", box);
+    actions.setAttribute("style", "margin-bottom:16px");
+    const keep = element("button", "act", actions);
+    keep.textContent = "Save as a theme";
+    keep.addEventListener("click", () => {
+      send("save-theme\t" + colorsNow().join(" "));
+      for (const key of solarDesign.COLORS) delete design[key];
+      openColor = "";
+      save();
+    });
+    element("h3", "", box).textContent = "Themes";
+    themeBoxes(element("div", "themes", box));
+  };
+
+  const rows = (box, list) => {
+    const card = element("div", "card", box);
+    card.setAttribute("style", "margin-bottom:16px");
+    for (const [key, name] of list) {
+      const row = element("div", "row", card);
+      element("div", "label", row).innerHTML = "<b>" + name + "</b>";
+      slider(row, key);
+    }
+  };
+
+  const drawOptions = () => {
+    const box = $("options"), layout = layoutName();
+    box.textContent = "";
+    segment($("kinds"), kind);
+    $("tray").hidden = kind !== "buttons";
+    if (kind === "looks") {
+      cards(box, "", LOOKS.map(([name, look, drawing]) => [name, isLook(look), drawing, () => {
+        for (const key of SHAPES) delete design[key];
+        Object.assign(design, look);
+        save();
+        drawEditor();
+      }]));
+      cards(box, "Density", Object.keys(DENSITIES).map((name) => {
+        const sizes = sized(name, {});
+        const gap = name === "compact" ? 8 : name === "normal" ? 12 : 16;
+        return [name.charAt(0).toUpperCase() + name.slice(1), SIZES.every((key) => design[key] === sizes[key]), picture([[10, 32 - gap, 102, gap - 2, "4px", "soft"], [10, 34, 102, gap - 2, "4px", "soft"]]), () => {
+          for (const key of SIZES) delete design[key];
+          Object.assign(design, sizes);
+          save();
+          drawEditor();
+        }];
+      }));
+    } else if (kind === "tabs") {
+      styleCards(box, "", "tabStyle");
+      rows(box, [["tabRadius", "Corner radius"], layout === "top" ? ["tabWidth", "Width"] : ["tabHeight", "Height"]].concat(layout === "top" ? [["stripHeight", "Strip height"]] : [["sideWidth", "Column width"]]));
+    } else if (kind === "field") {
+      styleCards(box, "", "fieldStyle");
+      rows(box, [["fieldRadius", "Corner radius"], ["fieldHeight", "Height"]].concat(layout === "sidebar" ? [] : [["barHeight", "Toolbar height"]]));
+    } else if (kind === "buttons") {
+      styleCards(box, "", "buttonStyle");
+      rows(box, [["buttonRadius", "Corner radius"], ["buttonSize", "Size"]]);
+    } else if (kind === "layout") {
+      cards(box, "Where the tabs are", ["top", "bottom", "side", "sidebar"].map((id) => [NAMES[id], values.tabs === id, PICTURES.tabs[id], () => set("tabs", id)]));
+      if (layout !== "top") {
+        cards(box, "Which side", [["Left", values.tabSide === "left", picture([[0, 0, 36, 64, "0", "soft"]]), () => set("tabSide", "left")],
+          ["Right", values.tabSide === "right", picture([[86, 0, 36, 64, "0", "soft"]]), () => set("tabSide", "right")]]);
+      }
+    } else {
+      colorRows(box);
+    }
+  };
+  const drawEditor = () => { drawPreview(); drawOptions(); };
+
+  $("kinds").addEventListener("click", (e) => {
+    const b = e.target.closest ? e.target.closest("button") : null;
+    if (b) { kind = b.dataset.value; picked = ""; drawEditor(); }
+  });
 
   const inside = (r, e, slack) => e.clientX >= r.left - slack && e.clientX <= r.right + slack && e.clientY >= r.top - slack && e.clientY <= r.bottom + slack;
+  // A click in the picture opens what there is to choose for that part.
   document.addEventListener("mousedown", (e) => {
     const target = e.target.closest ? e.target : e.target.parentNode;
     const item = target.closest("#pv [data-item], #trayitems [data-item]");
@@ -547,29 +724,39 @@
       moving = { id: item.dataset.item, x: e.clientX, y: e.clientY, moved: false };
       return;
     }
-    const part = target.closest("#pv [data-part]");
-    if (part) { picked = part.dataset.part; drawEditor(); }
+    if (target.closest('#pv [data-part="tabs"], #pv #strip, #pv #list')) { kind = "tabs"; picked = ""; drawEditor(); }
+    else if (target.closest("#pv #bar, #pv #sidehead, #pv #foot")) { kind = "buttons"; picked = ""; drawEditor(); }
   });
-  document.addEventListener("mousemove", (e) => {
-    if (sliding) { sliding(e.clientX); return; }
-    if (!moving) return;
-    if (!moving.moved && Math.abs(e.clientX - moving.x) + Math.abs(e.clientY - moving.y) < 5) return;
-    moving.moved = true;
-    const row = document.querySelector("#pv .bar"), items = itemsNow(), rest = items.filter((id) => id !== moving.id);
-    let next = null;
-    if (inside(row.getBoundingClientRect(), e, 16)) {
-      let place = 0;
+  // The rows a button can be dropped in: the one bar, or the two rows of the sidebar (before and after the field in the list).
+  const dropPlace = (e) => {
+    const rest = itemsNow().filter((id) => id !== moving.id);
+    for (const row of document.querySelectorAll("#pv #bar, #pv #sidehead, #pv #foot")) {
+      const box = row.getBoundingClientRect();
+      if (!inside(box, e, 6)) continue;
+      let before = null;
       for (const other of row.children) {
-        if (other.dataset.item === moving.id) continue;
         const r = other.getBoundingClientRect();
-        if (e.clientY > r.bottom || (e.clientY >= r.top - 16 && r.left + r.width / 2 < e.clientX)) place++;
+        if (other.dataset.item !== moving.id && r.left + r.width / 2 >= e.clientX) { before = other.dataset.item; break; }
       }
+      // (At a row's end: before the field for the row above it, at the end of the list otherwise.)
+      const place = before ? rest.indexOf(before) : row.id === "sidehead" ? rest.indexOf("field") : rest.length;
       rest.splice(place, 0, moving.id);
-      next = rest;
-    } else if (inside($("tray").getBoundingClientRect(), e, 8) && !solarDesign.ITEMS[moving.id].fixed) {
-      next = rest;
+      return rest;
     }
-    if (next && next.join() !== items.join()) { design.items = next; drawPreview(); }
+    return inside($("tray").getBoundingClientRect(), e, 8) && !solarDesign.ITEMS[moving.id].fixed ? rest : null;
+  };
+  document.addEventListener("mousemove", (e) => {
+    if (sliding) { sliding(e.clientX, e.clientY); return; }
+    if (!moving) return;
+    if (!moving.moved) {
+      if (Math.abs(e.clientX - moving.x) + Math.abs(e.clientY - moving.y) < 5) return;
+      moving.moved = true;
+      if (kind !== "buttons") { kind = "buttons"; drawEditor(); }
+    }
+    // (The address field of the sidebar is a row of its own: it is not carried anywhere.)
+    if (moving.id === "field" && layoutName() === "sidebar") return;
+    const next = dropPlace(e);
+    if (next && next.join() !== itemsNow().join()) { design.items = next; drawPreview(); }
   });
   document.addEventListener("mouseup", () => {
     if (sliding) { sliding = null; save(); return; }
@@ -577,7 +764,7 @@
     const done = moving;
     moving = null;
     if (done.moved) save();
-    else picked = done.id;
+    else { picked = done.id; kind = done.id === "field" ? "field" : "buttons"; }
     drawEditor();
   });
   $("resetdesign").addEventListener("click", () => { design = {}; picked = ""; save(); drawEditor(); });
@@ -587,11 +774,11 @@
   const switches = [["titlebar", "titlebar", "system", "app"], ["ask", "downloadAsk", "on", "off"], ["blockads", "blockAds", "on", "off"],
     ["keephistory", "keepHistory", "on", "off"], ["restore", "restore", "on", "off"], ["reducemotion", "reduceMotion", "on", "off"], ["customui", "customUi", "on", "off"]];
   const render = () => {
-    segment($("theme"), values.theme);
-    segment($("colors"), values.colors);
-    segment($("tabs"), values.tabs);
-    segment($("tabSide"), values.tabSide);
-    $("siderow").hidden = values.tabs !== "side" && values.tabs !== "sidebar";
+    themeBoxes($("themegrid"));
+    // (The page itself takes the accent of the theme in use.)
+    const theme = solarDesign.palette(themes, values.palette);
+    if (theme) document.documentElement.style.setProperty("--accent", theme[3]);
+    else document.documentElement.style.removeProperty("--accent");
     $("engine").value = values.search;
     $("zoom").value = values.zoom;
     if (document.activeElement !== $("start")) $("start").value = values.start || "";
@@ -688,6 +875,10 @@
     if (next.engines && $("engine").options.length === 0) {
       for (const e of next.engines) { const o = document.createElement("option"); o.value = e.id; o.textContent = e.name; $("engine").appendChild(o); }
     }
+    if (next.themes) {
+      themes = next.themes;
+      $("themesnote").textContent = "The numbered themes are lines of " + next.themesPath + ". Add your own there.";
+    }
     if (next.settings) {
       values = next.settings;
       render();
@@ -696,9 +887,7 @@
     }
   };
 
-  for (const id of ["theme", "colors", "tabs", "tabSide"]) {
-    $(id).addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("button") : null; if (b) set(id, b.dataset.value); });
-  }
+  $("makeown").addEventListener("click", () => { kind = "colors"; show("customize"); drawEditor(); });
   for (const [id, key, on, off] of switches) $(id).addEventListener("click", () => set(key, values[key] === on ? off : on));
   $("engine").addEventListener("change", () => set("search", $("engine").value));
   $("zoom").addEventListener("change", () => set("zoom", $("zoom").value));

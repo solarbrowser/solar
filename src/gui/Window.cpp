@@ -732,16 +732,17 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().ShortcutsJson());
             session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
             if (const std::string picture = Library::PictureAddress(Settings::Instance().Get("ntPicture")); !picture.empty()) session.Send(message.host, wire::ToRenderer::UiState, "{\"picture\":\"" + picture + "\"}");
+          } else if (verb == "themes") {
+            session.ShowSettings("appearance");
           } else if (verb == "go") {
             const std::string where = AddressFromInput(rest, Settings::Instance().SearchAddress());
             if (!where.empty()) session.Go(where);
           } else if (verb == "set") {
             const size_t second = rest.find('\t');
             const std::string key = rest.substr(0, second);
-            const bool own = key == "ntBackground" || key == "ntClock" || key == "ntShortcuts" || key == "ntName" || key == "colors";
+            const bool own = key == "ntBackground" || key == "ntClock" || key == "ntShortcuts" || key == "ntName";
             if (own && second != std::string::npos && Settings::Instance().Set(key, rest.substr(second + 1))) {
               session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
-              if (key == "colors") session.PushState();
             }
           } else if (verb == "pick") {
             static const SDL_DialogFileFilter kPictures[] = {{"Pictures", "png;jpg;jpeg;webp;gif"}};
@@ -766,6 +767,11 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
             session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().HistoryJson());
           } else if (verb == "bookmarks") {
             session.Send(message.host, wire::ToRenderer::UiState, Library::Instance().BookmarksJson());
+          } else if (verb == "save-theme") {
+            if (Settings::Instance().AddTheme(rest)) {
+              session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().Json());
+              session.SendChrome(wire::ToRenderer::UiState, Settings::Instance().Json());
+            }
           } else if (verb == "customize") {
             session.Send(message.host, wire::ToRenderer::UiState, Settings::Instance().CustomizeJson());
           } else if (verb == "css") {
@@ -813,7 +819,7 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
               if (rest.rfind("blockAds\t", 0) == 0) session.Broadcast(wire::ToRenderer::Blocking, Settings::Instance().Get("blockAds") == "on" ? "\x01" : std::string(1, '\0'));
               // The tabs are moved to the other layout at once: another interface is started for it, and the pages are told how large they are now.
               // The colours too: the pages and the interface are told (they are given the size again, with the colours the user wants).
-              if (rest.rfind("colors\t", 0) == 0 || rest.rfind("tabSide\t", 0) == 0) session.PushState();
+              if (rest.rfind("tabSide\t", 0) == 0) session.PushState();
               if (rest.rfind("zoom\t", 0) == 0) session.DefaultZoomChanged();
               if (rest.rfind("restore\t", 0) == 0) session.PushState();
               if (rest.rfind("theme\t", 0) == 0 || rest.rfind("reduceMotion\t", 0) == 0) {

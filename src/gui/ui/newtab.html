@@ -15,11 +15,6 @@
       --field: #2a2d36; --pick: rgba(255, 255, 255, 0.08); --accent: #7a9bff; --off: #4a505e; --knob: #14161b;
     }
   }
-  :root[data-colors=graphite] { --accent: #7d838c; }
-  :root[data-colors=ocean] { --accent: #2f9bc4; }
-  :root[data-colors=forest] { --accent: #4a9a66; }
-  :root[data-colors=rose] { --accent: #d4607f; }
-  :root[data-colors=sand] { --accent: #bd8f3e; }
 
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Noto Sans", "DejaVu Sans", Arial, sans-serif; }
@@ -73,9 +68,6 @@
   .switch.on .knob { left: 17px; }
   #name { width: 150px; height: 28px; padding: 0 9px; border: 1px solid var(--edge); border-radius: 7px; background: var(--field); color: var(--text); font: inherit; outline: 1px solid transparent; }
   #name:focus { border-color: var(--accent); }
-  .swatches { display: flex; gap: 7px; }
-  .swatches button { width: 18px; height: 18px; border: 2px solid var(--card); border-radius: 9px; }
-  .swatches button.on { box-shadow: 0 0 0 2px var(--accent); }
 </style>
 </head>
 <body>
@@ -99,16 +91,7 @@
   <div class="row"><span>Clock</span><button class="switch" id="clock" role="switch"><span class="knob"></span></button></div>
   <div class="row"><span>Shortcuts</span><button class="switch" id="shortcuts" role="switch"><span class="knob"></span></button></div>
   <div class="row"><span>Your name</span><input id="name" type="text" spellcheck="false" autocomplete="off" maxlength="40"></div>
-  <div class="row"><span>Accent</span>
-    <div class="swatches" id="colors">
-      <button data-value="default" title="Default" style="background:#8fa6e8"></button>
-      <button data-value="graphite" title="Graphite" style="background:#8b9097"></button>
-      <button data-value="ocean" title="Ocean" style="background:#2f9bc4"></button>
-      <button data-value="forest" title="Forest" style="background:#4a9a66"></button>
-      <button data-value="rose" title="Rose" style="background:#d4607f"></button>
-      <button data-value="sand" title="Sand" style="background:#bd8f3e"></button>
-    </div>
-  </div>
+  <div class="row"><span>Theme</span><button id="themes" style="color:var(--accent)">Choose…</button></div>
 </div>
 <script>
 (() => {
@@ -163,9 +146,7 @@
   };
 
   const render = () => {
-    document.documentElement.dataset.colors = values.colors;
     for (const b of $("backgrounds").children) b.className = b.dataset.value === values.ntBackground ? "on" : "";
-    for (const b of $("colors").children) b.className = b.dataset.value === values.colors ? "on" : "";
     for (const [id, key] of [["clock", "ntClock"], ["shortcuts", "ntShortcuts"]]) $(id).className = "switch" + (values[key] === "on" ? " on" : "");
     if (document.activeElement !== $("name")) $("name").value = values.ntName || "";
     $("pickrow").hidden = values.ntBackground !== "picture";
@@ -207,7 +188,13 @@
     }
     if (next.shortcuts) showSites(next.shortcuts, next.icons || {});
     if (next.picture !== undefined) { picture = next.picture; drawn = ""; tick(); }
-    if (next.settings) { values = next.settings; render(); }
+    if (next.settings) {
+      // (The accent of the theme in use.)
+      const theme = (next.themes || []).find((t) => t.name === next.settings.palette);
+      if (theme) document.documentElement.style.setProperty("--accent", theme.colors[3]);
+      values = next.settings;
+      render();
+    }
   };
 
   $("search").addEventListener("submit", (e) => { e.preventDefault(); if ($("query").value.trim()) send("go\t" + $("query").value); });
@@ -221,7 +208,7 @@
     set("ntBackground", b.dataset.value);
     if (b.dataset.value === "picture" && !picture) send("pick");
   });
-  $("colors").addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("button") : null; if (b) set("colors", b.dataset.value); });
+  $("themes").addEventListener("click", () => send("themes"));
   $("pick").addEventListener("click", () => send("pick"));
   $("clock").addEventListener("click", () => set("ntClock", values.ntClock === "on" ? "off" : "on"));
   $("shortcuts").addEventListener("click", () => set("ntShortcuts", values.ntShortcuts === "on" ? "off" : "on"));
