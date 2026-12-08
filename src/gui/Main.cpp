@@ -1478,6 +1478,7 @@ int main(int argc, char** argv) {
     const int glFd = ::fcntl(6, F_GETFD) >= 0 ? 6 : -1;
     // (WebGL is run by the GPU's process where there is one: this process has no GPU.)
     if (glFd >= 0) solar::paint::gl::SetBackend(solar::gui::MakeRemoteGlBackend(glFd).release());
+    else if (mode != solar::gui::SandboxMode::Off) solar::paint::gl::ForbidLocal();
     // (So is the decoding of video; SOLAR_VIDEO_DECODE=software keeps it here.)
     const char* decode = std::getenv("SOLAR_VIDEO_DECODE");
     if (gpuFd >= 0 && ::fcntl(7, F_GETFD) >= 0 && !(decode && std::strcmp(decode, "software") == 0)) solar::media::SetHardwareDecoderFactory(solar::gui::MakeRemoteVideoDecoderFactory(7));
@@ -1495,7 +1496,9 @@ int main(int argc, char** argv) {
   // (The window has no bar of the system's: the interface draws the tabs where it would be, and the buttons of the window. SOLAR_SYSTEM_TITLE=1 keeps the system's bar.)
   const bool systemBar = solar::gui::Settings::Instance().SystemTitleBar();
   SDL_Window* window = SDL_CreateWindow("Solar", windowW, windowH, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (systemBar ? 0 : SDL_WINDOW_BORDERLESS));
-  SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
+  const bool accelerated = solar::gui::Settings::Instance().Get("hardwareAcceleration") == "on";
+  if (!accelerated) SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+  SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, accelerated ? nullptr : SDL_SOFTWARE_RENDERER) : nullptr;
   if (!renderer) {
     std::fprintf(stderr, "window: %s\n", SDL_GetError());
     return 1;
@@ -1509,8 +1512,8 @@ int main(int argc, char** argv) {
   SDL_StartTextInput(window);
   // The pages are processes of their own (the session starts them: the first for the address, another where a navigation goes to another site).
   // The GPU's process, which the pages' pictures are drawn by where there is a GPU to draw with (else they draw them themselves, with the CPU).
-  std::string gpuWhy;
-  std::unique_ptr<solar::gui::GpuHost> gpuHost = solar::gui::GpuHost::Start(&gpuWhy);
+  std::string gpuWhy = "hardware acceleration is off";
+  std::unique_ptr<solar::gui::GpuHost> gpuHost = accelerated ? solar::gui::GpuHost::Start(&gpuWhy) : nullptr;
   if (std::getenv("SOLAR_GUI_TIMES")) {
     if (gpuHost) std::fprintf(stderr, "gpu: %s (in a process of its own)\n", gpuHost->renderer().c_str());
     else std::fprintf(stderr, "gpu: none (%s): the pages draw with the CPU\n", gpuWhy.c_str());
@@ -1527,6 +1530,7 @@ int main(int argc, char** argv) {
     if (videoFd >= 0) ::close(videoFd);
     return child;
   };
+  launcher.gpuProcess = [&] { return gpuHost ? gpuHost->pid() : -1L; };
   launcher.finish = [](long child) -> int {
     // (The page was told the window is gone: it is waited for for a moment, then ended.)
     int status = 0;

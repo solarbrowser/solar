@@ -2882,6 +2882,13 @@ std::string Session::TasksJson() const {
       rows.push_back(std::move(row));
     }
   }
+  if (const long pid = impl_->launcher.gpuProcess ? impl_->launcher.gpuProcess() : -1; pid > 0) {
+    Row row;
+    row.kind = "gpu";
+    row.title = "GPU process";
+    row.pid = pid;
+    rows.push_back(std::move(row));
+  }
   Row self;
   self.kind = "browser";
   self.title = "Browser";

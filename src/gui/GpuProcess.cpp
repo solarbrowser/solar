@@ -23,6 +23,7 @@ const std::string& GpuHost::renderer() const {
   static const std::string none;
   return none;
 }
+long GpuHost::pid() const { return -1; }
 }  // namespace solar::gui
 #else
 
@@ -560,6 +561,7 @@ GpuHost::~GpuHost() {
 }
 
 const std::string& GpuHost::renderer() const { return impl_->renderer; }
+long GpuHost::pid() const { return static_cast<long>(impl_->child); }
 
 std::unique_ptr<GpuHost> GpuHost::Start(std::string* why) {
   const auto fail = [&](const std::string& text) -> std::unique_ptr<GpuHost> {

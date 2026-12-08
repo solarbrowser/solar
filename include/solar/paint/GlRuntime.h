@@ -144,5 +144,7 @@ Backend& LocalBackend();
 // The backend the natives use (the local one unless another is set; not owned).
 Backend& CurrentBackend();
 void SetBackend(Backend* backend);
+// This process is not to load the machine's GL (a sandboxed page with no GPU process to run it for it: the load ends the process): WebGL is not to be had.
+void ForbidLocal();
 
 }  // namespace solar::paint::gl

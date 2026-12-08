@@ -37,6 +37,7 @@ const std::map<std::string, std::string>& Defaults() {
       {"downloadAsk", "off"},    // on: each file is asked where it is to be kept
       {"blockAds", "on"},        // on: the requests of advertisements and trackers (the lists of the content blocker) are refused
       {"titlebar", "app"},       // app: the browser draws the buttons of the window; system: the system's bar
+      {"hardwareAcceleration", "on"},  // off: no use of the GPU; pages, the window and video are the processor's (from the next start)
       {"keepHistory", "on"},     // on: the pages visited are put in the history
       {"restore", "off"},        // on: a start without an address opens the tabs there were
       {"zoom", "100"},           // the zoom in percent of a site the user has not zoomed
@@ -163,7 +164,7 @@ bool Settings::Set(const std::string& key, const std::string& rawValue) {
     if (value.size() > 160) return false;
   } else if (key == "zoom") {
     if (value != "80" && value != "90" && value != "100" && value != "110" && value != "125" && value != "150" && value != "175") return false;
-  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion" || key == "ntClock" || key == "ntShortcuts" || key == "customUi") {
+  } else if (key == "downloadAsk" || key == "blockAds" || key == "keepHistory" || key == "restore" || key == "reduceMotion" || key == "ntClock" || key == "ntShortcuts" || key == "customUi" || key == "hardwareAcceleration") {
     if (value != "on" && value != "off") return false;
   } else if (key == "downloads") {
     // (A folder as a full path, or from the user's own: ~/Downloads/Solar. Empty is the system's.)

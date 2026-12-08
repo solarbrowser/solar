@@ -29,6 +29,8 @@ class GpuHost {
   int NewClient(int* glFd = nullptr, int* videoFd = nullptr);
   // The name of the GPU.
   const std::string& renderer() const;
+  // The process's number, or -1.
+  long pid() const;
 
   struct Impl;
 

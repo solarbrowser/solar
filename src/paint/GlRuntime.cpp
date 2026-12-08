@@ -1269,6 +1269,7 @@ Backend& CurrentBackend() {
 }
 
 void SetBackend(Backend* backend) { g_backend.store(backend); }
+void ForbidLocal() { TheEgl().tried = true; }
 
 namespace {
 std::recursive_mutex g_sharedLock;

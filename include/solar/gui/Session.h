@@ -27,6 +27,8 @@ struct Launcher {
   std::function<long(int windowFd, int networkFd, const std::string& url)> start;
   // Waits for the renderer to end for a moment, ends it if it has not, and returns its exit code.
   std::function<int(long)> finish;
+  // The GPU's process, which all the pages draw through, for the task manager (-1, or not given: there is none).
+  std::function<long()> gpuProcess;
 };
 
 class Session {

@@ -358,6 +358,10 @@
         <div class="label"><b>Use the system's title bar</b><span>Takes effect the next time Solar starts.</span></div>
         <div class="control"><button class="switch" id="titlebar" role="switch"><span class="knob"></span></button></div>
       </div>
+      <div class="row">
+        <div class="label"><b>Use hardware acceleration</b><span>Draws pages and decodes video on the graphics card. Turning it off saves memory and uses more processor, and pages cannot use WebGL. Takes effect the next time Solar starts.</span></div>
+        <div class="control"><button class="switch" id="hwaccel" role="switch"><span class="knob"></span></button></div>
+      </div>
     </div>
   </section>
 
@@ -772,7 +776,8 @@
   const segment = (box, value) => { for (const b of box.children) b.className = b.dataset.value === value ? "on" : ""; };
   // The switches: the element, its setting, and the two values (on first).
   const switches = [["titlebar", "titlebar", "system", "app"], ["ask", "downloadAsk", "on", "off"], ["blockads", "blockAds", "on", "off"],
-    ["keephistory", "keepHistory", "on", "off"], ["restore", "restore", "on", "off"], ["reducemotion", "reduceMotion", "on", "off"], ["customui", "customUi", "on", "off"]];
+    ["keephistory", "keepHistory", "on", "off"], ["restore", "restore", "on", "off"], ["reducemotion", "reduceMotion", "on", "off"], ["customui", "customUi", "on", "off"],
+    ["hwaccel", "hardwareAcceleration", "on", "off"]];
   const render = () => {
     themeBoxes($("themegrid"));
     // (The page itself takes the accent of the theme in use.)
