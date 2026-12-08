@@ -2149,6 +2149,23 @@ int PageMain(Shared& shared, int argc, char** argv) {
       }
     };
     if (top.root) walk(top, *top.root, 0, 0, false, 0);
+    if (document) {
+      const auto scrolled = top.scroll.find(document);
+      const double scrollX = scrolled == top.scroll.end() ? 0 : scrolled->second.first, scrollY = scrolled == top.scroll.end() ? 0 : scrolled->second.second;
+      for (const solar::dom::Node* node : document->wheelBlockers) {
+        const auto found = top.boxesOf.find(node);
+        if (found == top.boxesOf.end() || found->second.empty() || !found->second.front()->element()) continue;
+        for (const solar::layout::Rect& rect : solar::layout::ClientRects(top, found->second.front()->element())) {
+          ScrollRegion region;
+          region.x = rect.x + scrollX;
+          region.y = rect.y + scrollY;
+          region.width = rect.width;
+          region.height = rect.height;
+          region.blocks = true;
+          out.push_back(region);
+        }
+      }
+    }
     return out;
   };
   // The page is shown while it is still being loaded (what the parser has made, once a script or a picture is waited for): a page that takes seconds to be
@@ -3280,9 +3297,12 @@ int PageMain(Shared& shared, int argc, char** argv) {
           break;
         case SDL_EVENT_MOUSE_WHEEL: {
           if (pipSize > 0) showPipToggle(0, 0, 0, false);  // (what it was over is moving)
+          bool prevented = false, held = false;
           if (document && pointerKnown && document->hoverElement) {
             solar::dom::Element* over = document->hoverElement;
-            solar::html::RunInRealm(*realm, [&] { solar::html::DispatchWheel(document, over, pointerX, pointerY, -event.wheel.x * 100.0, -event.wheel.y * 100.0); });
+            // (Where the window left the scrolling to the page: over an element that may have refused it.)
+            for (const solar::dom::Node* n = over; n && !held; n = n->parentNode) held = std::find(document->wheelBlockers.begin(), document->wheelBlockers.end(), n) != document->wheelBlockers.end();
+            solar::html::RunInRealm(*realm, [&] { prevented = !solar::html::DispatchWheel(document, over, pointerX, pointerY, -event.wheel.x * 100.0, -event.wheel.y * 100.0); });
             dirty = true;
           }
           if (document && pointerKnown) {
@@ -3292,10 +3312,12 @@ int PageMain(Shared& shared, int argc, char** argv) {
               const std::vector<solar::dom::Element*> elements = solar::layout::ElementsAtPoint(*hit.tree, hit.x, hit.y);
               if (!elements.empty()) {
                 solar::dom::Element* over = elements.front();
-                solar::html::RunInRealm(*hit.realm, [&] { solar::html::DispatchWheel(hit.doc, over, hit.x, hit.y, -event.wheel.x * 100.0, -event.wheel.y * 100.0); });
+                solar::html::RunInRealm(*hit.realm, [&] { prevented = !solar::html::DispatchWheel(hit.doc, over, hit.x, hit.y, -event.wheel.x * 100.0, -event.wheel.y * 100.0) || prevented; });
                 dirty = true;
               }
             }
+            // (A refusal counts where the page was waited for: that of a listener of the whole page, or a passive one, changes nothing.)
+            if (prevented && held) break;
             // What is scrolled is the innermost scroller under the pointer that can go that way: an element with an overflow that scrolls, then the
             // page of its frame, then what is around the frame (the window did not scroll, see the wheel of the window; at the end of them all it does).
             const double stepX = -event.wheel.x * 60, stepY = -event.wheel.y * 60;
@@ -3323,12 +3345,25 @@ int PageMain(Shared& shared, int argc, char** argv) {
                 double maxX = 0, maxY = 0;
                 if (userScrollRange(*level->tree, static_cast<solar::dom::Element*>(n), maxX, maxY)) done = scrollAt(*level->tree, n, maxX, maxY);
               }
-              if (done) break;
+              if (done) {
+                held = false;
+                break;
+              }
               if (level->doc != document) {
                 double maxX = 0, maxY = 0;
                 solar::layout::ScrollRange(*level->tree, nullptr, maxX, maxY);
-                if (scrollAt(*level->tree, level->doc, maxX, maxY)) break;
+                if (scrollAt(*level->tree, level->doc, maxX, maxY)) {
+                  held = false;
+                  break;
+                }
               }
+            }
+            if (held) {
+              UiCommand command;
+              command.kind = UiCommand::Kind::ScrollBy;
+              command.x = stepX;
+              command.y = stepY;
+              shared.Post(std::move(command));
             }
           }
           break;

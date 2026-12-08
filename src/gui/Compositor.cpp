@@ -171,6 +171,10 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
           for (auto it = frame.regions.rbegin(); it != frame.regions.rend() && !frameTakes; ++it) {
             const double px = event.wheel.mouse_x + (it->fixed ? 0 : x), py = event.wheel.mouse_y + (it->fixed ? 0 : y);
             if (px < it->x || py < it->y || px >= it->x + it->width || py >= it->y + it->height) continue;
+            if (it->blocks) {
+              frameTakes = true;
+              break;
+            }
             const bool moreX = stepX > 0 ? it->curX < it->maxX : stepX < 0 && it->curX > 0;
             const bool moreY = stepY > 0 ? it->curY < it->maxY : stepY < 0 && it->curY > 0;
             frameTakes = moreX || moreY;

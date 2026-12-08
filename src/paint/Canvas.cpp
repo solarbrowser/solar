@@ -78,7 +78,8 @@ bool ParseFont(const std::string& text, FontSpec& out) {
     }
   }
   if (!current.empty()) tokens.push_back(std::move(current));
-  static const std::regex sizePattern(R"(^([0-9]*\.?[0-9]+)(px|pt|pc|in|cm|mm|q|em|rem|ex|ch|%)?(?:/[^ ]+)?$)", std::regex::icase);
+  // (A size has a unit: a number without one is the weight, as in "800 11px Outfit".)
+  static const std::regex sizePattern(R"(^([0-9]*\.?[0-9]+)(px|pt|pc|in|cm|mm|q|em|rem|ex|ch|%)(?:/[^ ]+)?$)", std::regex::icase);
   static const std::map<std::string, double> keywords = {{"xx-small", 9}, {"x-small", 10}, {"small", 13}, {"medium", 16}, {"large", 18}, {"x-large", 24}, {"xx-large", 32}, {"smaller", 13}, {"larger", 19}};
   FontSpec spec;
   size_t i = 0;

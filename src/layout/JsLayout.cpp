@@ -10,6 +10,7 @@
 
 #include "solar/layout/Internal.h"
 #include "solar/layout/Svg.h"
+#include "solar/web/DomBindingsInternal.h"
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/html/Frames.h"
@@ -615,6 +616,16 @@ void InstallLayoutNatives(Context& ctx) {
   InstallResolvedHook();
   qe::DefineGlobalFunction(ctx, "__solarLayoutMetrics", Metrics, 1);
   qe::DefineGlobalFunction(ctx, "__solarSvgMatrix", SvgMatrix, 2);
+  web::g_wheelBlockerAdded = [](web::JsEventTarget* target) {
+    if (target->ops != dom::NodeEventOps()) return;  // (the window and the others that are no nodes)
+    dom::Node* node = static_cast<dom::Node*>(target);
+    if (!node->IsElement()) return;
+    dom::Element* element = static_cast<dom::Element*>(node);
+    dom::Document* document = element->nodeDocument;
+    // (Of the whole page, as of the window and the document, such a listener is taken for a passive one: the page's scrolling does not wait for it.)
+    if (!document || element == document->DocumentElement() || element->IsHtml("body")) return;
+    if (std::find(document->wheelBlockers.begin(), document->wheelBlockers.end(), element) == document->wheelBlockers.end() && document->wheelBlockers.size() < 256) document->wheelBlockers.push_back(element);
+  };
   qe::DefineGlobalFunction(ctx, "__solarLayoutRects", ClientRectsNative, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutOffsetParent", OffsetParent, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutScroll", Scroll, 4);

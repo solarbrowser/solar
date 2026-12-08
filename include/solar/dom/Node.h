@@ -532,6 +532,9 @@ struct Document : Node {
   bool containerQueriesSeen = false;
   // Whether a style has been read with content-visibility: auto: only then is the relevance of such elements worked out after layout.
   bool contentVisibilityAutoSeen = false;
+  // The elements that were given a wheel listener which is not passive: over one of them the page is asked before anything is scrolled. (Looked up by,
+  // not read through: one may be gone.)
+  std::vector<const Node*> wheelBlockers;
   bool containIntrinsicAutoSeen = false;  // a box with contain-intrinsic-size: auto was made (it remembers the size it had)
   // The function that asks for a frame, which parsing something that declares animations or transitions calls.
   Quanta::Object* animationWake = nullptr;

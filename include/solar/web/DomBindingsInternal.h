@@ -95,6 +95,10 @@ struct EventTargetOps {
   bool (*isAssigned)(JsEventTarget* a);
 };
 
+struct JsEventTarget;
+// Told of a wheel listener that may hold the scrolling back (one that is not passive): set by what knows the targets that are elements of a page.
+extern void (*g_wheelBlockerAdded)(JsEventTarget* target);
+
 struct JsEventTarget : Quanta::DOMObject {
   // Set by a type that sits in a tree; an event target without it is a path of one.
   const EventTargetOps* ops = nullptr;

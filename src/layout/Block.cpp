@@ -924,6 +924,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     if (l.kind == Length::Kind::MaxContent) return mx;
     return std::min(std::max(mn, Known(availableWidth) ? std::max(0.0, availableWidth - ml - mr - extrasH) : mx), mx);
   };
+  const bool widthGiven = !widthAuto;  // (before a height and a ratio may make it)
   const auto clampWidth = [&](double w) {
     if (Known(forceWidth)) return w;
     const double maxW = ResolveSize(s.maxWidth, cbWidth);
@@ -932,8 +933,8 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     const double minW = ResolveSize(s.minWidth, cbWidth);
     if (Known(minW)) w = std::max(w, std::max(0.0, minW - (borderBox ? extrasH : sbH)));
     else if (const double k = keywordWidth(s.minWidth); Known(k)) w = std::max(w, k);
-    // The min and max heights carry over to the width through a ratio.
-    if (s.aspectRatio > 0 && !s.aspectRatioAuto && !box.replaced) {
+    // The min and max heights carry over to the width through a ratio, where the width is not one that was given.
+    if (s.aspectRatio > 0 && !s.aspectRatioAuto && !box.replaced && !widthGiven) {
       const auto transferred = [&](double h) {
         const double heightBox = std::max(borderBox ? h : h + extrasV, extrasV);
         return std::max(0.0, borderBox ? heightBox * s.aspectRatio - extrasH : (heightBox - extrasV) * s.aspectRatio);

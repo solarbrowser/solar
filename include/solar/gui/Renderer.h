@@ -45,6 +45,7 @@ struct ScrollRegion {
   double x = 0, y = 0, width = 0, height = 0;
   bool fixed = false;
   double curX = 0, curY = 0, maxX = 0, maxY = 0;
+  bool blocks = false;  // an element whose wheel listener may hold the scrolling back: the page decides what the wheel does there
 };
 
 struct Frame {

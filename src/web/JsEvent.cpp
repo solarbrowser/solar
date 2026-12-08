@@ -41,6 +41,8 @@ void JsEventTarget::Visit(Quanta::Visitor& visitor) {
   for (auto& [type, handler] : events->handlers) visitor.Mark(handler);
 }
 
+void (*g_wheelBlockerAdded)(JsEventTarget* target) = nullptr;
+
 namespace {
 
 char g_eventPrototypeKey;
@@ -450,6 +452,7 @@ Value AddEventListener(Context& ctx, Value thisValue, qe::Args args, Value) {
   listener->once = options.once;
   self->MakeEvents().listeners.push_back(listener);
   self->NoteWrite(callback);
+  if (!listener->passive && g_wheelBlockerAdded && (type == "wheel" || type == "mousewheel")) g_wheelBlockerAdded(self);
   if (options.signal) {
     options.signal->removals.push_back({self, listener});
     options.signal->NoteWrite(qe::FromObject(self));
