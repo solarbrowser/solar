@@ -518,8 +518,6 @@ void DefineSvgElementInterfaces(Context& ctx) {
     }
     if (std::string_view(interface.name) == "SVGGraphicsElement") {
       qe::DefineMethod(definition.prototype, "getBBox", EmptyBox, 0);
-      qe::DefineMethod(definition.prototype, "getCTM", NullResult, 0);
-      qe::DefineMethod(definition.prototype, "getScreenCTM", NullResult, 0);
     }
   }
 }

@@ -17,6 +17,8 @@
 #include "include/core/SkPath.h"
 #include "include/utils/SkParsePath.h"
 #include "solar/paint/Canvas.h"
+#include "include/core/SkPathUtils.h"
+#include "solar/layout/Svg.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
 #include "modules/svg/include/SkSVGDOM.h"
@@ -753,6 +755,20 @@ sk_sp<SkImage> CanvasSurface::Latest() const {
 }
 
 namespace {
+const bool kAnswersForSvgPaths = [] {
+  layout::g_svgPathContains = [](const char* data, float x, float y, bool fill, float stroke, bool evenOdd) -> bool {
+    std::optional<SkPath> path = SkParsePath::FromSVGString(data);
+    if (!path) return false;
+    path->setFillType(evenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
+    if (fill && path->contains(x, y)) return true;
+    if (stroke <= 0) return false;
+    SkPaint paint;
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeWidth(stroke);
+    return skpathutils::FillPathWithPaint(*path, paint).contains(x, y);
+  };
+  return true;
+}();
 const bool kMeasuresSvgPaths = [] {
   g_svgPathLength = [](const char* data) -> float {
     const std::optional<SkPath> path = SkParsePath::FromSVGString(data);

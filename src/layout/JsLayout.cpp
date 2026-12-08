@@ -9,6 +9,7 @@
 #include <iostream>
 
 #include "solar/layout/Internal.h"
+#include "solar/layout/Svg.h"
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/html/Frames.h"
@@ -197,6 +198,28 @@ Value Scroll(Context& ctx, Value, qe::Args args, Value) {
   qe::ArrayPush(ctx, out, qe::FromNumber(position.second));
   qe::ArrayPush(ctx, out, qe::FromNumber(maxX));
   qe::ArrayPush(ctx, out, qe::FromNumber(maxY));
+  return out;
+}
+
+// __solarSvgMatrix(element, screen): [a b c d e f] from the coordinates in an element of an svg to those of the window (screen) or of its <svg>'s
+// content box; null for one that is not laid out.
+Value SvgMatrix(Context& ctx, Value, qe::Args args, Value) {
+  dom::Node* node = args.empty() ? nullptr : dom::ThisNode(ctx, args[0]);
+  if (!node || !node->IsElement()) return qe::Null();
+  dom::Element* element = static_cast<dom::Element*>(node);
+  dom::Element* outer = OuterSvgOf(element);
+  if (!outer) return qe::Null();
+  Tree* tree = (SetLayoutCause("script"), UpdateLayout(ctx, outer->nodeDocument));
+  if (!tree) return qe::Null();
+  const auto found = tree->boxesOf.find(outer);
+  const std::vector<Rect> rects = ClientRects(*tree, outer);
+  if (found == tree->boxesOf.end() || found->second.empty() || rects.empty()) return qe::Null();
+  const Box& box = *found->second.front();
+  const double left = box.border.left + box.padding.left, top = box.border.top + box.padding.top;
+  Affine matrix = SvgToViewport(ctx, element, box.width - left - box.border.right - box.padding.right, box.height - top - box.border.bottom - box.padding.bottom);
+  if (args.size() > 1 && qe::ToBoolean(args[1])) matrix = Affine{1, 0, 0, 1, rects.front().x + left, rects.front().y + top} * matrix;
+  Value out = qe::NewArray(ctx);
+  for (const double v : {matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f}) qe::ArrayPush(ctx, out, qe::FromNumber(v));
   return out;
 }
 
@@ -591,6 +614,7 @@ void InstallLayoutNatives(Context& ctx) {
   dom::g_treeChangeHook = AskForContentVisibilityFrame;
   InstallResolvedHook();
   qe::DefineGlobalFunction(ctx, "__solarLayoutMetrics", Metrics, 1);
+  qe::DefineGlobalFunction(ctx, "__solarSvgMatrix", SvgMatrix, 2);
   qe::DefineGlobalFunction(ctx, "__solarLayoutRects", ClientRectsNative, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutOffsetParent", OffsetParent, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutScroll", Scroll, 4);

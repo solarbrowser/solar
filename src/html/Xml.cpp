@@ -1225,7 +1225,16 @@ struct Serialization {
 
   std::string Attributes(const Element* element, PrefixMap& map, int& index, std::map<std::string, std::string>& localPrefixes, bool ignoreNamespaceDefinition) {
     std::string result;
-    const std::string extra = shownBy ? useStyle(element, shownBy) : extraStyle ? extraStyle(element) : std::string();
+    std::string extra = shownBy ? useStyle(element, shownBy) : extraStyle ? extraStyle(element) : std::string();
+    // (\x01matrix(..)\x01 at the front: the transform the element has by its style, which takes the place of the attribute.)
+    std::string transform;
+    if (extra.size() > 1 && extra[0] == '\x01') {
+      const size_t end = extra.find('\x01', 1);
+      if (end != std::string::npos) {
+        transform = extra.substr(1, end - 1);
+        extra.erase(0, end + 1);
+      }
+    }
     if (picture) {
       Want(extra);
       for (const dom::Attr* attribute : element->attributes) {
@@ -1265,6 +1274,15 @@ struct Serialization {
       result += " ";
       if (candidate) result += *candidate + ":";
       if (requireWellFormed && (attribute->localName.find(':') != std::string::npos || !IsXmlNameString(attribute->localName) || (attribute->localName == "xmlns" && !attributeNs))) Fail();
+      // (An xmlns a script set as a plain attribute: the picture has its namespace declared already, and twice is not XML, so that nothing of it would be drawn.)
+      if (picture && !attributeNs && attribute->localName == "xmlns") {
+        result.pop_back();
+        continue;
+      }
+      if (!attributeNs && attribute->localName == "transform" && !transform.empty()) {
+        result.pop_back();  // (the space before it)
+        continue;
+      }
       if (!attributeNs && attribute->localName == "style" && !extra.empty()) {
         // (It goes last: a reader that takes the attributes one after the other, as Skia's does, has the style over the presentation attributes then.)
         styleValue = attribute->value;
@@ -1273,6 +1291,7 @@ struct Serialization {
       }
       result += attribute->localName + "=\"" + AttributeValue(attribute->value) + "\"";
     }
+    if (!transform.empty()) result += " transform=\"" + transform + "\"";
     // (After the element's own: what is computed has that in it already, and the last of two declarations is the one taken.)
     if (!extra.empty()) result += " style=\"" + AttributeValue(styleValue.empty() ? extra : styleValue + ";" + extra) + "\"";
     return result;

@@ -21,6 +21,19 @@
   delete global.__solarLayoutProcessedText;
   delete global.__solarLayoutScroll;
   delete global.__solarLayoutElementsAt;
+  const svgMatrix = global.__solarSvgMatrix;
+  delete global.__solarSvgMatrix;
+  if (typeof SVGGraphicsElement === 'function') {
+    const matrixOf = (target, screen) => {
+      const m = svgMatrix(target, screen);
+      return m && new DOMMatrix(m);
+    };
+    const method = (object, name, value) => Object.defineProperty(object, name, { value, writable: true, enumerable: true, configurable: true });
+    method(SVGGraphicsElement.prototype, 'getCTM', function getCTM() { return matrixOf(this, false); });
+    method(SVGGraphicsElement.prototype, 'getScreenCTM', function getScreenCTM() { return matrixOf(this, true); });
+    method(SVGSVGElement.prototype, 'createSVGPoint', function createSVGPoint() { return new DOMPoint(); });
+    method(SVGSVGElement.prototype, 'createSVGMatrix', function createSVGMatrix() { return new DOMMatrix(); });
+  }
 
   const element = (value, name) => {
     if (!(value instanceof Element)) throw new TypeError('Illegal invocation');

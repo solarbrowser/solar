@@ -1951,10 +1951,13 @@ int PageMain(Shared& shared, int argc, char** argv) {
       shared.Post(std::move(title));
       // (The browser fetches the page's icon and shows it on the tab.)
       if (const std::string icon = FaviconAddress(document, address); !icon.empty() && shared.browserLink) shared.browserLink->SendRaw(static_cast<uint8_t>(solar::gui::wire::ToBrowser::Favicon), icon);
-      // (A page that came is at the top; the window's scroll is put there.)
-      UiCommand top;
-      top.kind = UiCommand::Kind::ScrollTo;
-      shared.Post(std::move(top));
+      // (A page that came is at the top; the window's scroll is put there. One that was already shown while it loaded has had that done, and where it is
+      // scrolled to by now is the user's.)
+      if (firstEarly) {
+        UiCommand top;
+        top.kind = UiCommand::Kind::ScrollTo;
+        shared.Post(std::move(top));
+      }
     }
     dirty = true;
   };

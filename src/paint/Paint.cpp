@@ -28,6 +28,11 @@
 #include "solar/dom/Range.h"
 #include "solar/layout/Layout.h"
 #include "solar/paint/Paint.h"
+#include "solar/layout/Svg.h"
+#include "solar/css/Fonts.h"
+#include "solar/css/Color.h"
+#include "solar/css/Syntax.h"
+#include "solar/font/Database.h"
 #include "solar/paint/Canvas.h"
 #include "solar/html/Frames.h"
 #include "solar/html/Xml.h"
@@ -1441,6 +1446,11 @@ class Painter {
         {"stop-color", "rgb(0, 0, 0)"}, {"stop-opacity", "1"}, {"opacity", "1"}, {"clip-rule", "nonzero"}};
     // (Skia takes the first of two declarations of a property: what replaces one comes instead of it.)
     std::string out = PathLengthDashes(part), pseudo;
+    // (A CSS transform is not read from a style by the picture: it is given as the attribute, which the serializer takes from this.)
+    if (const std::string css = css::ComputedValue(ctx_, part, "transform", pseudo); !css.empty() && css != "none") {
+      const layout::Affine m = layout::SvgTransformOf(ctx_, part);
+      out = "\x01" "matrix(" + std::to_string(m.a) + " " + std::to_string(m.b) + " " + std::to_string(m.c) + " " + std::to_string(m.d) + " " + std::to_string(m.e) + " " + std::to_string(m.f) + ")\x01" + out;
+    }
     const bool dashed = !out.empty();
     for (const Property& property : kProperties) {
       if (dashed && (std::string_view(property.name) == "stroke-dasharray" || std::string_view(property.name) == "stroke-dashoffset")) continue;
@@ -1475,6 +1485,113 @@ class Painter {
     return out;
   }
 
+  // The text of an svg in the page. The picture the rest is drawn from has no fonts, so its <text> is drawn here, with the page's fonts, over the picture.
+  void PaintSvgText(dom::Element* svg, dom::Element* part, const RectF& content, int depth) {
+    for (dom::Node* node = part->firstChild; node; node = node->nextSibling) {
+      if (!node->IsElement()) continue;
+      dom::Element* child = static_cast<dom::Element*>(node);
+      const std::string& tag = child->localName;
+      if (child->namespaceUri != dom::kSvgNamespace || tag == "defs" || tag == "clipPath" || tag == "mask" || tag == "pattern" || tag == "marker" || tag == "symbol" || depth > 32) continue;
+      std::string pseudo;
+      if (css::ComputedValue(ctx_, child, "display", pseudo) == "none") continue;
+      if (tag != "text") {
+        PaintSvgText(svg, child, content, depth + 1);
+        continue;
+      }
+      if (css::ComputedValue(ctx_, child, "visibility", pseudo) == "hidden") continue;
+      const auto value = [&](dom::Element* of, const char* name) {
+        std::string out = layout::SvgValue(ctx_, of, name);
+        if (out.find("var(") != std::string::npos) out = ResolveVars(of, out);
+        if (out == "currentColor" || out == "currentcolor") out = css::ComputedValue(ctx_, of, "color", pseudo);
+        // (An attribute has the colour as it was written, a name or #rgb: it is made what a computed one is.)
+        css::ComponentValue written;
+        if (std::string_view(name) == "fill" && css::ParseComponentValue(out, written)) {
+          if (const auto normal = css::NormalizeColor(written)) {
+            if (const auto computed = css::ComputeColor(*normal, css::ComputedValue(ctx_, of, "color", pseudo), "light")) out = css::Serialize({*computed});
+          }
+        }
+        return out;
+      };
+      const auto attribute = [](dom::Element* of, std::string_view name) {
+        const dom::Attr* a = of->FindAttribute("", name);
+        return a ? a->value : std::string();
+      };
+      // A line of it is the text itself, or each <tspan> that has a place of its own.
+      struct Piece { dom::Element* of; std::string text; double x, y; };
+      std::vector<Piece> pieces;
+      const double x = std::strtod(attribute(child, "x").c_str(), nullptr), y = std::strtod(attribute(child, "y").c_str(), nullptr);
+      const double size = std::max(0.0, std::strtod(value(child, "font-size").c_str(), nullptr));
+      const auto length = [size](const std::string& text) { return std::strtod(text.c_str(), nullptr) * (text.find("em") != std::string::npos ? size : 1); };
+      pieces.push_back({child, "", x + length(attribute(child, "dx")), y + length(attribute(child, "dy"))});
+      for (dom::Node* inner = child->firstChild; inner; inner = inner->nextSibling) {
+        if (inner->IsElement()) {
+          dom::Element* span = static_cast<dom::Element*>(inner);
+          const bool placed = span->FindAttribute("", "x") || span->FindAttribute("", "y") || span->FindAttribute("", "dy");
+          if (placed) {
+            const double sx = span->FindAttribute("", "x") ? length(attribute(span, "x")) : pieces.back().x;
+            const double sy = span->FindAttribute("", "y") ? length(attribute(span, "y")) : pieces.back().y;
+            pieces.push_back({span, "", sx + length(attribute(span, "dx")), sy + length(attribute(span, "dy"))});
+          }
+          pieces.back().text += span->DescendantText();
+        } else {
+          dom::Node* t = inner;
+          if (t->IsText()) pieces.back().text += static_cast<dom::CharacterData*>(t)->data;
+        }
+      }
+      const layout::Affine m = layout::SvgToViewport(ctx_, child, content.width, content.height);
+      PushTransform place;
+      place.matrix.m[0] = F(m.a);
+      place.matrix.m[1] = F(m.b);
+      place.matrix.m[4] = F(m.c);
+      place.matrix.m[5] = F(m.d);
+      place.matrix.m[12] = F(content.x + m.e);
+      place.matrix.m[13] = F(content.y + m.f);
+      list_->items.push_back(place);
+      for (Piece& piece : pieces) {
+        // (White space is one space, and none at the ends.)
+        std::string text;
+        for (const char c : piece.text) {
+          if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            if (!text.empty() && text.back() != ' ') text += ' ';
+          } else {
+            text += c;
+          }
+        }
+        if (!text.empty() && text.back() == ' ') text.pop_back();
+        const std::string fill = value(piece.of, "fill");
+        const double pieceSize = std::max(0.0, std::strtod(value(piece.of, "font-size").c_str(), nullptr));
+        if (text.empty() || fill == "none" || pieceSize <= 0) continue;
+        const std::string weight = value(piece.of, "font-weight");
+        const font::Request request = css::MakeFontRequest(value(piece.of, "font-family"), static_cast<int>(std::strtod(weight.c_str(), nullptr)), 100, value(piece.of, "font-style") == "italic");
+        std::shared_ptr<font::Face> face;
+        for (const std::shared_ptr<font::Face>& candidate : css::FontsForRequest(svg->nodeDocument, request)) {
+          if (candidate) {
+            face = candidate;
+            break;
+          }
+        }
+        if (!face) face = font::Database::System().Match(request);
+        if (!face) continue;
+        double width = 0;
+        for (const font::Glyph& g : face->Shape(text)) width += g.advance * pieceSize;
+        const std::string anchor = value(piece.of, "text-anchor");
+        const std::string baseline = value(piece.of, "dominant-baseline");
+        const double left = piece.x - (anchor == "middle" ? width / 2 : anchor == "end" ? width : 0);
+        const font::Metrics& metrics = face->metrics();
+        const double down = baseline == "middle" || baseline == "central" ? (metrics.ascent - metrics.descent) / 2 * pieceSize : baseline == "hanging" || baseline == "text-before-edge" ? metrics.ascent * pieceSize : 0;
+        Color color = ParseColor(fill);
+        if (fill.starts_with("url(")) color = ParseColor(value(piece.of, "color"));
+        const double opacity = std::strtod(value(piece.of, "fill-opacity").empty() ? "1" : value(piece.of, "fill-opacity").c_str(), nullptr) * std::strtod(value(child, "opacity").empty() ? "1" : value(child, "opacity").c_str(), nullptr);
+        PushLayer layer;
+        layer.opacity = F(opacity);
+        if (opacity < 1) list_->items.push_back(layer);
+        DrawLine(face, pieceSize, text, left, piece.y + down, color);
+        if (opacity < 1) list_->items.push_back(PopLayer{});
+      }
+      list_->items.push_back(PopTransform{});
+    }
+  }
+
   // The picture of an img (and the like): in its content box.
   void PaintImageOf(const Box& box, const RectF& borderBox, const PaintProps& props) {
     if (PaintDebug() && box.element() && box.element()->IsHtml("img")) std::fprintf(stderr, "paint img box replaced=%d kind=%d url=[%s] size %gx%g\n", box.replaced, (int)box.kind, box.imageUrl.c_str(), box.width, box.height);
@@ -1499,7 +1616,10 @@ class Painter {
       if (!source || source->compare(0, 4, "<svg") != 0) return;
       std::string pseudo;
       const std::string color = css::ComputedValue(ctx_, svg, "color", pseudo);
-      source->insert(4, " color=\"" + color + "\"");
+      // (The picture reads rgb() and rgba() and not the other ways a computed colour is written, as color(srgb ..).)
+      const Color ink = ParseColor(color);
+      const std::string plain = std::to_string(ink.r) + ", " + std::to_string(ink.g) + ", " + std::to_string(ink.b);
+      source->insert(4, " color=\"" + (ink.a == 255 ? "rgb(" + plain + ")" : "rgba(" + plain + ", " + std::to_string(ink.a / 255.0) + ")") + "\"");
       image = KeptImage("inline-svg:" + std::to_string(std::hash<std::string>{}(*source)), std::make_shared<const std::string>(std::move(*source)));
     } else {
       image = ImageFor(box.imageUrl);
@@ -1529,6 +1649,7 @@ class Painter {
       item.pixelated = rendering == "pixelated" || rendering == "crisp-edges";
     }
     list_->items.push_back(std::move(item));
+    if (box.imageUrl.empty()) PaintSvgText(box.element(), box.element(), content, 0);
   }
 
   // ---- Text ----

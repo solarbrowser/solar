@@ -8,6 +8,7 @@
 #include <chrono>
 #include "solar/css/StyleRecord.h"
 #include "solar/layout/Layout.h"
+#include "solar/layout/Svg.h"
 
 #include <cmath>
 #include <cstdio>
@@ -1178,6 +1179,15 @@ std::vector<dom::Element*> ElementsAtPoint(Tree& tree, double x, double y) {
     const Box* owner = &b;
     while (owner && !owner->node) owner = owner->parent;
     if (owner && owner->node && owner->node->IsDocument()) continue;
+    // (In an svg the point is on one of its parts, which is not a box of the layout: it, and what it is in, come before the svg.)
+    if (owner == &b && b.kind == Box::Kind::Block && b.replaced && owner->node->IsElement()) {
+      dom::Element* svg = static_cast<dom::Element*>(owner->node);
+      if (svg->namespaceUri == dom::kSvgNamespace && svg->localName == "svg" && svg->nodeDocument->context) {
+        const double left = b.border.left + b.padding.left, top = b.border.top + b.padding.top;
+        const double width = entry.rect.width - left - b.border.right - b.padding.right, height = entry.rect.height - top - b.border.bottom - b.padding.bottom;
+        for (dom::Node* part = SvgPartAt(*svg->nodeDocument->context, svg, px - entry.rect.x - left, py - entry.rect.y - top, width, height); part && part != svg; part = part->parentNode) add(part);
+      }
+    }
     if (owner && b.kind == Box::Kind::Block) {
       double dx = 0, dy = 0;
       ScrolledBy(tree, &b, false, dx, dy);
