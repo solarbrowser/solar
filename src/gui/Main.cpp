@@ -272,8 +272,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     if (address.rfind("http://", 0) != 0 && address.rfind("https://", 0) != 0) return;
     const std::optional<solar::url::Url> parsed = solar::url::Parse(address);
     if (!parsed) return;
+    std::optional<solar::url::Url> top;
     for (auto& bundle : bundles_) {
-      if (bundle->realm.get() == realm && bundle->host) bundle->host->SetPageUrl(*parsed);
+      if (bundle->realm.get() == pageRealm_ && bundle->host) top = bundle->host->config().pageUrl;
+    }
+    for (auto& bundle : bundles_) {
+      if (bundle->realm.get() != realm || !bundle->host) continue;
+      bundle->host->SetPageUrl(*parsed);
+      if (realm != pageRealm_ && top) bundle->host->SetTopUrl(*top);
     }
   }
   qe::Realm* CreateRealm() override {

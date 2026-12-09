@@ -32,6 +32,9 @@ struct Cookie {
   bool secure = false;
   bool httpOnly = false;
   SameSite sameSite = SameSite::Default;
+  // Empty for a cookie of the site the user is on. A cookie a frame of another site set is kept under the site of the page at the top and goes back only there: the frame
+  // of a service (a challenge, an embed) is not the same visitor in every page it is embedded in.
+  std::string partition;
 };
 
 // What a request is, as far as which cookies it may carry.
@@ -42,10 +45,15 @@ struct CookieRequest {
   bool topLevelNavigation = false;
   // A script asks (document.cookie): HttpOnly cookies are not its to read, set or replace.
   bool script = false;
+  // The site (scheme and registrable domain) of the page at the top when this request is made by a frame of another site; empty otherwise.
+  std::string partition;
 };
 
 // The cookies a browser keeps (RFC 6265bis): what Set-Cookie headers give it and what it puts in
 // Cookie headers. In memory; Save and Load keep them over a restart. Any thread.
+// What a cookie of a frame is kept under: the scheme and registrable domain of the page at the top.
+std::string CookiePartitionOf(const url::Url& top);
+
 class CookieJar {
  public:
   using Clock = std::function<std::chrono::system_clock::time_point()>;

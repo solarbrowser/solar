@@ -125,6 +125,7 @@ struct Fetcher : std::enable_shared_from_this<Fetcher> {
     request.timeout = std::chrono::minutes(2);
     request.sendsReferrer = true;
     request.pageUrl = host->config().pageUrl;
+    request.topUrl = host->config().topUrl;
     request.tls = host->config().tls;
     request.headers.emplace_back("Accept", "*/*");
     request.headers.emplace_back("Range", "bytes=" + std::to_string(from) + "-" + std::to_string(to - 1));

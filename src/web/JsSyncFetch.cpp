@@ -93,6 +93,7 @@ Value SyncFetch(Context& ctx, Value, qe::Args args, Value) {
   request.mode = net::RequestMode::Cors;
   request.credentials = net::RequestCredentials::SameOrigin;
   request.pageUrl = host->config().pageUrl;
+  request.topUrl = host->config().topUrl;
   request.tls = host->config().tls;
   request.timeout = std::chrono::minutes(2);
   const uint32_t count = qe::ToUint32(ctx, qe::Get(ctx, args[2], "length"));

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <memory>
 #include <vector>
 
@@ -32,6 +33,8 @@ class FetchHost {
     // The page's URL: relative URLs in script resolve against it, and its origin is the origin of the
     // requests. A realm with no page can use about:blank, and then only absolute URLs work.
     url::Url pageUrl;
+    // The page at the top of the window when this realm is a frame of another site's page (its cookies and cache are that page's); unset for the page itself.
+    std::optional<url::Url> topUrl;
     // Called after the host has called into script (settling a promise, say), to run the promise jobs
     // that has queued: an Isolate's PerformMicrotaskCheckpoint.
     std::function<void()> afterScript;
@@ -50,6 +53,7 @@ class FetchHost {
   void InRealm(const std::function<void()>& work);
   // The page's address changed (a frame is given its own).
   void SetPageUrl(const url::Url& address) { config_.pageUrl = address; }
+  void SetTopUrl(const url::Url& address) { config_.topUrl = address; }
   Quanta::Context& context() { return *ctx_; }
 
   // JSON.parse and JSON.stringify as they were when the realm was made, so that a page that replaces

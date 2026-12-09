@@ -445,6 +445,7 @@ Value Fetch(Context& ctx, Value, qe::Args args, Value newTarget) {
     asked.sendsReferrer = !request->referrer.empty();
     asked.referrerPolicy = request->referrerPolicy;
     asked.pageUrl = page;
+    asked.topUrl = host->config().topUrl;
     asked.tls = host->config().tls;
     op->handle = host->config().client->StartFetch(std::move(asked), *op);
   };

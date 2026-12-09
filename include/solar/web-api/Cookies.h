@@ -20,10 +20,10 @@ namespace solar::webapi {
 class CookieBackend {
  public:
   virtual ~CookieBackend() = default;
-  // "a=1; b=2" for the document at `url`; `sameSite` where it is of the same site as the page it is in.
-  virtual std::string Get(const std::string& url, bool sameSite) = 0;
+  // "a=1; b=2" for the document at `url`; `sameSite` where it is of the same site as the page it is in; `partition` is the site of the page at the top where the document is a frame of another site (see net::Cookie), else empty.
+  virtual std::string Get(const std::string& url, bool sameSite, const std::string& partition) = 0;
   // A line as a Set-Cookie header has it, set by a script of the document at `url`.
-  virtual void Set(const std::string& url, const std::string& line, bool sameSite) = 0;
+  virtual void Set(const std::string& url, const std::string& line, bool sameSite, const std::string& partition) = 0;
 };
 void SetCookieBackend(CookieBackend* backend);  // not owned
 // The backend of a jar that is in this process.

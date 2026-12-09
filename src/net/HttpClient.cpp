@@ -261,7 +261,11 @@ struct Exchange : Http1ResponseParser::Sink, Http2Stream {
   void StartHop(bool forceFresh);
   std::vector<std::pair<std::string, std::string>> RequestFields() const;
   // A cross-site navigation carries Lax cookies only if it is a safe one: a link followed, not a form sent.
-  CookieRequest AsCookieRequest() const { return {!crossSite, options.topLevelNavigation && IsSafeMethod(method)}; }
+  CookieRequest AsCookieRequest() const {
+    CookieRequest asked{!crossSite, options.topLevelNavigation && IsSafeMethod(method)};
+    if (options.topLevel && !url::IsSameSite(*options.topLevel, current)) asked.partition = CookiePartitionOf(*options.topLevel);
+    return asked;
+  }
   std::string BuildRequest() const;
   void SendRequest();
   void Dispatch();
@@ -542,7 +546,7 @@ void Exchange::Begin() {
       if (EqualsIgnoreCase(name, conditional)) mode = CacheMode::NoStore;  // the caller is doing the checking
     }
   }
-  partition = SiteOf(options.initiator ? *options.initiator : current);
+  partition = SiteOf(options.topLevel ? *options.topLevel : options.initiator ? *options.initiator : current);
 
   timer = impl.loop.PostDelayed(options.timeout, [this] {
     timer = 0;
@@ -643,6 +647,7 @@ void Exchange::StartHop(bool forceFresh) {
   // stays as it is: a URL's default port is not in it, so port 80 was never there to change.
   if (current.scheme == "http" && current.host && impl.hsts->Covers(*current.host)) current.scheme = "https";
   if (options.initiator && !url::IsSameSite(*options.initiator, current)) crossSite = true;
+  if (options.topLevel && !url::IsSameSite(*options.topLevel, current)) crossSite = true;
   hopComplete = false;
   redirecting = false;
   location.reset();

@@ -126,6 +126,8 @@ void Write(Writer& out, const PageRequest& request) {
   out.Bool(request.sendsReferrer);
   out.String(request.referrerPolicy);
   out.Url(request.pageUrl);
+  out.Bool(request.topUrl.has_value());
+  if (request.topUrl) out.Url(*request.topUrl);
   out.U64(static_cast<uint64_t>(request.timeout.count()));
   out.Bool(request.restartable);
   out.U64(static_cast<uint64_t>(request.stall.count()));
@@ -145,6 +147,12 @@ bool Read(Reader& in, PageRequest& request) {
   request.sendsReferrer = in.Bool();
   request.referrerPolicy = in.String(64);
   auto page = in.ReadUrl();
+  std::optional<url::Url> top;
+  if (in.Bool()) {
+    auto parsedTop = in.ReadUrl();
+    if (!parsedTop) return false;
+    top = std::move(*parsedTop);
+  }
   // (A request that asks for more time than a day, or a stall of none, is the service's to bound.)
   request.timeout = std::chrono::milliseconds(std::min<uint64_t>(in.U64(), uint64_t{24} * 3600 * 1000));
   request.restartable = in.Bool();
@@ -153,6 +161,7 @@ bool Read(Reader& in, PageRequest& request) {
   if (redirect > 2) return false;
   request.url = std::move(*address);
   request.pageUrl = std::move(*page);
+  request.topUrl = std::move(top);
   return true;
 }
 

@@ -153,6 +153,12 @@ std::optional<ParsedCookie> ParseSetCookie(std::string_view text) {
 
 }  // namespace
 
+std::string CookiePartitionOf(const url::Url& top) {
+  const std::string host = top.host.value_or("");
+  const std::string_view site = url::RegistrableDomain(host);
+  return top.scheme + "://" + (site.empty() ? host : std::string(site));
+}
+
 CookieJar::CookieJar(Clock clock) : clock_(clock ? std::move(clock) : Clock([] { return std::chrono::system_clock::now(); })) {}
 
 void CookieJar::RemoveExpired(SystemClock::time_point now) {
@@ -214,7 +220,7 @@ void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, co
   // A page that is not secure must not overwrite a secure cookie, which could not have come from it.
   if (!secureRequest) {
     for (const Cookie& old : cookies_) {
-      if (old.secure && old.name == cookie.name && (DomainMatches(cookie.domain, old.domain) || DomainMatches(old.domain, cookie.domain)) &&
+      if (old.secure && old.partition == cookie.partition && old.name == cookie.name && (DomainMatches(cookie.domain, old.domain) || DomainMatches(old.domain, cookie.domain)) &&
           PathMatches(cookie.path, old.path)) {
         return;
       }
@@ -223,8 +229,9 @@ void CookieJar::Store(const url::Url& requestUrl, std::string_view setCookie, co
 
   cookie.created = now;
   cookie.lastAccessed = now;
+  cookie.partition = request.partition;
   auto same = std::find_if(cookies_.begin(), cookies_.end(),
-                           [&](const Cookie& c) { return c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path; });
+                           [&](const Cookie& c) { return c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path && c.partition == cookie.partition; });
   if (same != cookies_.end()) {
     if (request.script && same->httpOnly) return;
     cookie.created = same->created;  // it is the old cookie, changed
@@ -274,6 +281,7 @@ std::vector<Cookie> CookieJar::Matching(const url::Url& requestUrl, const Cookie
   RemoveExpired(now);
 
   for (Cookie& cookie : cookies_) {
+    if (cookie.partition != request.partition) continue;
     if (cookie.hostOnly ? host != cookie.domain : !DomainMatches(host, cookie.domain)) continue;
     if (!PathMatches(path, cookie.path)) continue;
     if (cookie.secure && !secureRequest) continue;
@@ -314,7 +322,7 @@ std::string CookieJar::Save() const {
   for (const Cookie& c : cookies_) {
     if (!c.expires || *c.expires <= now) continue;
     const std::string fields[] = {c.name, c.value, c.domain, c.path, seconds(*c.expires), seconds(c.created),
-                                  std::string{c.hostOnly ? '1' : '0', c.secure ? '1' : '0', c.httpOnly ? '1' : '0', static_cast<char>('0' + static_cast<int>(c.sameSite))}};
+                                  std::string{c.hostOnly ? '1' : '0', c.secure ? '1' : '0', c.httpOnly ? '1' : '0', static_cast<char>('0' + static_cast<int>(c.sameSite))}, c.partition};
     // (A tab inside a value is one a header may carry: such a cookie is not kept.)
     bool plain = true;
     for (const std::string& field : fields) plain = plain && field.find_first_of("\t\n") == std::string::npos;
@@ -335,7 +343,7 @@ void CookieJar::Load(std::string_view saved) {
     std::vector<std::string_view> fields;
     for (size_t tab; (tab = line.find('\t')) != std::string_view::npos; line.remove_prefix(tab + 1)) fields.push_back(line.substr(0, tab));
     fields.push_back(line);
-    if (fields.size() != 7 || fields[6].size() != 4) continue;
+    if ((fields.size() != 7 && fields.size() != 8) || fields[6].size() != 4) continue;
     const auto time = [](std::string_view text) { return SystemClock::time_point(std::chrono::seconds(std::strtoll(std::string(text).c_str(), nullptr, 10))); };
     Cookie cookie;
     cookie.name = fields[0];
@@ -348,6 +356,7 @@ void CookieJar::Load(std::string_view saved) {
     cookie.hostOnly = fields[6][0] == '1';
     cookie.secure = fields[6][1] == '1';
     cookie.httpOnly = fields[6][2] == '1';
+    if (fields.size() == 8) cookie.partition = std::string(fields[7]);
     cookie.sameSite = static_cast<SameSite>(std::clamp(fields[6][3] - '0', 0, 3));
     if (*cookie.expires > now && !cookie.domain.empty() && cookies_.size() < kMaxTotal) cookies_.push_back(std::move(cookie));
   }

@@ -51,6 +51,7 @@ struct PageRequest {
   bool sendsReferrer = false;  // the page's address is the request's referrer (under the policy)
   std::string referrerPolicy;
   url::Url pageUrl;  // the page the request is for: its origin is the request's origin, its address the Referer, its site the one Sec-Fetch-Site compares
+  std::optional<url::Url> topUrl;  // the page at the top of the window, when pageUrl is a frame of it (cookies and the cache are the top page's)
   std::chrono::milliseconds timeout{std::chrono::hours(24)};
   std::shared_ptr<TlsContext> tls;
   // A response that stalls (no byte for `stall`) is asked for again, up to twice, if the handler says it can have it from the start (OnRestart drops what it heard of it).

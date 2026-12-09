@@ -422,6 +422,19 @@ int main(int argc, char** argv) {
     Check("a script neither sees nor replaces an HttpOnly cookie, nor sets one", c.jar.HeaderFor(U("http://example.com/"), script) == "seen=1" &&
                                                                                       c.jar.HeaderFor(U("http://example.com/"), {}) == "hidden=1; seen=1");
   }
+  {
+    Clocked c;
+    CookieRequest underA{false, false, false, "https://a.example"}, underB{false, false, false, "https://b.example"};
+    c.jar.Store(U("https://challenge.test/"), "c=fromA; Secure; SameSite=None; Max-Age=60", underA);
+    Check("a frame's cookie goes back under the same top site only", c.jar.HeaderFor(U("https://challenge.test/"), underA) == "c=fromA" && c.jar.HeaderFor(U("https://challenge.test/"), underB).empty() &&
+                                                                         c.jar.HeaderFor(U("https://challenge.test/"), {}).empty());
+    c.jar.Store(U("https://challenge.test/"), "c=fromB; Secure; SameSite=None; Max-Age=60", underB);
+    Check("one per top site, neither replacing the other", c.jar.HeaderFor(U("https://challenge.test/"), underA) == "c=fromA" && c.jar.HeaderFor(U("https://challenge.test/"), underB) == "c=fromB");
+    Clocked back;
+    back.now = c.now;
+    back.jar.Load(c.jar.Save());
+    Check("the partition is kept over a restart", back.jar.HeaderFor(U("https://challenge.test/"), underA) == "c=fromA" && back.jar.HeaderFor(U("https://challenge.test/"), {}).empty());
+  }
 
   std::printf("cookies: %d/%d passed\n", total - failed, total);
   return failed == 0 ? 0 : 1;

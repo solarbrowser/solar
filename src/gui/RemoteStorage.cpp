@@ -49,15 +49,15 @@ public:
     link_.SendRaw(static_cast<uint8_t>(wire::ToBrowser::Storage), out.bytes());
   }
 
-  std::string Get(const std::string& url, bool sameSite) override {
+  std::string Get(const std::string& url, bool sameSite, const std::string& partition) override {
     Reply reply;
-    wire::StorageRequest request = Cookie(wire::StorageRequest::Op::CookieGet, url, url, sameSite);
+    wire::StorageRequest request = Cookie(wire::StorageRequest::Op::CookieGet, url, url + "\n" + partition, sameSite);
     return Ask(request, reply) && reply.ok ? std::move(reply.data) : std::string();
   }
-  void Set(const std::string& url, const std::string& line, bool sameSite) override {
+  void Set(const std::string& url, const std::string& line, bool sameSite, const std::string& partition) override {
     // (Waited for: what the page asks of the network next goes with the cookie.)
     Reply reply;
-    wire::StorageRequest request = Cookie(wire::StorageRequest::Op::CookieSet, url, url + "\n" + line.substr(0, 1 << 13), sameSite);
+    wire::StorageRequest request = Cookie(wire::StorageRequest::Op::CookieSet, url, url + "\n" + partition + "\n" + line.substr(0, 1 << 13), sameSite);
     Ask(request, reply);
   }
 

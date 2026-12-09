@@ -108,6 +108,9 @@ struct FetchOptions {
   // is redirected through one, is cross-site, and SameSite cookies are held back from it. Unset
   // means the user went there themselves, which is never cross-site.
   std::optional<url::Url> initiator;
+  // The page at the top of the window the request is made in, when `initiator` is a frame of it. Cookies and the cache are the top page's: a frame of another site
+  // (a challenge, an embed) is given those of the page it is in, and a request to its own site is cross-site for SameSite as well.
+  std::optional<url::Url> topLevel;
   // The request loads a page into the top-level browsing context, where Lax cookies go cross-site.
   bool topLevelNavigation = false;
   // How the cache is used. Conditional headers in `headers`, and a Cache-Control or Pragma that

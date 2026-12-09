@@ -408,9 +408,13 @@ void BrowserServices::Tab::Storage(wire::StorageRequest request) {
       // (The URL is of the origin the page was found to have.)
       if (at && url::SerializeOrigin(*at) == request.origin) {
         ok = true;
-        const net::CookieRequest asked{request.maxBytes == 1, false, true};
+        // (After the address come the partition and, for a set, the line.)
+        const size_t second = newline == std::string::npos ? std::string::npos : request.data.find('\n', newline + 1);
+        const std::string partition = newline == std::string::npos ? std::string()
+                                      : request.data.substr(newline + 1, second == std::string::npos ? std::string::npos : second - newline - 1);
+        const net::CookieRequest asked{request.maxBytes == 1, false, true, partition};
         if (request.op == wire::StorageRequest::Op::CookieGet) data = keep->services.cookies->HeaderFor(*at, asked);
-        else if (newline != std::string::npos) keep->services.cookies->Store(*at, std::string_view(request.data).substr(newline + 1), asked);
+        else if (second != std::string::npos) keep->services.cookies->Store(*at, std::string_view(request.data).substr(second + 1), asked);
       }
     } else if (allowed) {
       webapi::DiskStorage& disk = keep->services.disk;

@@ -127,6 +127,7 @@ void PageFetchLoader::Start() {
   options.stall = request_.restartable ? request_.stall : std::chrono::milliseconds(0);
   options.useCookies = credentials_ == RequestCredentials::Include || (credentials_ == RequestCredentials::SameOrigin && !crossOrigin_);
   options.initiator = page;
+  options.topLevel = request_.topUrl;
   options.tls = request_.tls;
   options.body = request_.body;
   secFetchPage_ = page;
