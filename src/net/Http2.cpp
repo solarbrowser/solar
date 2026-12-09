@@ -17,10 +17,10 @@ namespace {
 
 // What a response's header fields may add up to, counted as RFC 9113 does (each field is its
 // name, its value and 32 bytes of overhead). It is also what the server is told in our settings.
-constexpr size_t kMaxHeaderListBytes = 64 * 1024;
+constexpr size_t kMaxHeaderListBytes = 256 * 1024;
 // A body is handed on as it arrives, so these only say how far a server may run ahead of us.
-constexpr int32_t kStreamWindow = 1 << 20;
-constexpr int32_t kConnectionWindow = 8 << 20;
+constexpr int32_t kStreamWindow = 6291456;
+constexpr int32_t kConnectionWindow = 15728640;  // Chrome's numbers, which a server reads as the browser's
 
 nghttp2_nv Field(const std::string& name, const std::string& value) {
   return {reinterpret_cast<uint8_t*>(const_cast<char*>(name.data())), reinterpret_cast<uint8_t*>(const_cast<char*>(value.data())), name.size(),
@@ -164,9 +164,10 @@ bool Http2Session::Start() {
   }
 
   const nghttp2_settings_entry settings[] = {
+      {NGHTTP2_SETTINGS_HEADER_TABLE_SIZE, 65536},
       {NGHTTP2_SETTINGS_ENABLE_PUSH, 0},
-      {NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, static_cast<uint32_t>(kMaxHeaderListBytes)},
       {NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, static_cast<uint32_t>(kStreamWindow)},
+      {NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, static_cast<uint32_t>(kMaxHeaderListBytes)},
   };
   if (nghttp2_submit_settings(session_, NGHTTP2_FLAG_NONE, settings, std::size(settings)) != 0) return false;
   if (nghttp2_session_set_local_window_size(session_, NGHTTP2_FLAG_NONE, 0, kConnectionWindow) != 0) return false;
@@ -213,7 +214,9 @@ int32_t Http2Session::Submit(const Http2Request& request, Http2Stream& stream) {
   nghttp2_data_provider2 provider{};
   provider.source.ptr = raw;
   provider.read_callback = Callbacks::ReadBody;
-  const int32_t id = nghttp2_submit_request2(session_, nullptr, fields.data(), fields.size(), request.body ? &provider : nullptr, raw);
+  nghttp2_priority_spec priority;
+  nghttp2_priority_spec_init(&priority, 0, 256, 1);  // Chrome puts an exclusive, weight-256 priority on every request's HEADERS frame
+  const int32_t id = nghttp2_submit_request2(session_, &priority, fields.data(), fields.size(), request.body ? &provider : nullptr, raw);
   if (id < 0) return id;
   streams_.emplace(id, std::move(state));
   if (!receiving_) Flush();

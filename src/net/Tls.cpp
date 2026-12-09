@@ -11,6 +11,8 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+#include <brotli/decode.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -26,26 +28,23 @@ struct TlsState {
 
 namespace {
 
-int BioRead(BIO* bio, char* out, size_t length, size_t* read) {
+int BioRead(BIO* bio, char* out, int length) {
   auto* state = static_cast<TlsState*>(BIO_get_data(bio));
   BIO_clear_retry_flags(bio);
   if (state->input.empty()) {
     BIO_set_retry_read(bio);
-    *read = 0;
-    return 0;
+    return -1;
   }
-  const size_t count = std::min(length, state->input.size());
+  const size_t count = std::min(static_cast<size_t>(length), state->input.size());
   std::memcpy(out, state->input.data(), count);
   state->input = state->input.subspan(count);
-  *read = count;
-  return 1;
+  return static_cast<int>(count);
 }
 
-int BioWrite(BIO* bio, const char* data, size_t length, size_t* written) {
+int BioWrite(BIO* bio, const char* data, int length) {
   auto* state = static_cast<TlsState*>(BIO_get_data(bio));
-  state->outgoing.append(data, length);
-  *written = length;
-  return 1;
+  state->outgoing.append(data, static_cast<size_t>(length));
+  return length;
 }
 
 long BioControl(BIO*, int command, long, void*) { return command == BIO_CTRL_FLUSH ? 1 : 0; }
@@ -58,8 +57,8 @@ int BioCreate(BIO* bio) {
 BIO_METHOD* BioMethod() {
   static BIO_METHOD* method = [] {
     BIO_METHOD* m = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "solar");
-    BIO_meth_set_read_ex(m, BioRead);
-    BIO_meth_set_write_ex(m, BioWrite);
+    BIO_meth_set_read(m, BioRead);
+    BIO_meth_set_write(m, BioWrite);
     BIO_meth_set_ctrl(m, BioControl);
     BIO_meth_set_create(m, BioCreate);
     return m;
@@ -95,7 +94,40 @@ std::shared_ptr<TlsContext> TlsContext::Create(const TlsOptions& options) {
   if (!context) return nullptr;
 
   SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION);
-  SSL_CTX_set_options(context, SSL_OP_NO_RENEGOTIATION);  // HTTP/2 forbids it, and nothing here wants it
+  SSL_CTX_set_max_proto_version(context, TLS1_3_VERSION);
+
+  // The ClientHello of Chrome's BoringSSL: GREASE values, shuffled extensions, the cipher suites, groups and signature algorithms it offers, certificate compression
+  // (brotli), signed certificate timestamps, OCSP stapling. A server that tells browsers from other programs by this message sees a browser.
+  SSL_CTX_set_grease_enabled(context, 1);
+  SSL_CTX_set_permute_extensions(context, 1);
+  SSL_CTX_set_cipher_list(context,
+                          "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+                          "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:"
+                          "AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA");
+  static const uint16_t kGroups[] = {SSL_GROUP_X25519_MLKEM768, SSL_GROUP_X25519, SSL_GROUP_SECP256R1, SSL_GROUP_SECP384R1};
+  SSL_CTX_set1_group_ids(context, kGroups, sizeof(kGroups) / sizeof(kGroups[0]));
+  static const uint16_t kSigAlgs[] = {SSL_SIGN_ML_DSA_44, SSL_SIGN_ML_DSA_65, SSL_SIGN_ML_DSA_87, SSL_SIGN_ECDSA_SECP256R1_SHA256, SSL_SIGN_RSA_PSS_RSAE_SHA256, SSL_SIGN_RSA_PKCS1_SHA256,
+                                      SSL_SIGN_ECDSA_SECP384R1_SHA384, SSL_SIGN_RSA_PSS_RSAE_SHA384, SSL_SIGN_RSA_PKCS1_SHA384,
+                                      SSL_SIGN_RSA_PSS_RSAE_SHA512, SSL_SIGN_RSA_PKCS1_SHA512};
+  SSL_CTX_set_verify_algorithm_prefs(context, kSigAlgs, sizeof(kSigAlgs) / sizeof(kSigAlgs[0]));
+  static const uint8_t kNoTrustAnchors[1] = {0};
+  SSL_CTX_set1_requested_trust_anchors(context, kNoTrustAnchors, 0);  // Chrome sends the (empty) trust_anchors extension
+  SSL_CTX_enable_signed_cert_timestamps(context);
+  SSL_CTX_enable_ocsp_stapling(context);
+  SSL_CTX_add_cert_compression_alg(
+      context, TLSEXT_cert_compression_brotli, nullptr,
+      [](SSL*, CRYPTO_BUFFER** out, size_t uncompressedLength, const uint8_t* in, size_t length) -> int {
+        uint8_t* data;
+        CRYPTO_BUFFER* buffer = CRYPTO_BUFFER_alloc(&data, uncompressedLength);
+        if (!buffer) return 0;
+        size_t decoded = uncompressedLength;
+        if (BrotliDecoderDecompress(length, in, &decoded, data) != BROTLI_DECODER_RESULT_SUCCESS || decoded != uncompressedLength) {
+          CRYPTO_BUFFER_free(buffer);
+          return 0;
+        }
+        *out = buffer;
+        return 1;
+      });
   SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
   SSL_CTX_set_default_verify_paths(context);
 
@@ -131,18 +163,22 @@ void TlsLayer::OnConnected() {
   BIO_set_data(bio, state_.get());
   SSL_set_bio(ssl, bio, bio);
   SSL_set_connect_state(ssl);
+  SSL_set_renegotiate_mode(ssl, ssl_renegotiate_never);  // HTTP/2 forbids it, and nothing here wants it
+  SSL_set_enable_ech_grease(ssl, 1);
 
   if (IsIpLiteral(serverName_)) {
     X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), serverName_.c_str());
   } else {
     SSL_set_tlsext_host_name(ssl, serverName_.c_str());  // an IP literal may not be sent as a name
-    SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-    SSL_set1_host(ssl, serverName_.c_str());
+    X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(ssl), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), serverName_.c_str(), serverName_.size());
   }
   static const unsigned char kHttp1[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
   static const unsigned char kBoth[] = {2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
   if (offerHttp2_) {
     SSL_set_alpn_protos(ssl, kBoth, sizeof(kBoth));
+    static const uint8_t kH2[] = {'h', '2'};
+    SSL_add_application_settings(ssl, kH2, sizeof(kH2), nullptr, 0);  // ALPS, as Chrome offers it for h2
   } else {
     SSL_set_alpn_protos(ssl, kHttp1, sizeof(kHttp1));
   }
@@ -222,8 +258,7 @@ void TlsLayer::Pump() {
 
 void TlsLayer::Send(std::string data) {
   if (!handshaken_ || closing_ || !failure_.empty() || data.empty()) return;
-  size_t written = 0;
-  if (!SSL_write_ex(state_->ssl, data.data(), data.size(), &written)) {
+  if (SSL_write(state_->ssl, data.data(), static_cast<int>(data.size())) <= 0) {
     Fail(DescribeFailure(state_->ssl));
     return;
   }

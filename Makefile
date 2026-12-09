@@ -77,6 +77,24 @@ endif
 # libraries are the platform's own: io_uring on Linux, Winsock on Windows, nothing extra elsewhere.
 OPENSSL_CFLAGS = $(shell pkg-config --cflags openssl 2>/dev/null)
 OPENSSL_LIBS = $(shell pkg-config --libs openssl 2>/dev/null)
+# The TLS client (src/net/Tls.cpp) is BoringSSL, the library Chrome's ClientHello comes from; its symbols get a bssl_ prefix so that it lives beside the system OpenSSL the rest uses.
+BSSL_DIR = build/boringssl
+BSSL_OBJ = $(BSSL_DIR)/bssl_prefixed.o
+$(BSSL_OBJ):
+	@test -f third_party/boringssl/CMakeLists.txt || git clone --depth 1 https://boringssl.googlesource.com/boringssl third_party/boringssl
+	@cmake -S third_party/boringssl -B $(BSSL_DIR) -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
+	@ninja -C $(BSSL_DIR) ssl crypto
+	@ld -r --whole-archive $(BSSL_DIR)/libssl.a $(BSSL_DIR)/libcrypto.a --no-whole-archive -o $(BSSL_DIR)/bssl_all.o
+	@nm --defined-only -g $(BSSL_DIR)/bssl_all.o | awk '$$2 ~ /[TDBRVWSC]/ {print $$3" bssl_"$$3}' | sort -u > $(BSSL_DIR)/redef.txt
+	@objcopy --redefine-syms=$(BSSL_DIR)/redef.txt $(BSSL_DIR)/bssl_all.o $@
+
+$(OBJ_DIR)/src/net/Tls.o: src/net/Tls.cpp $(BSSL_OBJ)
+	@mkdir -p $(dir $@)
+	@echo "[BUILD] $< (BoringSSL)"
+	@$(CXX) $(CXXFLAGS) -Ithird_party/boringssl/include -c $< -o $@.raw
+	@objcopy --redefine-syms=$(BSSL_DIR)/redef.txt $@.raw $@
+	@rm $@.raw
+
 # The content codings. The encoders are only for the tests' servers, but are linked everywhere.
 COMPRESSION_PACKAGES = zlib libbrotlidec libbrotlienc libzstd
 COMPRESSION_CFLAGS = $(shell pkg-config --cflags $(COMPRESSION_PACKAGES) 2>/dev/null)
@@ -84,7 +102,7 @@ COMPRESSION_LIBS = $(shell pkg-config --libs $(COMPRESSION_PACKAGES) 2>/dev/null
 HTTP2_CFLAGS = $(shell pkg-config --cflags libnghttp2 2>/dev/null)
 HTTP2_LIBS = $(shell pkg-config --libs libnghttp2 2>/dev/null)
 ifeq ($(PLATFORM),linux)
-NET_LIBS = $(shell pkg-config --libs liburing) $(OPENSSL_LIBS) $(COMPRESSION_LIBS) $(HTTP2_LIBS)
+NET_LIBS = $(shell pkg-config --libs liburing) $(BSSL_OBJ) $(OPENSSL_LIBS) $(COMPRESSION_LIBS) $(HTTP2_LIBS)
 else ifeq ($(PLATFORM),windows)
 NET_LIBS = $(OPENSSL_LIBS) $(COMPRESSION_LIBS) $(HTTP2_LIBS) -lws2_32 -lmswsock
 else
