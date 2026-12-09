@@ -99,6 +99,32 @@ std::string BrandsHintFor(const std::string& agent) {
   return out;
 }
 
+std::optional<std::string> ClientHintValue(const std::string& name, const std::string& agent) {
+  const auto version = [&](const char* word) {
+    const size_t at = agent.find(word);
+    if (at == std::string::npos) return std::string();
+    const size_t from = at + std::string(word).size();
+    return agent.substr(from, agent.find_first_not_of("0123456789.", from) - from);
+  };
+  const std::string chrome = version("Chrome/"), solar = version("Solar/");
+  if (chrome.empty()) return std::nullopt;
+  const std::string full = chrome.find('.') == std::string::npos ? chrome + ".0.0.0" : chrome;
+  if (name == "sec-ch-ua-arch") return std::string("\"x86\"");
+  if (name == "sec-ch-ua-bitness") return std::string("\"64\"");
+  if (name == "sec-ch-ua-full-version") return "\"" + full + "\"";
+  if (name == "sec-ch-ua-full-version-list") {
+    std::string out = "\"Not_A Brand\";v=\"24.0.0.0\", \"Chromium\";v=\"" + full + "\"";
+    if (!solar.empty()) out += ", \"Solar\";v=\"" + (solar.find('.') == std::string::npos ? solar + ".0.0.0" : solar) + "\"";
+    return out;
+  }
+  if (name == "sec-ch-ua-model") return std::string("\"\"");
+  if (name == "sec-ch-ua-platform-version") return std::string("\"6.0.0\"");
+  if (name == "sec-ch-ua-wow64") return std::string("?0");
+  if (name == "sec-ch-ua-form-factors") return std::string("\"Desktop\"");
+  if (name == "sec-ch-ua-mobile") return std::string("?0");
+  return std::nullopt;
+}
+
 const char* PlatformHint() {
 #if defined(_WIN32)
   return "\"Windows\"";

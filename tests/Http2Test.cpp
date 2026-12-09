@@ -126,6 +126,25 @@ int main() {
   TestPki pki;
   const auto identity = pki.Issue({"127.0.0.1"});
 
+  // Client hints: what an origin asks for with Accept-CH goes with its next requests (a challenge script asks for the same through navigator.userAgentData, and the two are to agree).
+  {
+    std::atomic<int> count{0};
+    Http2TestServer server(identity, [&count](const H2Request&) {
+      H2Reply reply = Plain("ok");
+      if (count++ == 0) reply.headers.push_back({"accept-ch", "Sec-CH-UA-Arch, Sec-CH-UA-Platform-Version, Sec-CH-UA-Unknown"});
+      return reply;
+    });
+    Session s(pki);
+    s.Get(Url(server, "/first"));
+    s.Get(Url(server, "/second"));
+    const auto seen = server.requests();
+    Check("the first request carries the default hints and none that were not asked for", seen.size() == 2 && !seen[0].Header("sec-ch-ua").empty() && seen[0].Header("sec-ch-ua-arch").empty());
+    if (seen.size() == 2) {
+      Check("the second carries what the origin asked for", seen[1].Header("sec-ch-ua-arch") == "\"x86\"" && seen[1].Header("sec-ch-ua-platform-version") == "\"6.0.0\"", [&] { std::string names; for (const auto& h : seen[1].headers) names += h.first + " "; return names; }());
+      Check("a hint that is not known is not made up", seen[1].Header("sec-ch-ua-unknown").empty());
+    }
+  }
+
   // The basics: a request, what it carries, what comes back.
   {
     Http2TestServer server(identity, [](const H2Request& r) { return Plain("hello " + r.path); });

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <list>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 #include "solar/net/ConnectRace.h"
@@ -41,6 +42,8 @@ struct HttpClient::Impl {
   // Connections hold races that hold lookups with this resolver, so it is destroyed after them.
   std::shared_ptr<Resolver> resolver;
   std::shared_ptr<HstsStore> hsts;
+  // The client hints an origin has asked for (Accept-CH, Critical-CH), which its requests carry from then on.
+  std::unordered_map<std::string, std::set<std::string>> clientHints;
   std::shared_ptr<CookieJar> cookies;
   std::shared_ptr<HttpCache> cache;
   uint64_t nextId = 1;
@@ -284,6 +287,22 @@ struct Exchange : Http1ResponseParser::Sink, Http2Stream {
       // Only a response over TLS, whose certificate has been checked, may set the policy.
       if (current.scheme == "https" && current.host) {
         if (auto policy = h.Header("strict-transport-security")) impl.hsts->Note(*current.host, *policy);
+      }
+      if (current.scheme == "https") {
+        for (const auto& [name, value] : h.headers) {
+          if (!EqualsIgnoreCase(name, "accept-ch") && !EqualsIgnoreCase(name, "critical-ch")) continue;
+          std::set<std::string>& asked = impl.clientHints[url::SerializeOrigin(current)];
+          for (size_t at = 0; at < value.size();) {
+            size_t end = value.find(',', at);
+            if (end == std::string::npos) end = value.size();
+            std::string token = value.substr(at, end - at);
+            token.erase(0, token.find_first_not_of(" \t"));
+            token.erase(token.find_last_not_of(" \t") + 1 > token.size() ? token.size() : token.find_last_not_of(" \t") + 1);
+            for (char& c : token) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 0x20) : c;
+            if (!token.empty() && asked.size() < 40) asked.insert(token);
+            at = end + 1;
+          }
+        }
       }
       if (options.useCookies) {
         for (const auto& [name, value] : h.headers) {
@@ -555,11 +574,23 @@ std::vector<std::pair<std::string, std::string>> Exchange::RequestFields() const
   if (std::none_of(fields.begin(), fields.end(), [](const auto& f) { return EqualsIgnoreCase(f.first, "accept-language"); })) fields.emplace_back("Accept-Language", kAcceptLanguage);
   if (current.scheme == "https") {
     // (The hints a browser that says it is of Chrome's kind sends with every request: one that has navigator.userAgentData and none of these says two things.)
-    const auto agent = std::find_if(fields.begin(), fields.end(), [](const auto& f) { return EqualsIgnoreCase(f.first, "user-agent"); });
-    if (std::string brands = agent == fields.end() ? std::string() : BrandsHintFor(agent->second); !brands.empty()) {
+    const auto agentField = std::find_if(fields.begin(), fields.end(), [](const auto& f) { return EqualsIgnoreCase(f.first, "user-agent"); });
+    const std::string agent = agentField == fields.end() ? std::string() : agentField->second;  // (a copy: the list grows below)
+    if (std::string brands = BrandsHintFor(agent); !brands.empty()) {
       fields.emplace_back("Sec-CH-UA", std::move(brands));
       fields.emplace_back("Sec-CH-UA-Mobile", "?0");
       fields.emplace_back("Sec-CH-UA-Platform", PlatformHint());
+      // (And what the origin has asked for: the hints a script reads with getHighEntropyValues, so that the two say the same.)
+      if (const auto asked = impl.clientHints.find(url::SerializeOrigin(current)); asked != impl.clientHints.end()) {
+        for (const std::string& hint : asked->second) {
+          if (hint == "sec-ch-ua" || hint == "sec-ch-ua-mobile" || hint == "sec-ch-ua-platform") continue;
+          if (const auto value = ClientHintValue(hint, agent)) {
+            std::string name = hint;
+            for (size_t i = 0; i < name.size(); ++i) if (i == 0 || name[i - 1] == '-') name[i] = static_cast<char>(name[i] >= 'a' && name[i] <= 'z' ? name[i] - 0x20 : name[i]);
+            fields.emplace_back(name, *value);
+          }
+        }
+      }
     }
     fields.emplace_back("Sec-CH-Prefers-Color-Scheme", PrefersDark() ? "dark" : "light");
   }

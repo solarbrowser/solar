@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 
 namespace solar::net {
@@ -18,6 +19,8 @@ std::string DefaultUserAgent();
 std::string UserAgentFor(const std::string& host);
 // What the User-Agent says as the Sec-CH-UA client hints have it (the brands are the ones navigator.userAgentData lists): empty for one that does not say Chrome.
 std::string BrandsHintFor(const std::string& agent);
+// The value of a client hint a server asked for with Accept-CH or Critical-CH (the name in lower case), as navigator.userAgentData tells it to a script; none for a hint Solar does not give.
+std::optional<std::string> ClientHintValue(const std::string& name, const std::string& agent);
 // The system as Sec-CH-UA-Platform names it.
 const char* PlatformHint();
 // What a browser takes for a document.

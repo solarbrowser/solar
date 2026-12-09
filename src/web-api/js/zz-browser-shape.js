@@ -39,7 +39,7 @@
     toJSON() { return { brands: this.brands, mobile: false, platform: "Linux" }; }
     getHighEntropyValues(hints) {
       if (!Array.isArray(hints)) return Promise.reject(new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence."));
-      const all = { brands: this.brands, mobile: false, platform: "Linux", architecture: "x86", bitness: "64", model: "", platformVersion: "6.0.0", uaFullVersion: major + ".0.0.0", wow64: false,
+      const all = { brands: this.brands, mobile: false, platform: "Linux", architecture: "x86", bitness: "64", model: "", platformVersion: "6.0.0", uaFullVersion: (chrome ? chrome[1] : major) + ".0.0.0", wow64: false,
         fullVersionList: brands.map((b) => ({ brand: b.brand, version: b.version + ".0.0.0" })), formFactors: ["Desktop"] };
       const out = { brands: all.brands, mobile: false, platform: "Linux" };
       for (const hint of hints) if (hint in all) out[hint] = all[hint];
