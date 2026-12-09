@@ -5,6 +5,7 @@
  */
 
 #include "solar/gui/Session.h"
+#include "solar/net/PageFetch.h"
 
 #include <unistd.h>
 
@@ -223,6 +224,8 @@ struct Host {
     wire::Navigate::Kind kind = wire::Navigate::Kind::New;
     int entry = -1;
     std::shared_ptr<Navigation> buffered;
+    bool fromPage = false;  // a page asked for it (a link, a form, a script), not the address bar or the browser's own buttons
+    std::string referrer;   // what that page gave as its referrer
   };
   std::optional<Expected> expected;
   // What a navigation is for the history, until the page says it has committed to it.
@@ -461,7 +464,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   }
   void Retire(const std::shared_ptr<Host>& host, bool takeCode = false);
   void OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate request);
-  void AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab);
+  void AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab, bool fromPage, const std::string& referrer, wire::Navigate::Kind kind);
   void OnCommitted(const std::shared_ptr<Host>& host, const std::string& address, uint32_t id);
   void OnSameDocument(const std::shared_ptr<Host>& host, uint8_t what, int delta, const std::string& address, const std::string& state, uint32_t mover);
   // The state of the entry a navigation of a step along the history, or of a reload, is for.
@@ -470,7 +473,7 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   void GoToEntry(uint32_t tab, int entry);
   void GoNew(uint32_t tab, const std::string& address);
   void OnGone(uint32_t id);
-  void StartNavigation(const std::shared_ptr<Host>& host, uint32_t id, const url::Url& address, const std::string& method, const std::string& body, const std::string& bodyType, wire::Navigate::Kind kind, int entry);
+  void StartNavigation(const std::shared_ptr<Host>& host, uint32_t id, const url::Url& address, const std::string& method, const std::string& body, const std::string& bodyType, wire::Navigate::Kind kind, int entry, bool fromPage, const std::string& referrer);
   void Transfer(uint32_t tab, const std::shared_ptr<Host>& from, uint32_t id, Host::Expected expected);
   void Swap(const std::shared_ptr<Host>& host);
 };
@@ -1206,7 +1209,7 @@ void Session::Impl::Transfer(uint32_t tab, const std::shared_ptr<Host>& from, ui
 }
 
 void Session::Impl::StartNavigation(const std::shared_ptr<Host>& host, uint32_t id, const url::Url& address, const std::string& method, const std::string& body, const std::string& bodyType,
-                                    wire::Navigate::Kind kind, int entry) {
+                                    wire::Navigate::Kind kind, int entry, bool fromPage, const std::string& referrer) {
   auto navigation = std::make_shared<Navigation>();
   navigation->session = this;
   navigation->serial = nextNavigation++;
@@ -1243,13 +1246,13 @@ void Session::Impl::StartNavigation(const std::shared_ptr<Host>& host, uint32_t 
     options.body = std::make_shared<const std::string>(body);
     if (!bodyType.empty()) options.headers.emplace_back("Content-Type", bodyType);
   }
-  AddNavigationHeaders(options, address, host->tab);
+  AddNavigationHeaders(options, address, host->tab, fromPage, referrer, kind);
   navigation->handle = services.Fetch(address, *navigation, std::move(options));
 }
 
 // What a browser says when it goes to a page; servers refuse requests without it (Facebook and WhatsApp answer 400). Where it comes from is the page the tab shows,
 // which the browser knows: a renderer is not asked.
-void Session::Impl::AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab) {
+void Session::Impl::AddNavigationHeaders(net::FetchOptions& options, const url::Url& address, uint32_t tab, bool fromPage, const std::string& referrer, wire::Navigate::Kind kind) {
   std::optional<url::Url> from;
   {
     std::lock_guard<std::mutex> lock(mutex);
@@ -1257,10 +1260,17 @@ void Session::Impl::AddNavigationHeaders(net::FetchOptions& options, const url::
     if (found != tabs.end() && found->second.index >= 0 && found->second.index < static_cast<int>(found->second.entries.size())) from = url::Parse(found->second.entries[static_cast<size_t>(found->second.index)]);
   }
   if (from && from->scheme != "http" && from->scheme != "https") from.reset();
+  // (Typed in the address bar or pressed on the browser's own buttons: no page is where it comes from.)
+  if (!fromPage) from.reset();
   options.headers.emplace_back("Accept", net::kDocumentAccept);
   options.headers.emplace_back("Upgrade-Insecure-Requests", "1");
   if (from && options.method == "POST") options.headers.emplace_back("Origin", url::SerializeOrigin(*from));
-  if (address.scheme != "https") return;
+  // (A reload asks the servers and the caches for the page again.)
+  if (kind == wire::Navigate::Kind::Reload) options.headers.emplace_back("Cache-Control", "max-age=0");
+  if (!referrer.empty() && fromPage) options.headers.emplace_back("Referer", referrer);
+  // (To the addresses a browser trusts: https, and the loopback.)
+  const bool trusted = address.scheme == "https" || (address.scheme == "http" && address.host && (*address.host == "localhost" || *address.host == "[::1]" || address.host->starts_with("127.")));
+  if (!trusted) return;
   const char* site = !from ? "none" : url::SerializeOrigin(*from) == url::SerializeOrigin(address) ? "same-origin" : from->scheme == address.scheme && url::SiteOf(*from) == url::SiteOf(address) ? "same-site" : "cross-site";
   options.headers.emplace_back("Sec-Fetch-Dest", "document");
   options.headers.emplace_back("Sec-Fetch-Mode", "navigate");
@@ -1279,6 +1289,8 @@ void Session::Impl::OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate
   std::string method = request.method, body = request.body, bodyType = request.bodyType;
   wire::Navigate::Kind kind = request.kind;
   int entry = request.entry;
+  bool fromPage = true;  // the page of the tab asked for it, unless the browser's own address bar or buttons did
+  std::string referrer = request.referrer;
   // The first navigation of a renderer that was made for an address is that address's, as the browser kept it.
   if (host->expected) {
     Host::Expected expected = std::move(*host->expected);
@@ -1293,6 +1305,8 @@ void Session::Impl::OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate
       bodyType = expected.bodyType;
       kind = expected.kind;
       entry = expected.entry;
+      fromPage = expected.fromPage;
+      referrer = expected.referrer;
     }
   }
   if (parsed->scheme == "solar") {
@@ -1332,10 +1346,12 @@ void Session::Impl::OnNavigate(const std::shared_ptr<Host>& host, wire::Navigate
     expected.bodyType = bodyType;
     expected.kind = kind;
     expected.entry = entry;
+    expected.fromPage = fromPage;
+    expected.referrer = referrer;
     Transfer(host->tab, host, request.id, std::move(expected));
     return;
   }
-  StartNavigation(host, request.id, *parsed, method, body, bodyType, kind, entry);
+  StartNavigation(host, request.id, *parsed, method, body, bodyType, kind, entry, fromPage, referrer);
 }
 
 void Session::Impl::OnCommitted(const std::shared_ptr<Host>& host, const std::string& address, uint32_t id) {
@@ -1805,7 +1821,26 @@ void Session::Impl::OnFavicon(const std::shared_ptr<Host>& host, const std::stri
   fetch->session = this;
   fetch->address = key;
   iconFetches.push_back(fetch);
-  fetch->handle = services.Fetch(*parsed, *fetch, net::FetchOptions());
+  // Asked as a page asks for a picture: what a server may see of who asks, and from where.
+  net::FetchOptions options;
+  std::optional<url::Url> page;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto found = tabs.find(host->tab);
+    if (found != tabs.end() && found->second.index >= 0 && found->second.index < static_cast<int>(found->second.entries.size())) page = url::Parse(found->second.entries[static_cast<size_t>(found->second.index)]);
+  }
+  options.headers.emplace_back("Accept", "image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8");
+  if (page && (page->scheme == "http" || page->scheme == "https")) {
+    if (const auto referer = net::RefererFor("", *page, *parsed)) options.headers.emplace_back("Referer", *referer);
+    if (parsed->scheme == "https" || (parsed->host && (*parsed->host == "localhost" || *parsed->host == "[::1]" || parsed->host->starts_with("127.")))) {
+      const char* site = url::SerializeOrigin(*page) == url::SerializeOrigin(*parsed) ? "same-origin" : page->scheme == parsed->scheme && url::SiteOf(*page) == url::SiteOf(*parsed) ? "same-site" : "cross-site";
+      options.headers.emplace_back("Sec-Fetch-Dest", "image");
+      options.headers.emplace_back("Sec-Fetch-Mode", "no-cors");
+      options.headers.emplace_back("Sec-Fetch-Site", site);
+      options.headers.emplace_back("Priority", "u=3, i");
+    }
+  }
+  fetch->handle = services.Fetch(*parsed, *fetch, std::move(options));
 }
 
 void Session::Impl::PushIcon(uint32_t tab, const std::string& address, const std::string& data) {

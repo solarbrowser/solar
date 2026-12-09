@@ -25,31 +25,6 @@ bool EqualsIgnoreCase(std::string_view a, std::string_view b) {
 
 bool IsRedirectStatus(int status) { return status == 301 || status == 302 || status == 303 || status == 307 || status == 308; }
 
-// What a Referer header carries under the request's referrer policy (Referrer Policy, "determine the request's referrer"), or nothing.
-std::optional<std::string> RefererFor(const std::string& policy, const url::Url& page, const url::Url& target) {
-  if (page.scheme != "http" && page.scheme != "https") return std::nullopt;
-  url::Url full = page;
-  full.fragment.reset();
-  full.username.clear();
-  full.password.clear();
-  const std::string fullText = url::Serialize(full);
-  const std::string originText = url::SerializeOrigin(page) + "/";
-  const bool sameOrigin = url::SerializeOrigin(page) == url::SerializeOrigin(target);
-  const bool downgrade = page.scheme == "https" && target.scheme != "https";
-
-  const std::string effective = policy.empty() ? "strict-origin-when-cross-origin" : policy;
-  if (effective == "no-referrer") return std::nullopt;
-  if (effective == "origin") return originText;
-  if (effective == "unsafe-url") return fullText;
-  if (effective == "same-origin") return sameOrigin ? std::optional<std::string>(fullText) : std::nullopt;
-  if (effective == "origin-when-cross-origin") return sameOrigin ? fullText : originText;
-  if (effective == "no-referrer-when-downgrade") return downgrade ? std::nullopt : std::optional<std::string>(fullText);
-  if (effective == "strict-origin") return downgrade ? std::nullopt : std::optional<std::string>(originText);
-  // strict-origin-when-cross-origin
-  if (sameOrigin) return fullText;
-  return downgrade ? std::nullopt : std::optional<std::string>(originText);
-}
-
 // Sec-Fetch-Site / -Mode / -Dest (Fetch Metadata): sent to the addresses a browser trusts (https, and the loopback), and to no others.
 bool PotentiallyTrustworthy(const url::Url& address) {
   if (address.scheme == "https" || address.scheme == "wss") return true;
@@ -92,6 +67,32 @@ int SecFetchSiteOf(const url::Url& page, const url::Url& target) {
 }
 
 }  // namespace
+
+// What a Referer header carries under the request's referrer policy (Referrer Policy, "determine the request's referrer"), or nothing.
+std::optional<std::string> RefererFor(const std::string& policy, const url::Url& page, const url::Url& target) {
+  if (page.scheme != "http" && page.scheme != "https") return std::nullopt;
+  url::Url full = page;
+  full.fragment.reset();
+  full.username.clear();
+  full.password.clear();
+  const std::string fullText = url::Serialize(full);
+  const std::string originText = url::SerializeOrigin(page) + "/";
+  const bool sameOrigin = url::SerializeOrigin(page) == url::SerializeOrigin(target);
+  const bool downgrade = page.scheme == "https" && target.scheme != "https";
+
+  const std::string effective = policy.empty() ? "strict-origin-when-cross-origin" : policy;
+  if (effective == "no-referrer") return std::nullopt;
+  if (effective == "origin") return originText;
+  if (effective == "unsafe-url") return fullText;
+  if (effective == "same-origin") return sameOrigin ? std::optional<std::string>(fullText) : std::nullopt;
+  if (effective == "origin-when-cross-origin") return sameOrigin ? fullText : originText;
+  if (effective == "no-referrer-when-downgrade") return downgrade ? std::nullopt : std::optional<std::string>(fullText);
+  if (effective == "strict-origin") return downgrade ? std::nullopt : std::optional<std::string>(originText);
+  // strict-origin-when-cross-origin
+  if (sameOrigin) return fullText;
+  return downgrade ? std::nullopt : std::optional<std::string>(originText);
+}
+
 
 PageFetchLoader::PageFetchLoader(HttpClient& client, PreflightCache& preflights, PageRequest request, PageFetchHandler& handler, std::function<void()> finished)
     : client_(client), preflights_(preflights), request_(std::move(request)), handler_(handler), finished_(std::move(finished)), mode_(request_.mode), credentials_(request_.credentials),

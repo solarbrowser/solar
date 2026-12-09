@@ -8,6 +8,7 @@
 #include <fstream>
 #include "solar/dom/MediaHook.h"
 #include "solar/html/Frames.h"
+#include "solar/net/PageFetch.h"
 #include "solar/html/Encodings.h"
 
 #include <functional>
@@ -952,9 +953,40 @@ void RunFrameLoad(dom::Element* iframe, uint64_t load) {
 
 }  // namespace
 
+namespace {
+std::string g_nextNavigationPolicy;
+}
+
+std::string ReferrerForNavigation(const dom::Document* document, const dom::Element* element, const std::string& target) {
+  std::string policy;
+  if (element) {
+    if (const dom::Attr* rel = element->FindAttribute("", "rel")) {
+      std::istringstream words(LowerEarly(rel->value));
+      for (std::string word; words >> word;) {
+        if (word == "noreferrer") return std::string();
+      }
+    }
+    if (const dom::Attr* own = element->FindAttribute("", "referrerpolicy")) policy = LowerEarly(own->value);
+  }
+  const std::optional<url::Url> page = document ? url::Parse(document->url) : std::nullopt, to = url::Parse(target);
+  if (!page || !to) return std::string();
+  const auto text = net::RefererFor(policy.empty() ? DocumentReferrerPolicy(document) : policy, *page, *to);
+  return text ? *text : std::string();
+}
+void SetNextNavigationPolicy(const std::string& policy) { g_nextNavigationPolicy = policy; }
+
 void RequestNavigation(dom::Document* document, const std::string& url, bool replace, const std::string& method, const std::string& body, const std::string& contentType) {
   if (!g_environment || !document) return;
+  const std::string chosen = std::move(g_nextNavigationPolicy);
+  g_nextNavigationPolicy.clear();
   if (!document->frameElement) {
+    // (What the page says of itself: its address, and its policy, which a link's own overrides.)
+    std::string referrer;
+    const std::optional<url::Url> page = url::Parse(document->url), target = url::Parse(url);
+    if (page && target) {
+      if (const auto text = net::RefererFor(chosen.empty() ? DocumentReferrerPolicy(document) : chosen, *page, *target)) referrer = *text;
+    }
+    g_environment->NavigationReferrer(document, referrer);
     g_environment->Navigate(document, url, replace, method, body, contentType);
     return;
   }

@@ -99,6 +99,7 @@ void Write(Writer& out, const Navigate& n) {
   out.String(n.method);
   out.String(n.body);
   out.String(n.bodyType);
+  out.String(n.referrer);
 }
 
 bool Read(Reader& in, Navigate& n) {
@@ -109,6 +110,7 @@ bool Read(Reader& in, Navigate& n) {
   n.method = in.String(16);
   n.body = in.String(kMaxNavigationBody);
   n.bodyType = in.String(1024);
+  n.referrer = in.String(1 << 14);
   return in.ok() && (n.method == "GET" || n.method == "POST");
 }
 

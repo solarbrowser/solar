@@ -669,6 +669,7 @@ void Install(Host& host) {
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);
   qe::DefineGlobalFunction(ctx, "__solarFormChanged", FormChanged, 1);
   qe::DefineGlobalFunction(ctx, "__solarNavigate", NavigateTo, 2);
+  qe::DefineGlobalFunction(ctx, "__solarNavigationPolicy", [](Context& c, Value, qe::Args args, Value) { SetNextNavigationPolicy(args.empty() ? std::string() : qe::ToWtf8(c, args[0])); return qe::Undefined(); }, 1);
   qe::DefineGlobalFunction(ctx, "__solarReload", Reload, 0);
   qe::DefineGlobalFunction(ctx, "__solarSubmitPost", SubmitPost, 3);
 

@@ -133,6 +133,7 @@ struct Navigate {
   std::string url;
   std::string method = "GET";  // GET or POST
   std::string body, bodyType;
+  std::string referrer;  // the address a page that asked for this navigation gives as its referrer, as the page's policy lets it (empty: none)
 };
 void Write(net::ipc::Writer& out, const Navigate& navigate);
 // False where it is not one (a method that is none, a body too large).

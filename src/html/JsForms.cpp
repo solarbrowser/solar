@@ -23,6 +23,15 @@ const char* const kFormScript = R"JS(
   const URL = globalThis.URL;
   const setHelper = globalThis.__solarSetHelper;
   const submitPost = globalThis.__solarSubmitPost;
+  const navigationPolicy = globalThis.__solarNavigationPolicy;
+  // The referrer policy of a link or form that is about to navigate: rel=noreferrer is no referrer, else its referrerpolicy; empty is the document's.
+  const policyOf = (el, submitterEl) => {
+    const rel = String((el && el.getAttribute && el.getAttribute("rel")) || "").toLowerCase().split(/\s+/);
+    if (rel.includes("noreferrer")) return "no-referrer";
+    const own = (submitterEl && submitterEl.getAttribute && submitterEl.getAttribute("referrerpolicy")) || (el && el.getAttribute && el.getAttribute("referrerpolicy")) || "";
+    return String(own).toLowerCase();
+  };
+  const withPolicy = (el, submitterEl) => { if (typeof navigationPolicy === "function") navigationPolicy(policyOf(el, submitterEl)); };
   // The field select() was last called on, and what the user had done then: a "copy" button selects a field of its own (which does not give it the focus here) and copies.
   let lastSelected = null;
   const pickFiles = globalThis.__solarPickFiles;
@@ -353,7 +362,7 @@ const char* const kFormScript = R"JS(
     const url = new URL(action);
     const targeted = submitter && submitter.hasAttribute("formtarget") ? submitter.getAttribute("formtarget") : form.getAttribute("target");
     const blank = typeof openNative === "function" && String(targeted || "").toLowerCase() === "_blank";
-    if (method === "get" || !/^https?:$/.test(url.protocol)) { url.search = query; if (blank) openTab(url.href); else location.assign(url.href); return; }
+    if (method === "get" || !/^https?:$/.test(url.protocol)) { url.search = query; if (blank) openTab(url.href); else { withPolicy(form, submitter); location.assign(url.href); } return; }
     // POST: the address and the body go to the program, which navigates.
     const enc = submitter && submitter.hasAttribute("formenctype") ? submitter.formEnctype : form.enctype;
     if (enc === "multipart/form-data" && typeof submitPost === "function") {
@@ -375,6 +384,7 @@ const char* const kFormScript = R"JS(
       openTab(url.href, "POST", enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
       return;
     }
+    withPolicy(form, submitter);
     if (typeof submitPost === "function") submitPost(url.href, enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
     else { url.search = query; location.assign(url.href); }
   };
@@ -490,7 +500,7 @@ const char* const kFormScript = R"JS(
     const base = document.querySelector("head > base[target]");
     const target = String(link.hasAttribute("target") ? link.getAttribute("target") : base ? base.getAttribute("target") : "").toLowerCase();
     if (target === "_blank") openTab(url.href);
-    else if (link.isConnected) location.assign(url.href);
+    else if (link.isConnected) { withPolicy(link); location.assign(url.href); }
   };
   // With the pointer locked: the mouse events are the locked element's, and the position stays where it was.
   setHelper("locked", (type, x, y, button, buttons, mx, my) => {
@@ -1056,6 +1066,7 @@ const char* const kFormScript = R"JS(
   delete globalThis.__solarSetHelper;
   delete globalThis.__solarFormChanged;
   delete globalThis.__solarSubmitPost;
+  delete globalThis.__solarNavigationPolicy;
 })();
 )JS";
 

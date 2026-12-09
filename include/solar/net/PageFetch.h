@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -23,6 +24,9 @@
 // the headers a browser writes itself: Origin, Referer, Sec-Fetch-*, the cookies a request may carry, the filtering of a response by its type, Opaque Response Blocking) are the network
 // service's, not the page's: the page says what it wants, and hears what it may be told.
 namespace solar::net {
+
+// What a Referer header carries when `page` asks for `target` under a referrer policy (empty: the default, strict-origin-when-cross-origin), or nothing.
+std::optional<std::string> RefererFor(const std::string& policy, const url::Url& page, const url::Url& target);
 
 enum class RequestMode { SameOrigin, NoCors, Cors, Navigate };
 enum class RequestCredentials { Omit, SameOrigin, Include };

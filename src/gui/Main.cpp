@@ -444,8 +444,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     request.mode = WithCors(resource.kind) ? solar::net::RequestMode::Cors : solar::net::RequestMode::NoCors;
     switch (resource.kind) {
       case Kind::Script: request.destination = solar::net::RequestDestination::Script; break;
-      case Kind::Style: request.destination = solar::net::RequestDestination::Style; break;
-      case Kind::Image: request.destination = solar::net::RequestDestination::Image; break;
+      case Kind::Style:
+        request.destination = solar::net::RequestDestination::Style;
+        request.headers.emplace_back("Accept", "text/css,*/*;q=0.1");
+        break;
+      case Kind::Image:
+        request.destination = solar::net::RequestDestination::Image;
+        request.headers.emplace_back("Accept", "image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8");
+        break;
       case Kind::Font: request.destination = solar::net::RequestDestination::Font; break;
       case Kind::Module: request.destination = solar::net::RequestDestination::Module; break;
       case Kind::Document:
@@ -1010,10 +1016,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     std::string url, method, body, type;
     bool replace = false;
     bool reload = false;
+    std::string referrer;
   };
   std::optional<Requested> requested_;
+  std::string nextReferrer_;
+  void NavigationReferrer(solar::dom::Document*, const std::string& referrer) override { nextReferrer_ = referrer; }
   void Navigate(solar::dom::Document*, const std::string& url, bool replace, const std::string& method, const std::string& body, const std::string& type) override {
-    requested_ = Requested{url, method, body, type, replace};
+    requested_ = Requested{url, method, body, type, replace, false, std::move(nextReferrer_)};
+    nextReferrer_.clear();
   }
   void Reload(solar::dom::Document*, const std::string& url) override {
     requested_ = Requested{url, "GET", "", "", false, true};
@@ -1975,7 +1985,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   };
   std::vector<std::unique_ptr<Navigation>> navigations;  // (a fetch cannot be taken back: the ones that were left are kept until they end)
   Navigation* current = nullptr;
-  const auto navigate = [&](const std::string& where, const std::string& method = "GET", const std::string& body = "", const std::string& bodyType = "", solar::gui::wire::Navigate::Kind kind = solar::gui::wire::Navigate::Kind::New, int entry = -1) -> bool {
+  const auto navigate = [&](const std::string& where, const std::string& method = "GET", const std::string& body = "", const std::string& bodyType = "", solar::gui::wire::Navigate::Kind kind = solar::gui::wire::Navigate::Kind::New, int entry = -1, const std::string& referrer = "") -> bool {
     std::fprintf(stderr, "loading %s\n", where.c_str());
     std::optional<solar::url::Url> parsed = solar::url::Parse(where);
     if (!parsed) {
@@ -1990,6 +2000,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
       options.body = std::make_shared<const std::string>(body);
       if (!bodyType.empty()) options.headers.emplace_back("Content-Type", bodyType);
     }
+    if (!referrer.empty()) options.headers.emplace_back("Referer", referrer);
     if (!browser.TryWorkerNavigation(*parsed, where, options, navigation->collector)) navigation->id = navigator.Fetch(*parsed, navigation->collector, options, kind, entry);
     current = navigation.get();
     navigations.push_back(std::move(navigation));
@@ -2267,7 +2278,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
             solar::html::RunInRealm(*realm, [&] { realm->Evaluate(quoted + "')", "link"); });
             dirty = true;
           } else {
-            navigate(solar::url::Serialize(*target));
+            navigate(solar::url::Serialize(*target), "GET", "", "", solar::gui::wire::Navigate::Kind::New, -1, solar::html::ReferrerForNavigation(document, element, solar::url::Serialize(*target)));
           }
         }
       }
@@ -3905,7 +3916,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
       const Browser::Requested request = std::move(*browser.requested_);
       browser.requested_.reset();
       navigate(request.url, request.method, request.body, request.type,
-               request.reload ? solar::gui::wire::Navigate::Kind::Reload : request.replace ? solar::gui::wire::Navigate::Kind::Replace : solar::gui::wire::Navigate::Kind::New);
+               request.reload ? solar::gui::wire::Navigate::Kind::Reload : request.replace ? solar::gui::wire::Navigate::Kind::Replace : solar::gui::wire::Navigate::Kind::New, -1, request.referrer);
     }
     settleNavigation();
     // (SOLAR_GUI_SCROLL=n: the page is scrolled n times, a step each frame, for timing it.)

@@ -67,6 +67,7 @@ uint32_t RemoteNavigation::Fetch(const url::Url& address, net::FetchHandler& han
   if (options.body) request.body = *options.body;
   for (const auto& header : options.headers) {
     if (header.first == "Content-Type") request.bodyType = header.second;
+    else if (header.first == "Referer") request.referrer = header.second;
   }
   net::ipc::Writer out;
   wire::Write(out, request);

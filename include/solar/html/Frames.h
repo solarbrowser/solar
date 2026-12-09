@@ -106,10 +106,16 @@ class FrameEnvironment {
   // The page of `document` goes to another address (a script set location, or a form was submitted). Only the top document of a window asks;
   // `method` is GET or POST, and a POST has its body and type. The program does it when what asked has returned.
   virtual void Navigate(dom::Document*, const std::string& /*url*/, bool /*replace*/, const std::string& /*method*/, const std::string& /*body*/, const std::string& /*contentType*/) {}
+  // Said just before Navigate: the Referer the navigation carries (empty: none), by the page's address and its policy.
+  virtual void NavigationReferrer(dom::Document*, const std::string& /*referrer*/) {}
 };
 
 void SetFrameEnvironment(FrameEnvironment* environment);
 // What the page's script asks for with location and forms: it goes to the environment.
+// The referrer policy of the link or form that is about to navigate (its rel=noreferrer, its referrerpolicy), for the navigation that follows; it is used once.
+void SetNextNavigationPolicy(const std::string& policy);
+// The Referer a navigation from `document` to `target` carries: the document's policy (meta referrer), or the one of `element` (a link's rel=noreferrer or referrerpolicy). Empty: none.
+std::string ReferrerForNavigation(const dom::Document* document, const dom::Element* element, const std::string& target);
 void RequestNavigation(dom::Document* document, const std::string& url, bool replace, const std::string& method = "GET", const std::string& body = "", const std::string& contentType = "");
 // How long scripts have run (for looking at where the time of a page goes).
 double ScriptMillis();
