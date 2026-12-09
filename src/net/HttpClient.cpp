@@ -553,7 +553,16 @@ std::vector<std::pair<std::string, std::string>> Exchange::RequestFields() const
   }
   if (!hasUserAgent) fields.emplace_back("User-Agent", impl.options.userAgent == DefaultUserAgent() ? UserAgentFor(current.host.value_or("")) : impl.options.userAgent);
   if (std::none_of(fields.begin(), fields.end(), [](const auto& f) { return EqualsIgnoreCase(f.first, "accept-language"); })) fields.emplace_back("Accept-Language", kAcceptLanguage);
-  if (current.scheme == "https") fields.emplace_back("Sec-CH-Prefers-Color-Scheme", PrefersDark() ? "dark" : "light");
+  if (current.scheme == "https") {
+    // (The hints a browser that says it is of Chrome's kind sends with every request: one that has navigator.userAgentData and none of these says two things.)
+    const auto agent = std::find_if(fields.begin(), fields.end(), [](const auto& f) { return EqualsIgnoreCase(f.first, "user-agent"); });
+    if (std::string brands = agent == fields.end() ? std::string() : BrandsHintFor(agent->second); !brands.empty()) {
+      fields.emplace_back("Sec-CH-UA", std::move(brands));
+      fields.emplace_back("Sec-CH-UA-Mobile", "?0");
+      fields.emplace_back("Sec-CH-UA-Platform", PlatformHint());
+    }
+    fields.emplace_back("Sec-CH-Prefers-Color-Scheme", PrefersDark() ? "dark" : "light");
+  }
   if (!hasAccept) fields.emplace_back("Accept", "*/*");
   if (options.useCookies) {
     std::string cookies = impl.cookies->HeaderFor(current, AsCookieRequest());

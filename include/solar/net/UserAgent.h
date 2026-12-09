@@ -16,6 +16,10 @@ namespace solar::net {
 std::string DefaultUserAgent();
 // The same for a request to (or a page of) `host`: a few sites refuse a Chrome that says any other name after it, and are told the Chrome part only.
 std::string UserAgentFor(const std::string& host);
+// What the User-Agent says as the Sec-CH-UA client hints have it (the brands are the ones navigator.userAgentData lists): empty for one that does not say Chrome.
+std::string BrandsHintFor(const std::string& agent);
+// The system as Sec-CH-UA-Platform names it.
+const char* PlatformHint();
 // What a browser takes for a document.
 // (No image/avif here, nor where pictures are asked for or chosen: Skia as it is built decodes none, and a server that is told it may sends it.)
 inline constexpr const char* kDocumentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8";

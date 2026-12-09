@@ -85,6 +85,30 @@ std::string UserAgentFor(const std::string& host) {
   return agent;
 }
 
+std::string BrandsHintFor(const std::string& agent) {
+  const auto version = [&](const char* name) {
+    const size_t at = agent.find(name);
+    if (at == std::string::npos) return std::string();
+    const size_t from = at + std::string(name).size();
+    return agent.substr(from, agent.find_first_not_of("0123456789", from) - from);
+  };
+  const std::string chrome = version("Chrome/"), solar = version("Solar/");
+  if (chrome.empty()) return {};
+  std::string out = "\"Not_A Brand\";v=\"24\", \"Chromium\";v=\"" + chrome + "\"";
+  if (!solar.empty()) out += ", \"Solar\";v=\"" + solar + "\"";
+  return out;
+}
+
+const char* PlatformHint() {
+#if defined(_WIN32)
+  return "\"Windows\"";
+#elif defined(__APPLE__)
+  return "\"macOS\"";
+#else
+  return "\"Linux\"";
+#endif
+}
+
 std::string NavigatorPlatform() {
 #if defined(_WIN32)
   return "Win32";
