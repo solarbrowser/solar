@@ -1840,6 +1840,16 @@ delete globalThis.__solarLazy;
 
 template <typename Host>
 void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* realm, Object* reuseProxy) {
+  // The parts of the browser that are written in script are not in a page's stack traces: a page sees its own functions, as in any browser. (Its own scripts
+  // go by their addresses, so none of these names is one of them.)
+  static const bool hidden = [] {
+    for (const char* name : {"animations.js", "events.js", "fontloading.js", "forms.js", "handlers.js", "layout.js", "lazy.js", "link", "page", "platform.js", "reflect.js", "resize", "streams.js",
+                             "stubs.js", "typedom-geometry.js", "typedom-lazy.js", "typedom.js", "web-api.js", "window.js", "worker-scope.js", "xhr.js"}) {
+      qe::HideFromStackTraces(name);
+    }
+    return true;
+  }();
+  (void)hidden;
   Context& ctx = host.GetContext();
   if (document) {
     dom::SetAssociatedDocument(ctx, document);
