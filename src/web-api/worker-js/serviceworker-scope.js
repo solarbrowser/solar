@@ -9,9 +9,12 @@
 // A worker that has no page and nothing to do for a while stops itself; the next navigation or page starts it again from the source that was kept.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const global = globalThis;
   const info = global.__solarSwInfo;
   if (!info) return;
+  delete global.__solarMarkTrusted;
   const target = global.__solarSwTarget;
   const kvRead = global.__solarKvRead, kvWrite = global.__solarKvWrite;
   const makePushManager = global.__solarPushManager;
@@ -31,7 +34,7 @@
 
   const dispatch = (event) => {
     Object.defineProperty(event, "target", { value: global, configurable: true });
-    return target.dispatchEvent(event);
+    return target.dispatchEvent(trusted(event));
   };
 
   // ---- Activity: what keeps the worker alive ----

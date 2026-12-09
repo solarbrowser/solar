@@ -18,6 +18,9 @@ namespace solar::html {
 // Gives a realm what the HTML parser and serializer add to the DOM: Element.innerHTML and outerHTML,
 // insertAdjacentHTML and DOMParser. Call it after dom::InstallNodeApis.
 void InstallHtmlApis(Quanta::Embed::Realm& realm);
+// The script that takes from a global object what the engine puts there for its own use and for testing it (Node's `global` and `setImmediate`, `gc`, the names of its intrinsics): a browser's
+// window has none of them, and a page that lists its window or asks for them knows by them what it is running on. Run after the program's own scripts, which are done with them.
+extern const char* const kHideEngineGlobalsScript;
 void InstallHtmlApis(Quanta::Embed::Runtime& runtime);
 
 // Defines HTMLElement's subinterfaces (HTMLDivElement and the rest) and tells the DOM which element gets which.

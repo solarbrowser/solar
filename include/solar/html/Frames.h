@@ -209,6 +209,9 @@ bool LoadPageStreaming(Quanta::Embed::Realm& realm, dom::Document* document, std
 // The address that relative ones in a document are resolved against, and the loader's answer for an address (a blob:
 // URL's bytes included).
 std::string DocumentBaseUrl(const dom::Document* document);
+// The address that says whose a document is (its origin and its cookies): its own, or for an about: document in a frame the one of the document that made it, and
+// "about:blank" (no one's) in a frame sandboxed without allow-same-origin. A base element has no say, nor has anything script can redefine.
+std::string CreatorUrl(const dom::Document* document);
 std::optional<std::string> LoadResource(const std::string& url);
 // The same for a module script (asked for with CORS).
 std::optional<std::string> LoadModuleResource(const std::string& url);

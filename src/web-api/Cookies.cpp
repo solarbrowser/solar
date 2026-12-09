@@ -8,6 +8,8 @@
 
 #include <atomic>
 
+#include "solar/dom/NodeBindingsInternal.h"
+#include "solar/html/Frames.h"
 #include "solar/url/Origin.h"
 #include "solar/url/Parser.h"
 #include "solar/url/PublicSuffix.h"
@@ -41,7 +43,9 @@ class JarCookies final : public CookieBackend {
 Value Cookie(Context& ctx, Value, qe::Args args, Value) {
   CookieBackend* backend = g_backend.load();
   if (!backend || args.size() < 3) return qe::FromUtf8(ctx, "");
-  const std::string url = qe::ToWtf8(ctx, args[0]);
+  // (Whose cookies is the document's to say, not the script's: what it passes for the address is only for a program with no documents.)
+  const dom::Document* document = dom::AssociatedDocument(ctx);
+  const std::string url = document ? html::CreatorUrl(document) : qe::ToWtf8(ctx, args[0]);
   const std::optional<url::Url> at = url::Parse(url), top = url::Parse(qe::ToWtf8(ctx, args[2]));
   if (!at || (at->scheme != "http" && at->scheme != "https")) return qe::FromUtf8(ctx, "");
   const bool sameSite = top && url::IsSameSite(*at, *top);

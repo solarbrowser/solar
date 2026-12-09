@@ -2,6 +2,8 @@
 // program (src/web-api/Worker.cpp) and its global scope is src/web-api/worker-js/scope.js; what is said between the two goes over a MessageChannel.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const create = globalThis.__solarWorkerCreate;
@@ -43,7 +45,7 @@
       }
       if (url.protocol !== "blob:" && url.protocol !== "data:" && url.origin !== location.origin) {
         // (A script of another origin is a worker that fails to load: an error event, not an exception.)
-        setTimeout(() => this.dispatchEvent(new ErrorEvent("error", { message: `Script at '${url.href}' cannot be accessed from origin '${location.origin}'.`, filename: url.href, cancelable: true })), 0);
+        setTimeout(() => this.dispatchEvent(trusted(new ErrorEvent("error", { message: `Script at '${url.href}' cannot be accessed from origin '${location.origin}'.`, filename: url.href, cancelable: true }))), 0);
         return;
       }
       const given = typeof options === "object" && options !== null ? options : {};
@@ -63,15 +65,15 @@
           answer.then((result) => { if (!this.#done) channel.port1.postMessage({ __solarSwReply: call, result }, result && result.response && result.response.body instanceof ArrayBuffer ? [result.response.body] : []); });
           return;
         }
-        this.dispatchEvent(new MessageEvent("message", { data: e.data, ports: [...e.ports], origin: "", lastEventId: "" }));
+        this.dispatchEvent(trusted(new MessageEvent("message", { data: e.data, ports: [...e.ports], origin: "", lastEventId: "" })));
       };
-      channel.port1.onmessageerror = () => { if (!this.#done) this.dispatchEvent(new MessageEvent("messageerror", {})); };
+      channel.port1.onmessageerror = () => { if (!this.#done) this.dispatchEvent(trusted(new MessageEvent("messageerror", {}))); };
       // An error of the worker, or of its start: an error event; whether the page took it (a handler that cancelled it) is answered.
       const fail = (message, filename, lineno, colno) => {
         if (this.#done) return true;
         const init = { message: String(message), filename: filename || url.href, lineno: lineno >>> 0, colno: colno >>> 0, cancelable: true };
         const event = typeof ErrorEvent === "function" ? new ErrorEvent("error", init) : Object.assign(new Event("error", { cancelable: true }), init);
-        return !this.dispatchEvent(event);
+        return !this.dispatchEvent(trusted(event));
       };
       // (A shared worker is a dedicated worker with a wrapper made as a blob: what it is, for its scripts, is the address it was asked for.)
       const effective = given.__solarClient ? new URL(given.__solarClient.url) : url;
@@ -140,7 +142,7 @@
       }
       if (url.protocol !== "blob:" && url.protocol !== "data:" && url.origin !== location.origin) {
         this.#port = new MessageChannel().port1;
-        setTimeout(() => this.dispatchEvent(new ErrorEvent("error", { message: `Script at '${url.href}' cannot be accessed from origin '${location.origin}'.`, filename: url.href, cancelable: true })), 0);
+        setTimeout(() => this.dispatchEvent(trusted(new ErrorEvent("error", { message: `Script at '${url.href}' cannot be accessed from origin '${location.origin}'.`, filename: url.href, cancelable: true }))), 0);
         return;
       }
       const given = typeof options === "string" ? { name: options } : typeof options === "object" && options !== null ? options : {};
@@ -178,7 +180,7 @@
         worker = new Worker(URL.createObjectURL(blob), { type: module ? "module" : "classic", name, __solarClient: { url: url.href, kind: "sharedworker" } });
         shared.set(key, worker);
       }
-      worker.addEventListener("error", (e) => this.dispatchEvent(new ErrorEvent("error", { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno, cancelable: true })));
+      worker.addEventListener("error", (e) => this.dispatchEvent(trusted(new ErrorEvent("error", { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno, cancelable: true }))));
       const channel = new MessageChannel();
       this.#port = channel.port1;
       worker.postMessage({ __solarShared: true }, [channel.port2]);

@@ -2,6 +2,8 @@
 // storage) what the window script has stays: items that last as long as the document.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const native = globalThis.__solarStorage, listen = globalThis.__solarStorageListen;
   delete globalThis.__solarStorage;
   delete globalThis.__solarStorageListen;
@@ -93,10 +95,11 @@
   Object.defineProperty(globalThis, "Storage", { value: Storage, writable: true, configurable: true });
   Object.defineProperty(globalThis, "localStorage", { get: guarded(local), set: undefined, enumerable: true, configurable: true });
   Object.defineProperty(globalThis, "sessionStorage", { get: guarded(session), set: undefined, enumerable: true, configurable: true });
-  if (origin !== "null") {
+  // (Not an about: document: the one a frame starts with stays listening after the frame has gone elsewhere, and a page would be told twice.)
+  if (origin !== "null" && location.protocol !== "about:") {
     listen(origin, (isSession, key, oldValue, newValue, url) => {
       setTimeout(() => {
-        window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue, url, storageArea: isSession ? session : local }));
+        window.dispatchEvent(trusted(new StorageEvent("storage", { key, oldValue, newValue, url, storageArea: isSession ? session : local })));
       }, 0);
     });
   }

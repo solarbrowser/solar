@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "solar/html/Frames.h"
+#include "solar/html/HtmlBindings.h"
 #include "solar/web-api/CacheStore.h"
 #include "solar/web-api/WebApis.h"
 #include "solar/web/BlobUrls.h"
@@ -104,6 +105,7 @@ std::string Boot(qe::Realm* realm, qe::SerializedData* port, const std::string& 
       failure = "the global scope of the worker could not be made: " + scope.error;
       return;
     }
+    realm->Evaluate(html::kHideEngineGlobalsScript, "worker-scope.js");
     if (isModule) {
       // A module is evaluated asynchronously: what is wrong with it (an import that is not there, a throw) is a rejection, told as any error of the worker.
       Value promise = realm->EvaluateModule(source, url);

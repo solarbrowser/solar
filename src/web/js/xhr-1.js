@@ -8,6 +8,8 @@
 // the loader can answer (the files of a page and its frames) is answered from it, which is the only way a request
 // can be synchronous; any other is sent with fetch, and only asynchronously.
 (function () {
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const load = __solarLoadText;
@@ -168,7 +170,7 @@
     let event;
     if (init && init.total !== undefined) event = new ProgressEvent(type, init);
     else event = new ProgressEvent(type, { lengthComputable: false, loaded: 0, total: 0 });
-    target.dispatchEvent(event);
+    target.dispatchEvent(trusted(event));
   };
 
   const encoder = new TextEncoder();
@@ -181,7 +183,7 @@
     if (s.timer) { clearTimeout(s.timer); s.timer = null; }
     s.state = DONE;
     if (!s.async && kind !== "abort") return;
-    self.dispatchEvent(new Event("readystatechange"));
+    self.dispatchEvent(trusted(new Event("readystatechange")));
     if (s.body !== null && s.upload) { fire(s.upload, kind); fire(s.upload, "loadend"); }
     fire(self, kind);
     fire(self, "loadend");
@@ -204,17 +206,17 @@
       s.responseUrl = s.url.replace(/#.*$/, "");
       if (s.async) {
         s.state = HEADERS_RECEIVED;
-        self.dispatchEvent(new Event("readystatechange"));
+        self.dispatchEvent(trusted(new Event("readystatechange")));
         if (s.id !== id) return;
         s.state = LOADING;
-        self.dispatchEvent(new Event("readystatechange"));
+        self.dispatchEvent(trusted(new Event("readystatechange")));
         fire(self, "progress", { lengthComputable: true, loaded: bytes.length, total: bytes.length });
         if (s.id !== id) return;
       }
       s.sendFlag = false;
       if (s.timer) { clearTimeout(s.timer); s.timer = null; }
       s.state = DONE;
-      self.dispatchEvent(new Event("readystatechange"));
+      self.dispatchEvent(trusted(new Event("readystatechange")));
       if (s.id !== id) return;
       if (s.async) {
         fire(self, "load", { lengthComputable: true, loaded: bytes.length, total: bytes.length });
@@ -331,7 +333,7 @@
       s.sendFlag = false; s.errorFlag = false; s.response = null; s.responseHeaders = null; s.status = 0; s.statusText = ""; s.text = ""; s.bytes = null; s.aborted = false;
       if (s.state !== OPENED) {
         s.state = OPENED;
-        this.dispatchEvent(new Event("readystatechange"));
+        this.dispatchEvent(trusted(new Event("readystatechange")));
       } else {
         s.state = OPENED;
       }

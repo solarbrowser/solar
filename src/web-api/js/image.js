@@ -3,6 +3,8 @@
 // (src/web-api/ImageLoad.cpp) and decoded by the canvas's natives (Skia); a document's own images are loaded by layout as before. canvas.js draws from what is kept here.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const natives = globalThis.__solarImageNatives || {};
@@ -39,7 +41,7 @@
     const waiters = s.waiters.splice(0);
     Promise.resolve().then(() => {
       if (generation !== s.generation) { for (const w of waiters) w.reject(new DOMException("The source image cannot be decoded.", "EncodingError")); return; }
-      el.dispatchEvent(new Event(result ? "load" : "error"));
+      el.dispatchEvent(trusted(new Event(result ? "load" : "error")));
       for (const w of waiters) (result ? w.resolve() : w.reject(new DOMException("The source image cannot be decoded.", "EncodingError")));
     });
   };

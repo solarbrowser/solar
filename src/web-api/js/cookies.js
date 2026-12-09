@@ -2,6 +2,8 @@
 // cookies the network sends, through __solarCookie. Without it (a worker, a program with no jar) what the window script has stays.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const native = globalThis.__solarCookie;
   delete globalThis.__solarCookie;
   if (typeof native !== "function" || typeof document === "undefined") return;
@@ -13,6 +15,7 @@
   };
   const read = () => native(address(), null, topOf());
   const write = (line) => native(address(), line, topOf());
+  let changed = () => {};
 
   Object.defineProperty(Document.prototype, "cookie", { get() { return read(); }, set(value) { write(String(value)); changed(); }, enumerable: true, configurable: true });
   if (!isSecureContext || typeof globalThis.CookieStore === "function") return;
@@ -166,7 +169,7 @@
   // Changes are looked for: after what this page writes, and every second for what the network or another page does, once someone listens.
   let seen = null, timer = 0;
   const snapshot = () => new Map(list().map((c) => [c.name, c.value]));
-  const changed = () => {
+  changed = () => {
     if (!seen) return;
     setTimeout(look, 0);
   };
@@ -176,7 +179,7 @@
     for (const [name, value] of now) if (seen.get(name) !== value) set.push({ name, value });
     for (const name of seen.keys()) if (!now.has(name)) gone.push({ name, value: undefined });
     seen = now;
-    if (set.length || gone.length) store.dispatchEvent(new CookieChangeEvent("change", { changed: set, deleted: gone }));
+    if (set.length || gone.length) store.dispatchEvent(trusted(new CookieChangeEvent("change", { changed: set, deleted: gone })));
   };
   const watch = () => {
     if (timer) return;

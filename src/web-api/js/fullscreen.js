@@ -3,13 +3,15 @@
 // the nearest that is done to a top layer. Escape leaves it.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const windowFullscreen = globalThis.__solarWindowFullscreen;
   delete globalThis.__solarWindowFullscreen;
   if (typeof Element !== "function" || typeof document === "undefined") return;
   const ATTRIBUTE = "data-solar-fullscreen";
   let current = null;
   const define = (target, name, descriptor) => Object.defineProperty(target, name, { configurable: true, enumerable: true, ...descriptor });
-  const fire = (target, names) => { for (const name of names) target.dispatchEvent(new Event(name, { bubbles: true })); };
+  const fire = (target, names) => { for (const name of names) target.dispatchEvent(trusted(new Event(name, { bubbles: true }))); };
   const tell = (element) => {
     fire(element, ["fullscreenchange", "webkitfullscreenchange"]);
     if (document !== element.ownerDocument) return;

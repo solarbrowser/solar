@@ -2,6 +2,8 @@
 // parsed as the specification says (lines, fields, the last event ID, retry); a connection that ends is made again after the retry time.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   if (typeof fetch !== "function") return;
@@ -54,9 +56,9 @@
     // The connection failed, or ended: told to the page, and made again unless the page closed it or the failure is for good.
     #fail(forever) {
       if (this.#state === CLOSED) return;
-      if (forever) { this.#state = CLOSED; this.dispatchEvent(new Event("error")); return; }
+      if (forever) { this.#state = CLOSED; this.dispatchEvent(trusted(new Event("error"))); return; }
       this.#state = CONNECTING;
-      this.dispatchEvent(new Event("error"));
+      this.dispatchEvent(trusted(new Event("error")));
       if (this.#state !== CONNECTING) return;
       this.#timer = setTimeout(() => { this.#timer = 0; if (this.#state === CONNECTING) this.#connect(); }, this.#retry);
     }
@@ -75,7 +77,7 @@
             return;
           }
           this.#state = OPEN;
-          this.dispatchEvent(new Event("open"));
+          this.dispatchEvent(trusted(new Event("open")));
           return this.#read(response.body.getReader(), controller);
         })
         .catch(() => { if (this.#state !== CLOSED && this.#controller === controller) this.#fail(false); });
@@ -91,7 +93,7 @@
         if (data.endsWith("\n")) data = data.slice(0, -1);
         const event = new MessageEvent(type || "message", { data, origin: new URL(this.#url).origin, lastEventId: this.#lastEventId });
         data = ""; type = ""; hasData = false;
-        if (this.#state === OPEN) this.dispatchEvent(event);
+        if (this.#state === OPEN) this.dispatchEvent(trusted(event));
       };
       const line = (text) => {
         if (text === "") return dispatch();

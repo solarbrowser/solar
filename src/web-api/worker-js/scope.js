@@ -3,6 +3,8 @@
 // page, in __solarWorkerPort.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const global = globalThis;
@@ -134,7 +136,7 @@
 
   // ---- Talking to the page ----
   // (A service worker's port is its own: serviceworker-scope.js, which comes after this, takes it.)
-  if (!info.serviceWorker) { delete global.__solarKvRead; delete global.__solarKvWrite; }
+  if (!info.serviceWorker) { delete global.__solarKvRead; delete global.__solarKvWrite; delete global.__solarMarkTrusted; }
   else { delete global.XMLHttpRequest; delete global.XMLHttpRequestEventTarget; delete global.XMLHttpRequestUpload; }
   if (info.serviceWorker) { global.__solarSwInfo = info; global.__solarSwTarget = target; global.__solarSwStop = close; }
   else port.onmessage = (e) => {
@@ -142,12 +144,12 @@
     if (e.data && typeof e.data === "object" && e.data.__solarSwReply !== undefined) { const call = swCalls.get(e.data.__solarSwReply); if (call) { swCalls.delete(e.data.__solarSwReply); call(e.data.result); } return; }
     const event = new MessageEvent("message", { data: e.data, ports: [...e.ports], origin: "", lastEventId: "", source: null });
     Object.defineProperty(event, "target", { value: global, configurable: true });
-    target.dispatchEvent(event);
+    target.dispatchEvent(trusted(event));
   };
   if (!info.serviceWorker) port.onmessageerror = () => {
     const event = new MessageEvent("messageerror", {});
     Object.defineProperty(event, "target", { value: global, configurable: true });
-    target.dispatchEvent(event);
+    target.dispatchEvent(trusted(event));
   };
   define("postMessage", function postMessage(message, transfer) {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present.");
@@ -198,6 +200,34 @@
     get hardwareConcurrency() { return info.hardwareConcurrency; }
     get onLine() { return info.onLine; }
     get webdriver() { return false; }
+    get deviceMemory() { return 8; }  // (as the page's navigator has it)
+  }
+  // The same as a page's (zz-browser-shape.js): a script that asks both is told one thing.
+  const chromeVersion = /Chrome\/(\d+)/.exec(info.userAgent), solarVersion = /Solar\/(\d+)/.exec(info.userAgent);
+  const brands = [{ brand: "Not_A Brand", version: "24" }];
+  if (chromeVersion) brands.push({ brand: "Chromium", version: chromeVersion[1] });
+  if (solarVersion) brands.push({ brand: "Solar", version: solarVersion[1] });
+  class NavigatorUAData {
+    get brands() { return brands.map((b) => ({ ...b })); }
+    get mobile() { return false; }
+    get platform() { return "Linux"; }
+    toJSON() { return { brands: this.brands, mobile: false, platform: "Linux" }; }
+    getHighEntropyValues(hints) {
+      if (!Array.isArray(hints)) return Promise.reject(new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence."));
+      const major = solarVersion ? solarVersion[1] : "1";
+      const all = { brands: this.brands, mobile: false, platform: "Linux", architecture: "x86", bitness: "64", model: "", platformVersion: "6.0.0", uaFullVersion: major + ".0.0.0", wow64: false,
+        fullVersionList: brands.map((b) => ({ brand: b.brand, version: b.version + ".0.0.0" })), formFactors: ["Desktop"] };
+      const out = { brands: all.brands, mobile: false, platform: "Linux" };
+      for (const hint of hints) if (hint in all) out[hint] = all[hint];
+      return Promise.resolve(out);
+    }
+  }
+  Object.defineProperty(NavigatorUAData.prototype, Symbol.toStringTag, { value: "NavigatorUAData", configurable: true });
+  // (Only where the page would have it: a secure context.)
+  if (location.protocol === "https:" || location.protocol === "file:" || location.protocol === "blob:" || location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+    define("NavigatorUAData", NavigatorUAData);
+    const uaData = new NavigatorUAData();
+    Object.defineProperty(WorkerNavigator.prototype, "userAgentData", { get: Object.getOwnPropertyDescriptor({ get userAgentData() { return uaData; } }, "userAgentData").get, enumerable: true, configurable: true });
   }
   Object.defineProperty(WorkerNavigator.prototype, Symbol.toStringTag, { value: "WorkerNavigator", configurable: true });
   define("WorkerNavigator", WorkerNavigator);
@@ -207,7 +237,7 @@
   define("crossOriginIsolated", false, true);
   define("reportError", function reportError(error) {
     const event = new ErrorEvent("error", { error, message: error && error.message ? String(error.message) : String(error), cancelable: true });
-    if (target.dispatchEvent(event)) console.error(error);
+    if (target.dispatchEvent(trusted(event))) console.error(error);
   }, true);
 
   // ---- What a window has that a worker has too ----

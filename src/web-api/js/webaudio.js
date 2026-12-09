@@ -3,6 +3,8 @@
 // callbacks: a ScriptProcessorNode's onaudioprocess and a source's onended, which are polled for here.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const audioN = globalThis.__solarAudio, decodeN = globalThis.__solarAudioDecode;
   delete globalThis.__solarAudio;
   delete globalThis.__solarAudioDecode;
@@ -503,7 +505,7 @@
       for (let c = 0; c < n.inChannels; ++c) { const f = new Float32Array(n.bufferSize); audioN(OP.ProcIn, s.id, n.id, c, f); input.push(f); }
       for (let c = 0; c < n.outChannels; ++c) output.push(new Float32Array(n.bufferSize));
       const event = new AudioProcessingEvent("audioprocess", { inputBuffer: AudioBuffer.make(input, s.rate), outputBuffer: AudioBuffer.make(output, s.rate), playbackTime: ctx.currentTime + n.bufferSize / s.rate });
-      try { node.dispatchEvent(event); } catch (e) { reportError(e); }
+      try { node.dispatchEvent(trusted(event)); } catch (e) { reportError(e); }
       // (What the callback left in the output buffer: it may have replaced a channel's array contents only, so the channels are read from the buffer.)
       const result = hidden.get(event.outputBuffer).channels;
       for (let c = 0; c < n.outChannels; ++c) audioN(OP.ProcOut, s.id, n.id, c, result[c]);
@@ -511,7 +513,7 @@
     }
     for (++i; i < list.length; ++i) {
       const node = hidden.get(ctx).nodes.get(list[i]);
-      if (node) { try { node.dispatchEvent(new Event("ended")); } catch (e) { reportError(e); } }
+      if (node) { try { node.dispatchEvent(trusted(new Event("ended"))); } catch (e) { reportError(e); } }
     }
   }
 
@@ -519,7 +521,7 @@
     const s = hidden.get(ctx);
     if (s.state === state) return;
     s.state = state;
-    queueMicrotask(() => ctx.dispatchEvent(new Event("statechange")));
+    queueMicrotask(() => ctx.dispatchEvent(trusted(new Event("statechange"))));
   };
 
   class AudioContext extends BaseAudioContext {
@@ -601,7 +603,7 @@
           const event = new Event("complete");
           event.renderedBuffer = buffer;
           resolve(buffer);
-          this.dispatchEvent(event);
+          this.dispatchEvent(trusted(event));
         };
         if (!scripted) {
           const tmp = []; for (let c = 0; c < Math.min(s.channels, 8); ++c) tmp.push(data[c]);

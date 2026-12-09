@@ -2,6 +2,8 @@
 // src/web-api/WebSocket.cpp), which tells what happens on it through one callback.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const open = globalThis.__solarSocketOpen;
@@ -84,14 +86,14 @@
         this.#state = OPEN;
         this.#protocol = a;
         this.#extensions = b;
-        this.dispatchEvent(new Event("open"));
+        this.dispatchEvent(trusted(new Event("open")));
       } else if (what === "message") {
         if (this.#state !== OPEN) return;
         let data = a;
         if (b) {
           if (this.#binaryType === "blob") data = new Blob([a]);
         }
-        this.dispatchEvent(new MessageEvent("message", { data, origin: new URL(this.#url).origin, lastEventId: "" }));
+        this.dispatchEvent(trusted(new MessageEvent("message", { data, origin: new URL(this.#url).origin, lastEventId: "" })));
       } else if (what === "close") {
         this.#finish(a, b, c, d);
       }
@@ -99,8 +101,8 @@
     #finish(clean, code, reason, error) {
       if (this.#state === CLOSED) return;
       this.#state = CLOSED;
-      if (!clean) this.dispatchEvent(new Event("error"));
-      this.dispatchEvent(new (CloseEventClass())("close", { wasClean: !!clean, code, reason }));
+      if (!clean) this.dispatchEvent(trusted(new Event("error")));
+      this.dispatchEvent(trusted(new (CloseEventClass())("close", { wasClean: !!clean, code, reason })));
     }
     get url() { return this.#url; }
     get readyState() { return this.#state; }

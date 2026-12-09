@@ -3,6 +3,8 @@
 // the sound are the program's, and tell what happened by a callback, which reads the state and the events.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const canPlayN = globalThis.__solarMediaCanPlay, openN = globalThis.__solarMediaOpen, controlN = globalThis.__solarMediaControl;
@@ -52,7 +54,7 @@
     }
     return s;
   };
-  const fire = (el, name) => Promise.resolve().then(() => el.dispatchEvent(new Event(name)));
+  const fire = (el, name) => Promise.resolve().then(() => el.dispatchEvent(trusted(new Event(name))));
   const stopTimer = (s) => { if (s.timer) { clearInterval(s.timer); s.timer = 0; } };
   const timeupdate = (el, s) => {
     const t = s.native ? s.native.currentTime : 0;

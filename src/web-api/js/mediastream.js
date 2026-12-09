@@ -3,6 +3,8 @@
 // Without the natives (the tests' programs) the stub of the window script stays: there are no devices.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const openCamera = globalThis.__solarCameraOpen, listCameras = globalThis.__solarCameraList, show = globalThis.__solarCameraShow, sizeOf = globalThis.__solarCameraSize, closeCamera = globalThis.__solarCameraClose;
   const openMicrophone = globalThis.__solarMicOpen, enableMicrophone = globalThis.__solarMicEnable;
   const canRecord = globalThis.__solarRecordCan, startRecording = globalThis.__solarRecordStart, record = globalThis.__solarRecord;
@@ -209,11 +211,11 @@
         this.#take(record(this.#number, 0));
         if (slice && (due -= step) <= 0) { due += slice; this.#deliver(); }
       }, step);
-      setTimeout(() => this.dispatchEvent(new Event("start")), 0);
+      setTimeout(() => this.dispatchEvent(trusted(new Event("start"))), 0);
     }
     #take(bytes) { if (bytes && bytes.byteLength) this.#pieces.push(bytes); }
     #blob() { const blob = new Blob(this.#pieces, { type: this.#type }); this.#pieces = []; return blob; }
-    #deliver(blob = this.#blob()) { this.dispatchEvent(new BlobEvent("dataavailable", { data: blob, timecode: Date.now() })); }
+    #deliver(blob = this.#blob()) { this.dispatchEvent(trusted(new BlobEvent("dataavailable", { data: blob, timecode: Date.now() }))); }
     stop() {
       if (this.#state === "inactive") return;
       clearInterval(this.#timer);
@@ -221,7 +223,7 @@
       this.#take(record(this.#number, 3));
       const blob = this.#blob();
       this.#type = this.#asked;
-      setTimeout(() => { this.#deliver(blob); this.dispatchEvent(new Event("stop")); }, 0);
+      setTimeout(() => { this.#deliver(blob); this.dispatchEvent(trusted(new Event("stop"))); }, 0);
     }
     pause() { this.#hold("paused", 1, "pause"); }
     resume() { this.#hold("recording", 2, "resume"); }
@@ -230,7 +232,7 @@
       if (this.#state === state) return;
       this.#state = state;
       record(this.#number, op);
-      setTimeout(() => this.dispatchEvent(new Event(name)), 0);
+      setTimeout(() => this.dispatchEvent(trusted(new Event(name))), 0);
     }
     requestData() {
       if (this.#state === "inactive") throw new DOMException("Failed to execute 'requestData' on 'MediaRecorder': The MediaRecorder's state is 'inactive'.", "InvalidStateError");
@@ -252,7 +254,7 @@
   for (const [proto, name] of [[media, "srcObject"], [media, "readyState"], [media, "paused"], [video, "videoWidth"], [video, "videoHeight"]]) was[name] = Object.getOwnPropertyDescriptor(proto, name);
   const wasPlay = media.play, wasPause = media.pause;
   const live = (element) => shown.get(element);
-  const fire = (element, type) => element.dispatchEvent(new Event(type));
+  const fire = (element, type) => element.dispatchEvent(trusted(new Event(type)));
   const detach = (element) => {
     const state = live(element);
     if (!state) return;
@@ -279,7 +281,7 @@
         state.size = [width, height];
         // (The element takes the size of its pictures.)
         show(this, state.number);
-        this.dispatchEvent(new Event("resize"));
+        this.dispatchEvent(trusted(new Event("resize")));
         if (first) {
           for (const type of ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"]) fire(this, type);
           if (this.autoplay) state.paused = false;

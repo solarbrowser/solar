@@ -3,6 +3,8 @@
 // takes time, and says so through updating and its events, which are told by the program's callback.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const createN = globalThis.__solarMseCreate, addN = globalThis.__solarMseAddBuffer, appendN = globalThis.__solarMseAppend;
   const bufferN = globalThis.__solarMseBuffer, sourceN = globalThis.__solarMseSource, canPlayN = globalThis.__solarMediaCanPlay;
   for (const n of ["Create", "AddBuffer", "Append", "Buffer", "Source"]) delete globalThis["__solarMse" + n];
@@ -79,7 +81,7 @@
       else throw new TypeError("Failed to execute 'appendBuffer' on 'SourceBuffer': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       if (!appendN(this.#id, bytes)) throw fail("QuotaExceededError", "The SourceBuffer is full, and cannot free space to append additional buffers.");
       this.#updating = true;
-      Promise.resolve().then(() => this.dispatchEvent(new Event("updatestart")));
+      Promise.resolve().then(() => this.dispatchEvent(trusted(new Event("updatestart"))));
     }
     abort() {
       this.#check();
@@ -87,7 +89,7 @@
       if (this.#updating) {
         bufferN(this.#id, "abort");
         this.#updating = false;
-        Promise.resolve().then(() => { this.dispatchEvent(new Event("abort")); this.dispatchEvent(new Event("updateend")); });
+        Promise.resolve().then(() => { this.dispatchEvent(trusted(new Event("abort"))); this.dispatchEvent(trusted(new Event("updateend"))); });
       }
       this.#winStart = 0;
       this.#winEnd = Infinity;
@@ -100,11 +102,11 @@
       if (!(end > start)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The end provided (" + end + ") is less than or equal to the start (" + start + ").");
       this.#updating = true;
       Promise.resolve().then(() => {
-        this.dispatchEvent(new Event("updatestart"));
+        this.dispatchEvent(trusted(new Event("updatestart")));
         bufferN(this.#id, "remove", start, end);
         this.#updating = false;
-        this.dispatchEvent(new Event("update"));
-        this.dispatchEvent(new Event("updateend"));
+        this.dispatchEvent(trusted(new Event("update")));
+        this.dispatchEvent(trusted(new Event("updateend")));
       });
     }
     changeType(type) {
@@ -120,13 +122,13 @@
       if (state.updating && !state.failed) return;
       this.#updating = false;
       if (state.failed) {
-        this.dispatchEvent(new Event("error"));
-        this.dispatchEvent(new Event("updateend"));
+        this.dispatchEvent(trusted(new Event("error")));
+        this.dispatchEvent(trusted(new Event("updateend")));
         this.#source._decodeError();
         return;
       }
-      this.dispatchEvent(new Event("update"));
-      this.dispatchEvent(new Event("updateend"));
+      this.dispatchEvent(trusted(new Event("update")));
+      this.dispatchEvent(trusted(new Event("updateend")));
       this.#source._grew(this.buffered);
     }
     _removed() { this.#removed = true; }
@@ -140,8 +142,8 @@
     get length() { return this.#items.length; }
     item(i) { return this.#items[i] || null; }
     [Symbol.iterator]() { return this.#items[Symbol.iterator](); }
-    _add(b) { this.#items.push(b); this.#expose(); this.dispatchEvent(new Event("addsourcebuffer")); }
-    _remove(b) { const at = this.#items.indexOf(b); if (at >= 0) this.#items.splice(at, 1); this.#expose(); this.dispatchEvent(new Event("removesourcebuffer")); }
+    _add(b) { this.#items.push(b); this.#expose(); this.dispatchEvent(trusted(new Event("addsourcebuffer"))); }
+    _remove(b) { const at = this.#items.indexOf(b); if (at >= 0) this.#items.splice(at, 1); this.#expose(); this.dispatchEvent(trusted(new Event("removesourcebuffer"))); }
     // (list[0] ... list[n]: accessors made once, since a property that is deleted from an event target is not safe to.)
     constructor() {
       super();
@@ -208,9 +210,9 @@
         sourceN(this.#id, "end");
       } else {
         sourceN(this.#id, "end");
-        if (this.#element) { this.#element.dispatchEvent(new Event("error")); }
+        if (this.#element) { this.#element.dispatchEvent(trusted(new Event("error"))); }
       }
-      Promise.resolve().then(() => this.dispatchEvent(new Event("sourceended")));
+      Promise.resolve().then(() => this.dispatchEvent(trusted(new Event("sourceended"))));
     }
     setLiveSeekableRange() {}
     clearLiveSeekableRange() {}
@@ -218,22 +220,22 @@
     _open(element) {
       this.#element = element;
       this.#state = "open";
-      Promise.resolve().then(() => this.dispatchEvent(new Event("sourceopen")));
+      Promise.resolve().then(() => this.dispatchEvent(trusted(new Event("sourceopen"))));
     }
     _closed() {
       if (this.#state === "closed") return;
       this.#state = "closed";
       this.#element = null;
-      Promise.resolve().then(() => this.dispatchEvent(new Event("sourceclose")));
+      Promise.resolve().then(() => this.dispatchEvent(trusted(new Event("sourceclose"))));
     }
-    _reopen() { this.#state = "open"; sourceN(this.#id, "reopen"); Promise.resolve().then(() => this.dispatchEvent(new Event("sourceopen"))); }
+    _reopen() { this.#state = "open"; sourceN(this.#id, "reopen"); Promise.resolve().then(() => this.dispatchEvent(trusted(new Event("sourceopen")))); }
     _grew(buffered) {
       // The duration grows with what is appended (when the page left it unset or short).
       let end = 0;
       for (let i = 0; i < buffered.length; i++) end = Math.max(end, buffered.end(i));
       if (this.#state === "open" && (Number.isNaN(this.#duration) || this.#duration < end)) { this.#duration = end; sourceN(this.#id, "duration", end); }
     }
-    _decodeError() { if (this.#element) this.#element.dispatchEvent(new Event("error")); }
+    _decodeError() { if (this.#element) this.#element.dispatchEvent(trusted(new Event("error"))); }
   }
   Object.defineProperty(MediaSource.prototype, Symbol.toStringTag, { value: "MediaSource", configurable: true });
   handler(MediaSource.prototype, ["sourceopen", "sourceended", "sourceclose"]);

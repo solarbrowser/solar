@@ -427,7 +427,7 @@ const char* const kFormScript = R"JS(
     }
     if (t instanceof HTMLInputElement) {
       const type = typeOf(t);
-      if (type === "checkbox" || type === "radio") { t.dispatchEvent(new Event("input", { bubbles: true, composed: true })); t.dispatchEvent(new Event("change", { bubbles: true })); }
+      if (type === "checkbox" || type === "radio") { t.dispatchEvent(trusted(new Event("input", { bubbles: true, composed: true }))); t.dispatchEvent(trusted(new Event("change", { bubbles: true }))); }
       else if (type === "submit" || type === "image") { const f = t.form; if (f && !disabledNow(t)) f.requestSubmit(t); }
       else if (type === "reset") { const f = t.form; if (f) f.reset(); }
       else if (type === "file") openPicker(t);
@@ -595,7 +595,7 @@ const char* const kFormScript = R"JS(
     const edited = stateOf(target);
     if (edited.committed === undefined) edited.committed = v;
     const st = stateOf(target); st.value = target instanceof HTMLInputElement ? sanitizeTyping(target, next) : next; st.dirty = true; st.start = st.end = Math.min(start + data.length, st.value.length);
-    target.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: data || null, inputType: kind === "backspace" ? "deleteContentBackward" : kind === "delete" ? "deleteContentForward" : "insertText" }));
+    target.dispatchEvent(trusted(new InputEvent("input", { bubbles: true, composed: true, data: data || null, inputType: kind === "backspace" ? "deleteContentBackward" : kind === "delete" ? "deleteContentForward" : "insertText" })));
     formChanged(target);
     return true;
   });
@@ -616,8 +616,8 @@ const char* const kFormScript = R"JS(
     } else options.forEach((x) => put(x, x === o));
     formChanged(sel);
     if (!options.some((x, i) => x.selected !== before[i])) return false;
-    sel.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    sel.dispatchEvent(trusted(new Event("input", { bubbles: true, composed: true })));
+    sel.dispatchEvent(trusted(new Event("change", { bubbles: true })));
     return true;
   });
   setHelper("historyGo", (delta) => (typeof globalThis.__solarHistoryStep === "function" ? globalThis.__solarHistoryStep(delta) : false));
@@ -979,7 +979,7 @@ const char* const kFormScript = R"JS(
     const st = stateOf(e), text = String(v);
     if (e.value === text) return false;
     st.value = text; st.dirty = true; formChanged(e);
-    e.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    e.dispatchEvent(trusted(new Event("input", { bubbles: true, composed: true })));
     return true;
   };
   // A range dragged: the thumb is at `fraction` of the way. `final` is the release, which is the change.
@@ -987,7 +987,7 @@ const char* const kFormScript = R"JS(
     if (!(e instanceof HTMLInputElement) || typeOf(e) !== "range" || disabledNow(e)) return false;
     const { lo, hi } = rangeBounds(e), st = stateOf(e);
     if (putValue(e, snapTo(e, lo + (hi - lo) * Math.min(1, Math.max(0, fraction))))) st.moved = true;
-    if (final && st.moved) { st.moved = false; e.dispatchEvent(new Event("change", { bubbles: true })); }
+    if (final && st.moved) { st.moved = false; e.dispatchEvent(trusted(new Event("change", { bubbles: true }))); }
     return true;
   });
   // Up and down (or left and right) on a range or a number field.
@@ -1003,7 +1003,7 @@ const char* const kFormScript = R"JS(
       if (e.hasAttribute("min") && v < parseFloat(e.min)) v = parseFloat(e.min);
       v = Number(v.toFixed(Math.max(decimals(step), decimals(cur), 0)));
     } else return false;
-    if (putValue(e, v)) e.dispatchEvent(new Event("change", { bubbles: true }));
+    if (putValue(e, v)) e.dispatchEvent(trusted(new Event("change", { bubbles: true })));
     return true;
   });
   // The arrow keys on a radio button: the one before or after in its group is checked.
@@ -1021,7 +1021,7 @@ const char* const kFormScript = R"JS(
     else if (target instanceof HTMLInputElement) { const s = stateOf(target), n = target.value.length; s.start = Math.min(a, n); s.end = Math.min(Math.max(b, s.start), n); s.direction = "none"; }
     formChanged(target);
   });
-  setHelper("change", (target) => { target.dispatchEvent(new Event("change", { bubbles: true })); });
+  setHelper("change", (target) => { target.dispatchEvent(trusted(new Event("change", { bubbles: true }))); });
   setHelper("formMeta", (target) => {
     const base = { disabled: false, readonly: false, checked: false, indeterminate: false, placeholder: "", label: "", value: "", start: 0, end: 0 };
     if (target instanceof HTMLInputElement) {
@@ -1054,7 +1054,6 @@ const char* const kFormScript = R"JS(
     return null;
   });
   delete globalThis.__solarSetHelper;
-  delete globalThis.__solarMarkTrusted;
   delete globalThis.__solarFormChanged;
   delete globalThis.__solarSubmitPost;
 })();

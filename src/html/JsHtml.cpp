@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <string>
 
+#include "solar/url/Origin.h"
 #include "solar/url/Parser.h"
 #include "solar/dom/CustomElements.h"
 #include "solar/net/UserAgent.h"
@@ -656,6 +657,11 @@ void Install(Host& host) {
   qe::DefineGlobalFunction(ctx, "__solarDelayLoad", [](Context& c, Value, qe::Args, Value) { return qe::FromBool(DelayDocumentLoad(dom::AssociatedDocument(c))); }, 0);
   qe::DefineGlobalFunction(ctx, "__solarResumeLoad", [](Context& c, Value, qe::Args, Value) { ResumeDocumentLoad(dom::AssociatedDocument(c)); return qe::Undefined(); }, 0);
   qe::DefineGlobalFunction(ctx, "__solarSetDocumentUrl", SetDocumentUrl, 1);
+  qe::DefineGlobalFunction(ctx, "__solarCreatorOrigin", [](Context& c, Value, qe::Args, Value) {
+    const dom::Document* own = dom::AssociatedDocument(c);
+    const std::optional<url::Url> address = own ? url::Parse(CreatorUrl(own)) : std::nullopt;
+    return qe::FromWtf8(c, address ? url::SerializeOrigin(*address) : std::string("null"));
+  }, 0);
   qe::DefineGlobalFunction(ctx, "__solarHistoryChanged", HistoryChanged, 4);
   qe::DefineGlobalFunction(ctx, "__solarStateBytes", StateBytes, 1);
   qe::DefineGlobalFunction(ctx, "__solarStateValue", StateValue, 1);
@@ -926,6 +932,8 @@ const char* const kWindowScript = R"JS(
   __solarSetWindow(target);
   const getDocument = __solarDocument;
   const setDocumentUrl = __solarSetDocumentUrl;
+  const creatorOrigin = __solarCreatorOrigin;
+  delete globalThis.__solarCreatorOrigin;
   const navigateTo = __solarNavigate;
   const reloadNow = __solarReload;
   delete globalThis.__solarReload;
@@ -938,7 +946,11 @@ const char* const kWindowScript = R"JS(
   const frameElement = __solarFrameElement;
   const childCount = __solarChildCount;
   const childWindow = __solarChildWindow;
-  setHelper("fireEvent", (target, type) => target.dispatchEvent(new Event(type)));
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
+  setHelper("fireEvent", (target, type) => target.dispatchEvent(trusted(new Event(type))));
+  // The events of a page's own life, for the program (Frames.cpp).
+  setHelper("firePage", (type) => (type === "DOMContentLoaded" ? document.dispatchEvent(trusted(new Event(type, { bubbles: true }))) : globalThis.dispatchEvent(trusted(new Event(type)))));
   // The error event of the window for an exception nothing caught, and the rejection events for a promise. An error
   // in a handler of the error event is not reported again, as that would never end.
   let reporting = false;
@@ -948,7 +960,7 @@ const char* const kWindowScript = R"JS(
       reporting = true;
       try {
         const event = new ErrorEvent("error", { message, filename, lineno, colno, error, cancelable: true });
-        target.dispatchEvent(event);
+        target.dispatchEvent(trusted(event));
         return event.defaultPrevented;
       } finally {
         reporting = false;
@@ -957,10 +969,10 @@ const char* const kWindowScript = R"JS(
   setHelper("reportRejection",
     (promise, reason, handled) => {
       const event = new PromiseRejectionEvent(handled ? "rejectionhandled" : "unhandledrejection", { promise, reason, cancelable: !handled });
-      target.dispatchEvent(event);
+      target.dispatchEvent(trusted(event));
       return event.defaultPrevented;
     });
-  setHelper("fireFocus", (target, type, related, bubbles) => target.dispatchEvent(new FocusEvent(type, { bubbles, composed: true, relatedTarget: related, view: globalThis })));
+  setHelper("fireFocus", (target, type, related, bubbles) => target.dispatchEvent(trusted(new FocusEvent(type, { bubbles, composed: true, relatedTarget: related, view: globalThis }))));
   // The constructors of elements that HTML names as functions: new Image(width, height), new Audio(src), new Option(text, value, defaultSelected, selected).
   const defineGlobal = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, enumerable: false, configurable: true });
   const Image = function Image(width, height) {
@@ -1084,7 +1096,7 @@ const char* const kWindowScript = R"JS(
     indexedFrames = count;
   });
   Object.defineProperty(globalThis, "opener", { value: null, writable: true, enumerable: true, configurable: true });
-  if (!("origin" in globalThis)) Object.defineProperty(globalThis, "origin", { get() { return location.origin; }, set(v) { Object.defineProperty(this, "origin", { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+  if (!("origin" in globalThis)) Object.defineProperty(globalThis, "origin", { get() { return location.protocol === "about:" ? creatorOrigin() : location.origin; }, set(v) { Object.defineProperty(this, "origin", { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
   Object.defineProperty(globalThis, "getSelection", { value: function getSelection() { return getDocument().getSelection(); }, writable: true, enumerable: true, configurable: true });
   // performance.now(), from the clock the page started on, and animation frames: there is no display to wait for,
   // so a frame is a 16 ms timer.
@@ -1481,7 +1493,7 @@ const char* const kStubScript = R"JS(
     Object.defineProperty(Document.prototype, "domain", { get() { return location.hostname; }, set(value) {}, enumerable: true, configurable: true });
   }
   if (!("isSecureContext" in globalThis)) {
-    Object.defineProperty(globalThis, "isSecureContext", { get() { return location.protocol === "https:" || location.protocol === "file:" || location.hostname === "localhost" || location.hostname === "127.0.0.1"; }, set: undefined, enumerable: true, configurable: true });
+    Object.defineProperty(globalThis, "isSecureContext", { get() { const at = location.protocol === "about:" && origin !== "null" ? new URL(origin) : location; return at.protocol === "https:" || at.protocol === "file:" || at.hostname === "localhost" || at.hostname === "127.0.0.1"; }, set: undefined, enumerable: true, configurable: true });
   }
   if (!("crossOriginIsolated" in globalThis)) Object.defineProperty(globalThis, "crossOriginIsolated", { value: false, enumerable: true, configurable: true });
   defineGlobal("CryptoKey", class CryptoKey { constructor() { illegal(); } });
@@ -1927,7 +1939,15 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   // And the Web APIs of src/web-api that are written in script.
   const auto webApiResult = host.Evaluate(webapi::Script(), "web-api.js");
   if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
+  host.Evaluate("delete globalThis.__solarMarkTrusted;", "web-api.js");  // (each of the program's scripts has taken it by now)
+  host.Evaluate(kHideEngineGlobalsScript, "web-api.js");
 }
+
+const char* const kHideEngineGlobalsScript = R"JS((() => {
+  const names = ["gc", "forceGC", "testWithTypedArrayConstructors", "buildString", "setImmediate", "clearImmediate", "global", "ShadowRealm", "TypedArray", "GeneratorFunction",
+                 "AsyncGeneratorFunction", "AsyncGeneratorPrototype", "AsyncIteratorPrototype"];
+  for (const name of names.concat(Object.getOwnPropertyNames(globalThis).filter((n) => n.startsWith("@@")))) delete globalThis[name];
+})();)JS";
 
 void InstallWindow(Quanta::Embed::Runtime& runtime, dom::Document* document) { InstallWindowOn(runtime, document, nullptr, nullptr); }
 void InstallWindow(Quanta::Embed::Realm& realm, dom::Document* document, Quanta::Object* reuseProxy) {

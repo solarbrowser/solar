@@ -98,6 +98,19 @@ std::string Resolve(const std::string& relative, const std::string& base) {
 
 std::string DocumentBaseUrl(const dom::Document* document) { return BaseOf(document); }
 
+std::string CreatorUrl(const dom::Document* document) {
+  while (document->url.starts_with("about:") && document->frameElement && document->frameElement->nodeDocument && document->frameElement->nodeDocument != document) {
+    if (const dom::Attr* sandbox = document->frameElement->FindAttribute("", "sandbox")) {
+      std::string tokens = sandbox->value;
+      for (char& c : tokens) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 0x20) : c;
+      if (tokens.find("allow-same-origin") == std::string::npos) return "about:blank";
+    }
+    document = document->frameElement->nodeDocument;
+  }
+  if (document->url.starts_with("about:") && !document->inheritedBase.empty()) return document->inheritedBase;
+  return document->url;
+}
+
 std::optional<std::string> LoadResource(const std::string& url) {
   if (url.starts_with("blob:")) {
     if (auto blob = web::LookupBlobUrl(url)) return *blob->data;
@@ -435,7 +448,8 @@ std::optional<FrameContext> MakeContext(dom::Element* iframe, const std::string&
     InstallWindow(*realm, document, reuseProxy);
   });
   if (!document) return std::nullopt;
-  g_environment->SetRealmUrl(realm, url);
+  // (An about: frame asks the network as the document that made it, not as the page at the top.)
+  g_environment->SetRealmUrl(realm, CreatorUrl(document));
   // The frame's browsing context has the name its iframe gives it, so window.name says it (a page looks itself up by it in its parent's frames).
   if (const dom::Attr* name = iframe->FindAttribute("", "name"); name && !name->value.empty()) {
     std::string quoted = "name = \"";
@@ -1068,15 +1082,30 @@ bool LoadPageStreaming(Quanta::Embed::Realm& realm, dom::Document* document, std
 
 namespace {
 
+// DOMContentLoaded or load, as the browser's own event, and what its listeners queued after it.
+void FirePage(Quanta::Embed::Realm& realm, const char* type) {
+  RunAs(realm, [&] {
+    Context& ctx = realm.GetContext();
+    Object* holder = dom::RealmHolder(ctx);
+    if (!holder) return;
+    Value fire = qe::Get(ctx, qe::FromObject(holder), "firePage");
+    if (!qe::IsCallable(fire)) return;
+    Value argument = qe::FromUtf8(ctx, type);
+    qe::Call(ctx, fire, qe::Undefined(), qe::Args(&argument, 1));
+    if (qe::HasException(ctx)) ctx.clear_exception();
+  });
+  realm.Evaluate("", "page");
+}
+
 // The end of parsing: the document is interactive, DOMContentLoaded, and load once the frames in it have loaded.
 void CompleteLoad(Quanta::Embed::Realm& realm, dom::Document* document, bool notifyFrame) {
   document->readyState = "interactive";
-  realm.Evaluate("document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }))", "page");
+  FirePage(realm, "DOMContentLoaded");
   // The autofocus candidate: the first element with the attribute takes the focus when nothing else has it (and a frame's, only if its page is the one in front).
   realm.Evaluate("{ const e = window === window.top ? document.querySelector('[autofocus]') : null; if (e && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) e.focus(); }", "page");
   const auto finish = [&realm, document, notifyFrame] {
     document->readyState = "complete";
-    realm.Evaluate("window.dispatchEvent(new Event('load'))", "page");
+    FirePage(realm, "load");
     // The load of a frame is done when its page's is.
     if (notifyFrame) {
       if (dom::Element* iframe = document->frameElement; iframe && iframe->contentDocument == document) FrameFinished(iframe, true);

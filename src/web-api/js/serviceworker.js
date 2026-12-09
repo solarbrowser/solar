@@ -5,6 +5,8 @@
 // idle, and does not outlive its page (the next page starts the worker again from the source that was kept); push, sync and navigation preload are stubs.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const create = globalThis.__solarWorkerCreate, start = globalThis.__solarWorkerStart, terminate = globalThis.__solarWorkerTerminate;
@@ -107,7 +109,7 @@
   const setState = (w, state) => {
     w.state = state;
     try { if (w.port) w.port.postMessage({ t: "state", state }); } catch (e) { /* (gone) */ }
-    w.object.dispatchEvent(new Event("statechange"));
+    w.object.dispatchEvent(trusted(new Event("statechange")));
   };
   // A worker for the registration: made from its source, or (`existing`) one that is already running, which has kept running since an earlier page. Either way this page
   // gives it a port of its own, and says who it is.
@@ -179,7 +181,7 @@
     announce(old);
     announce(w);
     if (tellControlled) tellControlled(!!w);
-    containerObject.dispatchEvent(new Event("controllerchange"));
+    containerObject.dispatchEvent(trusted(new Event("controllerchange")));
   };
 
   // ---- Lifecycle ----
@@ -187,7 +189,7 @@
     reg.installing = w;
     setState(w, "installing");
     // (After register() has answered: a page listens for it once it has the registration.)
-    setTimeout(() => reg.object.dispatchEvent(new Event("updatefound")), 0);
+    setTimeout(() => reg.object.dispatchEvent(trusted(new Event("updatefound"))), 0);
     const done = await step(w, "install");
     if (reg.installing === w) reg.installing = null;
     if (!done.ok || w.gone) { retire(w); return; }
@@ -242,7 +244,7 @@
       case "done": { const f = w.waiters.get(m.step); if (f) { w.waiters.delete(m.step); f(m); } break; }
       case "fetch-result": { const f = w.fetches.get(m.id); if (f) { w.fetches.delete(m.id); f.resolve(m); } break; }
       case "client-message":
-        if (m.to === clientIdOf()) containerObject.dispatchEvent(new MessageEvent("message", { data: m.data, origin, source: w.object, ports: [...(e.ports || [])] }));
+        if (m.to === clientIdOf()) containerObject.dispatchEvent(trusted(new MessageEvent("message", { data: m.data, origin, source: w.object, ports: [...(e.ports || [])] })));
         break;
       case "skipWaiting":
         w.skip = true;

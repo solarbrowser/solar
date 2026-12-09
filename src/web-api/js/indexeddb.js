@@ -1,6 +1,8 @@
 // IndexedDB 3.0 (https://w3c.github.io/IndexedDB/): the databases are kept in memory, for as long as the page is.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   const DOMEx = globalThis.DOMException;
   const fail = (name, message) => new DOMEx(message, name);
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -427,7 +429,7 @@
     let stopped = false;
     const stop = first.stopPropagation.bind(first);
     first.stopPropagation = () => { stopped = true; stop(); };
-    request.dispatchEvent(first);
+    request.dispatchEvent(trusted(first));
     if (first.defaultPrevented) prevented = true;
     if (bubbles && !stopped && tx) {
       for (const target of [tx, tx.db]) {
@@ -436,7 +438,7 @@
         const s = e.stopPropagation.bind(e);
         let again = false;
         e.stopPropagation = () => { again = true; s(); };
-        target.dispatchEvent(e);
+        target.dispatchEvent(trusted(e));
         if (e.defaultPrevented) prevented = true;
         if (again) break;
       }
@@ -545,7 +547,7 @@
       if (this.#mode !== "readonly") persist(this.#db._def);
       // (The upgrade is over before it is told: what listens for it may open transactions.)
       if (this.#mode === "versionchange") this.#db._upgrading = false;
-      this.dispatchEvent(new Event("complete"));
+      this.dispatchEvent(trusted(new Event("complete")));
       this.#db._transactionDone(this);
       if (this.#open) this.#open(true);
     }
@@ -570,9 +572,9 @@
       task(() => {
         this.#finished = true;
         if (this.#mode === "versionchange") this.#db._upgrading = false;
-        this.dispatchEvent(new Event("abort", { bubbles: true }));
+        this.dispatchEvent(trusted(new Event("abort", { bubbles: true })));
         const bubble = new Event("abort", { bubbles: true });
-        this.#db.dispatchEvent(bubble);
+        this.#db.dispatchEvent(trusted(bubble));
         this.#db._transactionDone(this);
         if (this.#open) this.#open(false);
       });
@@ -1223,7 +1225,7 @@
         if (!def) { finish(); return; }
         const open = [...def.connections].filter((c) => !c._closed);
         for (const c of open) {
-          if (!c._closed) c.dispatchEvent(new IDBVersionChangeEvent("versionchange", { oldVersion: def.version, newVersion: null }));
+          if (!c._closed) c.dispatchEvent(trusted(new IDBVersionChangeEvent("versionchange", { oldVersion: def.version, newVersion: null })));
         }
         const still = [...def.connections].filter((c) => !c._closed);
         if (still.length) fireOn(request, "blocked", null, false, false, { oldVersion: def.version, newVersion: null });
@@ -1273,7 +1275,7 @@
     const oldVersion = def.version;
     const others = [...def.connections].filter((c) => c !== connection && !c._closed);
     for (const c of others) {
-      if (!c._closed) c.dispatchEvent(new IDBVersionChangeEvent("versionchange", { oldVersion, newVersion: version }));
+      if (!c._closed) c.dispatchEvent(trusted(new IDBVersionChangeEvent("versionchange", { oldVersion, newVersion: version })));
     }
     const start = () => {
       if (connection._closed) { failWith(fail("AbortError", "The connection was closed.")); return; }
@@ -1296,7 +1298,7 @@
       connection._upgrading = true;
       IDBRequest._set(request, { done: true, result: connection, error: null, transaction: tx });
       const event = new IDBVersionChangeEvent("upgradeneeded", { oldVersion, newVersion: version });
-      request.dispatchEvent(event);
+      request.dispatchEvent(trusted(event));
       // (An error that came out of the handler aborts the transaction; the transaction goes on when it has returned.)
     };
     const stillOpen = [...def.connections].filter((c) => c !== connection && !c._closed);

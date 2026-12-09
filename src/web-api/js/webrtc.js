@@ -4,6 +4,8 @@
 // RTCPeerConnection. What is left for the real thing: ICE, DTLS, SRTP, SCTP, and the media of tracks.
 (() => {
   "use strict";
+  const markTrusted = globalThis.__solarMarkTrusted;  // (an event the program makes is the browser's own: isTrusted)
+  const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   if (typeof globalThis.RTCPeerConnection === "function") return;
 
   const handler = (proto, names) => {
@@ -128,18 +130,18 @@
       const sdp = description && description.sdp ? description.sdp : SDP(type);
       this.#local = new RTCSessionDescription({ type, sdp });
       this.#signaling = type === "offer" ? "have-local-offer" : type === "rollback" ? "stable" : "stable";
-      this.dispatchEvent(new Event("signalingstatechange"));
+      this.dispatchEvent(trusted(new Event("signalingstatechange")));
       if (this.#gathering === "new") {
         // Nothing to gather: it starts, and it is done, with the one candidate that is none.
         setTimeout(() => {
           if (this.#closed) return;
           this.#gathering = "gathering";
-          this.dispatchEvent(new Event("icegatheringstatechange"));
+          this.dispatchEvent(trusted(new Event("icegatheringstatechange")));
           setTimeout(() => {
             if (this.#closed) return;
-            this.dispatchEvent(new RTCPeerConnectionIceEvent("icecandidate", { candidate: null }));
+            this.dispatchEvent(trusted(new RTCPeerConnectionIceEvent("icecandidate", { candidate: null })));
             this.#gathering = "complete";
-            this.dispatchEvent(new Event("icegatheringstatechange"));
+            this.dispatchEvent(trusted(new Event("icegatheringstatechange")));
           }, 0);
         }, 0);
       }
@@ -149,7 +151,7 @@
       if (!description || !description.type) throw new TypeError("Failed to execute 'setRemoteDescription' on 'RTCPeerConnection': Failed to read the 'type' property from 'RTCSessionDescriptionInit': Required member is undefined.");
       this.#remote = new RTCSessionDescription(description);
       this.#signaling = description.type === "offer" ? "have-remote-offer" : "stable";
-      this.dispatchEvent(new Event("signalingstatechange"));
+      this.dispatchEvent(trusted(new Event("signalingstatechange")));
     }
     async addIceCandidate() { this.#check("addIceCandidate"); }
     createDataChannel(label, init) {
