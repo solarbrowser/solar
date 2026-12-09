@@ -324,7 +324,10 @@ std::string CssDeclarations::ValueOf(const std::string& given) const {
       std::optional<bool> important;
       return ShorthandValue(leaves, *definition, important).value_or("");
     }
-    return ResolvedValue(*computedContext(), computedElement(), name, computedPseudo());
+    std::string resolved = ResolvedValue(*computedContext(), computedElement(), name, computedPseudo());
+    // (The property's initial value is "depends on user agent" in the specification: what a browser says is the font it has, the standard font of the browsers on Linux and Windows.)
+    if (name == "font-family" && resolved == "depends on user agent") resolved = "\"Times New Roman\"";
+    return resolved;
   }
   if (definition && IsShorthandProperty(*definition)) {
     std::optional<bool> important;

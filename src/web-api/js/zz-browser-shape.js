@@ -47,9 +47,11 @@
     }
   }
   Object.defineProperty(NavigatorUAData.prototype, Symbol.toStringTag, { value: "NavigatorUAData", configurable: true });
-  Object.defineProperty(globalThis, "NavigatorUAData", { value: NavigatorUAData, writable: true, enumerable: false, configurable: true });
-  const uaData = new NavigatorUAData();
-  Object.defineProperty(proto, "userAgentData", { get: Object.getOwnPropertyDescriptor({ get userAgentData() { return uaData; } }, "userAgentData").get, enumerable: true, configurable: true });
+  if (isSecureContext) {
+    Object.defineProperty(globalThis, "NavigatorUAData", { value: NavigatorUAData, writable: true, enumerable: false, configurable: true });
+    const uaData = new NavigatorUAData();
+    Object.defineProperty(proto, "userAgentData", { get: Object.getOwnPropertyDescriptor({ get userAgentData() { return uaData; } }, "userAgentData").get, enumerable: true, configurable: true });
+  }
   if (!("getBattery" in proto)) {
     Object.defineProperty(proto, "getBattery", { value: function getBattery() {
       return Promise.resolve(Object.assign(new EventTarget(), { charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1, onchargingchange: null, onchargingtimechange: null, ondischargingtimechange: null, onlevelchange: null }));
