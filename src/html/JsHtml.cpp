@@ -1115,7 +1115,28 @@ const char* const kWindowScript = R"JS(
     class PerformanceMeasure extends PerformanceEntry {
       constructor(name, startTime, duration, detail) { super(name, "measure", startTime, duration); this.detail = detail === undefined ? null : detail; }
     }
+    const entryListKey = Symbol("entry list");
+    class PerformanceObserverEntryList {
+      #entries;
+      constructor(batch, key) { if (key !== entryListKey) throw new TypeError("Illegal constructor"); this.#entries = batch; }
+      getEntries() { return this.#entries.slice(); }
+      getEntriesByType(type) { return this.#entries.filter((e) => e.entryType === String(type)); }
+      getEntriesByName(name, type) { return this.#entries.filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type))); }
+    }
+    class EventCounts extends Map {}
+    class PerformanceNavigation {
+      constructor() { throw new TypeError("Illegal constructor"); }
+      get type() { return 0; }
+      get redirectCount() { return 0; }
+      toJSON() { return { type: 0, redirectCount: 0 }; }
+    }
+    for (const [name, value] of Object.entries({ TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 })) {
+      Object.defineProperty(PerformanceNavigation, name, { value, enumerable: true });
+      Object.defineProperty(PerformanceNavigation.prototype, name, { value, enumerable: true });
+    }
+    const navigationObject = Object.create(PerformanceNavigation.prototype);
     const entries = [];
+    const eventCounts = new EventCounts();
     const observers = new Set();
     let flushing = false;
     const note = (entry) => {
@@ -1132,8 +1153,39 @@ const char* const kWindowScript = R"JS(
                         "requestStart", "responseStart", "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]) {
       timing[name] = name === "unloadEventStart" || name === "unloadEventEnd" || name === "redirectStart" || name === "redirectEnd" || name === "secureConnectionStart" ? 0 : timeOrigin;
     }
+    // (The page's process starts after the response is in: the network's own times are a few milliseconds before the first script, in the order a connection has them; the document's come as they happen.)
+    for (const [name, at] of [["fetchStart", 1], ["domainLookupStart", 1], ["domainLookupEnd", 1], ["connectStart", 1], ["connectEnd", 1], ["requestStart", 2], ["responseStart", 3], ["responseEnd", 4], ["domLoading", 4]]) timing[name] = timeOrigin + at;
+    if (getDocument().URL.startsWith("https:")) timing.secureConnectionStart = timeOrigin + 1;
+    for (const name of ["domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]) timing[name] = 0;
     timing.toJSON = () => ({ ...timing });
-    const navigationEntry = Object.assign(new PerformanceEntry(getDocument().URL, "navigation", 0, 0), { initiatorType: "navigation", type: "navigate", redirectCount: 0, transferSize: 0, encodedBodySize: 0, decodedBodySize: 0, nextHopProtocol: "h2", responseStart: 0, requestStart: 0, domInteractive: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0 });
+    const relative = (name) => (timing[name] ? Math.max(0, timing[name] - timeOrigin) : 0);
+    let documentBytes = 0;
+    const navigationEntry = Object.assign(new PerformanceEntry(getDocument().URL, "navigation", 0, 0), { initiatorType: "navigation", type: "navigate", redirectCount: 0, nextHopProtocol: getDocument().URL.startsWith("https:") ? "h2" : "http/1.1",
+      renderBlockingStatus: "non-blocking", responseStatus: 200, deliveryType: "", contentType: "text/html", workerStart: 0, activationStart: 0, criticalCHRestart: 0, serverTiming: [], notRestoredReasons: null });
+    for (const [field, source] of [["redirectStart", "redirectStart"], ["redirectEnd", "redirectEnd"], ["fetchStart", "fetchStart"], ["domainLookupStart", "domainLookupStart"], ["domainLookupEnd", "domainLookupEnd"], ["connectStart", "connectStart"],
+                                   ["connectEnd", "connectEnd"], ["secureConnectionStart", "secureConnectionStart"], ["requestStart", "requestStart"], ["responseStart", "responseStart"], ["responseEnd", "responseEnd"], ["unloadEventStart", "unloadEventStart"],
+                                   ["unloadEventEnd", "unloadEventEnd"], ["domInteractive", "domInteractive"], ["domContentLoadedEventStart", "domContentLoadedEventStart"], ["domContentLoadedEventEnd", "domContentLoadedEventEnd"],
+                                   ["domComplete", "domComplete"], ["loadEventStart", "loadEventStart"], ["loadEventEnd", "loadEventEnd"]]) {
+      Object.defineProperty(navigationEntry, field, { get() { return relative(source); }, enumerable: true, configurable: true });
+    }
+    for (const [field, get] of [["duration", () => relative("loadEventEnd")], ["transferSize", () => (documentBytes ? documentBytes + 300 : 0)], ["encodedBodySize", () => documentBytes], ["decodedBodySize", () => documentBytes]]) {
+      Object.defineProperty(navigationEntry, field, { get, enumerable: true, configurable: true });
+    }
+    {
+      // The document's own times, stamped as its events happen.
+      const doc = getDocument();
+      const stamp = (name) => { if (!timing[name]) timing[name] = Date.now(); };
+      const measured = () => { try { documentBytes = doc.documentElement.outerHTML.length; } catch (e) {} };
+      const complete = () => { measured(); stamp("domComplete"); };
+      if (doc.readyState === "loading") {
+        doc.addEventListener("readystatechange", () => { if (doc.readyState === "interactive") stamp("domInteractive"); else if (doc.readyState === "complete") complete(); }, true);
+        doc.addEventListener("DOMContentLoaded", () => { stamp("domInteractive"); stamp("domContentLoadedEventStart"); setTimeout(() => stamp("domContentLoadedEventEnd"), 0); }, true);
+      } else {
+        for (const name of ["domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd"]) stamp(name);
+        if (doc.readyState === "complete") complete();
+      }
+      try { globalThis.addEventListener("load", () => { complete(); stamp("loadEventStart"); setTimeout(() => stamp("loadEventEnd"), 0); }, true); } catch (e) {}
+    }
     const timeFor = (value) => {
       if (value === undefined) return now();
       if (typeof value === "number") return value;
@@ -1158,12 +1210,83 @@ const char* const kWindowScript = R"JS(
       if (globalThis.PerformanceResourceTiming) Object.setPrototypeOf(entry, globalThis.PerformanceResourceTiming.prototype);
       note(entry);
     }, enumerable: false, configurable: true });
+    {
+      // Paint Timing and Largest Contentful Paint: there is a frame once the document has been parsed, and its first content paints when there is some (text, a picture, a canvas...).
+      const doc = getDocument();
+      const hasContent = () => {
+        const body = doc.body;
+        if (!body) return false;
+        if (body.querySelector("img, svg, canvas, video, picture, input, button, iframe")) return true;
+        try {
+          const walker = doc.createTreeWalker(body, 4);
+          for (let node, seen = 0; (node = walker.nextNode()) && seen < 4000; seen++) {
+            const parent = node.parentElement;
+            if (parent && /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(parent.tagName)) continue;
+            if (node.data.trim()) return true;
+          }
+        } catch (e) { return true; }
+        return false;
+      };
+      const largest = () => {
+        let best = null, area = 0;
+        const body = doc.body;
+        if (!body) return null;
+        for (const element of body.querySelectorAll("img, video, svg, canvas, h1, h2, h3, p, a, li, td, span, div")) {
+          if (element.children.length && !/^(IMG|VIDEO|SVG|CANVAS)$/i.test(element.tagName)) continue;
+          if (!/^(IMG|VIDEO|SVG|CANVAS)$/i.test(element.tagName) && !element.textContent.trim()) continue;
+          const box = element.getBoundingClientRect();
+          const visible = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0)) * Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0));
+          if (visible > area) { area = visible; best = element; }
+        }
+        return best ? { element: best, size: Math.round(area) } : null;
+      };
+      let painted = false, contentful = false, frames = 0;
+      const frame = () => {
+        const at = now();
+        if (!painted) {
+          painted = true;
+          const first = Object.assign(new PerformanceEntry("first-paint", "paint", at, 0), {});
+          if (globalThis.PerformancePaintTiming) Object.setPrototypeOf(first, globalThis.PerformancePaintTiming.prototype);
+          note(first);
+        }
+        if (!contentful && hasContent()) {
+          contentful = true;
+          const first = new PerformanceEntry("first-contentful-paint", "paint", at, 0);
+          if (globalThis.PerformancePaintTiming) Object.setPrototypeOf(first, globalThis.PerformancePaintTiming.prototype);
+          note(first);
+          const candidate = largest();
+          if (candidate) {
+            const element = candidate.element;
+            const lcp = Object.assign(new PerformanceEntry("", "largest-contentful-paint", at, 0), { renderTime: at, loadTime: 0, size: candidate.size, id: element.id || "", url: element.currentSrc || element.src || "", element });
+            if (globalThis.LargestContentfulPaint) Object.setPrototypeOf(lcp, globalThis.LargestContentfulPaint.prototype);
+            note(lcp);
+          }
+        }
+        if (!contentful && ++frames < 300) requestAnimationFrame(frame);
+      };
+      const start = () => requestAnimationFrame(frame);
+      if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true }); else queueMicrotask(start);
+      // The first input: the first press of a key or a button of the pointer, as the page was told of it.
+      let firstInput = false;
+      for (const type of ["pointerdown", "keydown", "mousedown"]) {
+        globalThis.addEventListener(type, (event) => {
+          if (firstInput || !event.isTrusted) return;
+          firstInput = true;
+          const entry = Object.assign(new PerformanceEntry(event.type, "first-input", event.timeStamp, 8), { processingStart: now(), processingEnd: now(), cancelable: event.cancelable, interactionId: 0, target: event.target });
+          if (globalThis.PerformanceEventTiming) Object.setPrototypeOf(entry, globalThis.PerformanceEventTiming.prototype);
+          note(entry);
+        }, true);
+      }
+    }
+    let resourceBufferFull = null;
     class Performance extends EventTarget {
       get timeOrigin() { return timeOrigin; }
       get timing() { return timing; }
-      get navigation() { return { type: 0, redirectCount: 0 }; }
+      get navigation() { return navigationObject; }
+      get onresourcetimingbufferfull() { return resourceBufferFull; }
+      set onresourcetimingbufferfull(handler) { resourceBufferFull = typeof handler === "function" ? handler : null; }
       get memory() { return { jsHeapSizeLimit: 2172649472, totalJSHeapSize: 20000000, usedJSHeapSize: 16000000 }; }
-      get eventCounts() { return new Map(); }
+      get eventCounts() { return eventCounts; }
       now() { return now(); }
       mark(name, options) { const mark = new PerformanceMark(name, options); note(mark); return mark; }
       measure(name, startOrOptions, end) {
@@ -1194,7 +1317,7 @@ const char* const kWindowScript = R"JS(
       constructor(callback) { this.callback = callback; this.types = new Set(); this.queue = []; }
       observe(options = {}) {
         const types = options.entryTypes || (options.type ? [options.type] : []);
-        for (const type of types) this.types.add(type);
+        for (const type of types) if (PerformanceObserver.supportedEntryTypes.includes(type)) this.types.add(type);
         observers.add(this);
         if (options.buffered) {
           for (const entry of entries) if (this.types.has(entry.entryType)) this.queue.push(entry);
@@ -1202,12 +1325,12 @@ const char* const kWindowScript = R"JS(
         }
         if (this.queue.length) queueMicrotask(() => this.flush());
       }
-      flush() { const batch = this.queue.splice(0); if (batch.length && observers.has(this)) this.callback({ getEntries: () => batch, getEntriesByType: (t) => batch.filter((e) => e.entryType === t), getEntriesByName: (n) => batch.filter((e) => e.name === n) }, this); }
+      flush() { const batch = this.queue.splice(0); if (batch.length && observers.has(this)) this.callback(new PerformanceObserverEntryList(batch, entryListKey), this); }
       disconnect() { observers.delete(this); this.queue = []; }
       takeRecords() { return this.queue.splice(0); }
-      static get supportedEntryTypes() { return ["mark", "measure", "navigation", "resource"]; }
+      static get supportedEntryTypes() { return ["element", "first-input", "largest-contentful-paint", "layout-shift", "longtask", "mark", "measure", "navigation", "paint", "resource", "visibility-state"]; }
     }
-    for (const [name, value] of [["PerformanceEntry", PerformanceEntry], ["PerformanceMark", PerformanceMark], ["PerformanceMeasure", PerformanceMeasure], ["Performance", Performance], ["PerformanceObserver", PerformanceObserver]]) {
+    for (const [name, value] of [["PerformanceEntry", PerformanceEntry], ["PerformanceMark", PerformanceMark], ["PerformanceMeasure", PerformanceMeasure], ["Performance", Performance], ["PerformanceObserver", PerformanceObserver], ["PerformanceObserverEntryList", PerformanceObserverEntryList], ["EventCounts", EventCounts], ["PerformanceNavigation", PerformanceNavigation]]) {
       Object.defineProperty(globalThis, name, { value, writable: true, enumerable: false, configurable: true });
     }
     Object.defineProperty(globalThis, "performance", { value: new Performance(), writable: true, enumerable: true, configurable: true });
@@ -1364,6 +1487,7 @@ const char* const kStubScript = R"JS(
     }
     // The second extends the first, as the specification has it.
     if (!(PerformanceNavigationTiming.prototype instanceof PerformanceResourceTiming)) Object.setPrototypeOf(PerformanceNavigationTiming.prototype, PerformanceResourceTiming.prototype);
+    { const navigation = performance.getEntriesByType("navigation")[0]; if (navigation) Object.setPrototypeOf(navigation, PerformanceNavigationTiming.prototype); }
   }
   defineGlobal("PerformanceTiming", class PerformanceTiming { constructor() { illegal(); } });
 
@@ -1525,7 +1649,7 @@ const char* const kStubScript = R"JS(
     define(globalThis, "MediaError", MediaError);
   }
   if (typeof PerformanceEntry === "function") {
-    for (const name of ["PerformancePaintTiming", "PerformanceLongTaskTiming", "PerformanceElementTiming", "LargestContentfulPaint", "LayoutShift"]) {
+    for (const name of ["PerformancePaintTiming", "PerformanceLongTaskTiming", "PerformanceElementTiming", "LargestContentfulPaint", "LayoutShift", "PerformanceEventTiming", "PerformanceServerTiming", "TaskAttributionTiming"]) {
       defineGlobal(name, class extends PerformanceEntry { constructor() { super(); illegal(); } });
       Object.defineProperty(globalThis[name], "name", { value: name, configurable: true });
     }
