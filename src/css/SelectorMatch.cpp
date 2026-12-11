@@ -93,6 +93,14 @@ bool IsCaseInsensitiveAttribute(const std::string& name) {
   return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
 }
 
+// An attribute of the browser's own (data-solar-*), from the view selectors are matched in.
+const dom::Attr* StateAttribute(const Element* element, std::string_view name) {
+  for (const dom::Attr* attribute : element->AttributesInView()) {
+    if (attribute->namespaceUri.empty() && attribute->localName == name) return attribute;
+  }
+  return nullptr;
+}
+
 bool MatchesAttribute(const SimpleSelector& selector, const Element* element) {
   const bool html = InHtmlDocument(element);
   const std::string name = html ? LowerAscii(selector.name) : selector.name;
@@ -307,10 +315,10 @@ bool MatchesPseudo(PseudoClass pseudo, const Element* element, const MatchContex
     case PseudoClass::Hover: return element->nodeDocument && element->nodeDocument->HoverInView() && OnPointerPath(element, element->nodeDocument->HoverInView());
     case PseudoClass::Active: return element->nodeDocument && element->nodeDocument->PressedInView() && OnPointerPath(element, element->nodeDocument->PressedInView());
     // (The element that is full screen has the attribute src/web-api/js/fullscreen.js gives it.)
-    case PseudoClass::Fullscreen: return element->FindAttribute("", "data-solar-fullscreen") != nullptr;
+    case PseudoClass::Fullscreen: return StateAttribute(element, "data-solar-fullscreen") != nullptr;
     // (What is open as a popover or as a modal dialog has the attribute src/web-api/js/popover.js and dialog.js give it.)
-    case PseudoClass::PopoverOpen: return element->FindAttribute("", "data-solar-popover-open") != nullptr && dom::ShadowIncludingRoot(const_cast<Element*>(element))->IsDocument();
-    case PseudoClass::Modal: return element->FindAttribute("", "data-solar-modal") != nullptr;
+    case PseudoClass::PopoverOpen: return StateAttribute(element, "data-solar-popover-open") != nullptr && dom::ShadowIncludingRoot(const_cast<Element*>(element))->IsDocument();
+    case PseudoClass::Modal: return StateAttribute(element, "data-solar-modal") != nullptr;
     case PseudoClass::Root: return IsRoot(element);
     case PseudoClass::Empty: return IsEmpty(element);
     case PseudoClass::Target: return IsTarget(element);
@@ -475,6 +483,18 @@ bool MatchesSimple(const SimpleSelector& selector, const Element* element, const
       return std::any_of(selector.languages.begin(), selector.languages.end(), [&](const std::string& range) { return MatchesLanguage(range, *language); });
     }
     case SimpleSelector::Kind::Dir: return DirectionOf(element) == selector.value;
+    case SimpleSelector::Kind::State: {
+      const dom::Attr* states = StateAttribute(element, "data-solar-state");
+      if (!states) return false;
+      const std::string& listed = states->Value();
+      for (size_t at = 0; at < listed.size();) {
+        size_t end = listed.find(' ', at);
+        if (end == std::string::npos) end = listed.size();
+        if (listed.compare(at, end - at, selector.value) == 0) return true;
+        at = end + 1;
+      }
+      return false;
+    }
     case SimpleSelector::Kind::Nesting: {
       if (selector.list) return MatchesSelectorListAt(*selector.list, element, context);
       // At the top level & is :scope.

@@ -486,6 +486,10 @@ class Parser {
           simple.kind = SimpleSelector::Kind::Pseudo;
           simple.pseudo = known.pseudo;
           simple.name = name;
+          // (The states kept in attributes of the browser's own: a change of one is damage only where a selector asks.)
+          if (known.pseudo == PseudoClass::Fullscreen) WatchedAttributes::Watch(dom::Name("data-solar-fullscreen"));
+          if (known.pseudo == PseudoClass::PopoverOpen) WatchedAttributes::Watch(dom::Name("data-solar-popover-open"));
+          if (known.pseudo == PseudoClass::Modal) WatchedAttributes::Watch(dom::Name("data-solar-modal"));
           return simple;
         }
       }
@@ -586,7 +590,18 @@ class Parser {
       if (!CloseParen()) throw ParseError();
       return simple;
     }
-    if (name == "state" || name == "current" || name == "past" || name == "future") {
+    if (name == "state") {
+      simple.kind = SimpleSelector::Kind::State;
+      SkipWhitespace();
+      const Token& state = Next();
+      if (state.type != Token::Type::Ident) throw ParseError();
+      simple.value = state.value;
+      SkipWhitespace();
+      if (!CloseParen()) throw ParseError();
+      WatchedAttributes::Watch(dom::Name("data-solar-state"));
+      return simple;
+    }
+    if (name == "current" || name == "past" || name == "future") {
       // Valid, and matching nothing in the light tree of a document.
       simple.value = SkipFunctionBody();
       simple.kind = SimpleSelector::Kind::Unknown;
@@ -754,6 +769,7 @@ Specificity SpecificityOf(const ComplexSelector& selector) {
         case SimpleSelector::Kind::Pseudo:
         case SimpleSelector::Kind::Lang:
         case SimpleSelector::Kind::Dir:
+        case SimpleSelector::Kind::State:
         case SimpleSelector::Kind::Unknown:
           ++result.classes;
           break;
@@ -875,6 +891,7 @@ std::string SerializeSimple(const SimpleSelector& simple) {
       return out + ")";
     }
     case K::Dir: return ":dir(" + simple.value + ")";
+    case K::State: return ":state(" + SerializeIdentifier(simple.value) + ")";
   }
   return "";
 }

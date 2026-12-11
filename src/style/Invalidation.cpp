@@ -170,6 +170,7 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
       inside(At{static_cast<uint8_t>((at.reach & (kBelow | kUnder | kChildren)) ? kUnder : (at.reach | kSiblings)), at.subject, at.compound, at.compound, at.has});
       break;
     case Kind::Host: inside(At{static_cast<uint8_t>(at.reach | kSelf | kBelow), at.subject, at.compound, at.sibling, at.has}); break;
+    case Kind::State: note(state_, at.reach); break;
     case Kind::Lang: case Kind::Dir: {
       note(state_, static_cast<uint8_t>(at.reach | kBelow));
       note(attributes_["lang"], static_cast<uint8_t>(at.reach | kBelow));

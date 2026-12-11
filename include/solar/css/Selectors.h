@@ -53,6 +53,7 @@ struct SimpleSelector {
     Nth,           // :nth-child() and the like
     Lang,          // :lang(): `languages`
     Dir,           // :dir(): `name` is ltr or rtl
+    State,         // :state(): `value` is the custom state, which a custom element's internals list in the attribute data-solar-state
     PseudoElement, // never matches an element
     Nesting,       // &: `list` is the selector list of the rule it is nested in (none: the scoping root)
     Host,          // :host, :host(), :host-context(): `name` says which, `list` is the argument
