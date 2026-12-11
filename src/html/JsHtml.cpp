@@ -1511,8 +1511,6 @@ const char* const kStubScript = R"JS(
     if (target && style && !Object.getOwnPropertyDescriptor(target, "style")) Object.defineProperty(target, "style", style);
   }
   if (typeof SVGElement === "function") {
-    ensure(SVGElement.prototype, "getBBox", function getBBox() { return rect(); });
-    ensure(SVGElement.prototype, "getComputedTextLength", function getComputedTextLength() { return 0; });
   }
 
   // Canvas: no context is made (getContext returns null, as for a type the browser does not support).

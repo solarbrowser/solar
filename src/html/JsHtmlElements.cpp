@@ -444,12 +444,6 @@ Value GetSvgClassName(Context& ctx, Value t, qe::Args, Value) {
   return object;
 }
 
-Value EmptyBox(Context& ctx, Value, qe::Args, Value) {
-  Value box = qe::NewObject(ctx);
-  for (const char* name : {"x", "y", "width", "height"}) qe::Set(ctx, box, name, qe::FromNumber(0));
-  return box;
-}
-
 Value NullResult(Context&, Value, qe::Args, Value) { return qe::Null(); }
 
 struct SvgInterface {
@@ -502,6 +496,35 @@ const SvgInterface kSvgInterfaces[] = {
     {"SVGAnimateElement", "SVGAnimationElement", {"animate"}},
     {"SVGSetElement", "SVGAnimationElement", {"set"}},
     {"SVGAnimateTransformElement", "SVGAnimationElement", {"animateTransform"}},
+    {"SVGFEBlendElement", "SVGElement", {"feBlend"}},
+    {"SVGFEColorMatrixElement", "SVGElement", {"feColorMatrix"}},
+    {"SVGFEComponentTransferElement", "SVGElement", {"feComponentTransfer"}},
+    {"SVGFECompositeElement", "SVGElement", {"feComposite"}},
+    {"SVGFEConvolveMatrixElement", "SVGElement", {"feConvolveMatrix"}},
+    {"SVGFEDiffuseLightingElement", "SVGElement", {"feDiffuseLighting"}},
+    {"SVGFEDisplacementMapElement", "SVGElement", {"feDisplacementMap"}},
+    {"SVGFEDistantLightElement", "SVGElement", {"feDistantLight"}},
+    {"SVGFEDropShadowElement", "SVGElement", {"feDropShadow"}},
+    {"SVGFEFloodElement", "SVGElement", {"feFlood"}},
+    {"SVGFEGaussianBlurElement", "SVGElement", {"feGaussianBlur"}},
+    {"SVGFEImageElement", "SVGElement", {"feImage"}},
+    {"SVGFEMergeElement", "SVGElement", {"feMerge"}},
+    {"SVGFEMergeNodeElement", "SVGElement", {"feMergeNode"}},
+    {"SVGFEMorphologyElement", "SVGElement", {"feMorphology"}},
+    {"SVGFEOffsetElement", "SVGElement", {"feOffset"}},
+    {"SVGFEPointLightElement", "SVGElement", {"fePointLight"}},
+    {"SVGFESpecularLightingElement", "SVGElement", {"feSpecularLighting"}},
+    {"SVGFESpotLightElement", "SVGElement", {"feSpotLight"}},
+    {"SVGFETileElement", "SVGElement", {"feTile"}},
+    {"SVGFETurbulenceElement", "SVGElement", {"feTurbulence"}},
+    {"SVGComponentTransferFunctionElement", "SVGElement", {}},
+    {"SVGFEFuncRElement", "SVGComponentTransferFunctionElement", {"feFuncR"}},
+    {"SVGFEFuncGElement", "SVGComponentTransferFunctionElement", {"feFuncG"}},
+    {"SVGFEFuncBElement", "SVGComponentTransferFunctionElement", {"feFuncB"}},
+    {"SVGFEFuncAElement", "SVGComponentTransferFunctionElement", {"feFuncA"}},
+    {"SVGTextPathElement", "SVGTextContentElement", {"textPath"}},
+    {"SVGMPathElement", "SVGElement", {"mpath"}},
+    {"SVGAnimateMotionElement", "SVGAnimationElement", {"animateMotion"}},
 };
 
 void DefineSvgElementInterfaces(Context& ctx) {
@@ -515,9 +538,6 @@ void DefineSvgElementInterfaces(Context& ctx) {
     if (std::string_view(interface.name) == "SVGElement") {
       dom::RegisterSvgElementInterface(ctx, "", definition.prototype);
       qe::DefineAccessor(definition.prototype, "className", GetSvgClassName, nullptr);
-    }
-    if (std::string_view(interface.name) == "SVGGraphicsElement") {
-      qe::DefineMethod(definition.prototype, "getBBox", EmptyBox, 0);
     }
   }
 }

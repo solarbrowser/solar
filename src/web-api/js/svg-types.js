@@ -375,6 +375,151 @@
   numberProperty("SVGStopElement", "offset");
   numberProperty("SVGGeometryElement", "pathLength");
 
+  // ---- Filter primitives ----
+  const reflectString = (interfaceName, property, attribute = property) => put(interfaceName, property, (element) => {
+    const get = () => element.getAttribute(attribute) || "";
+    return animatedString({ get, set: (v) => element.setAttribute(attribute, String(v)) }, { get });
+  });
+  const reflectNumber = (interfaceName, property, attribute = property, index = 0, fallback = 0, integer = false) => put(interfaceName, property, (element) => {
+    const get = () => { const n = numbers(element.getAttribute(attribute) || ""); const v = n.length ? n[index] ?? n[0] : fallback; return integer ? Math.trunc(v) : v; };
+    const set = (v) => {
+      const n = numbers(element.getAttribute(attribute) || "");
+      const count = index > 0 || n.length > 1 ? 2 : 1;
+      const out = count === 2 ? [n[0] ?? fallback, n[1] ?? n[0] ?? fallback] : [n[0] ?? fallback];
+      out[Math.min(index, count - 1)] = finite(v);
+      element.setAttribute(attribute, out.join(" "));
+    };
+    return (integer ? animatedInteger : animatedNumber)({ get, set }, { get });
+  });
+  const outputs = ["Blend", "ColorMatrix", "ComponentTransfer", "Composite", "ConvolveMatrix", "DiffuseLighting", "DisplacementMap", "DropShadow", "Flood", "GaussianBlur", "Image", "Merge", "Morphology", "Offset", "SpecularLighting", "Tile", "Turbulence"];
+  const zeroPercent = { x: "0%", y: "0%", width: "100%", height: "100%" };
+  for (const name of outputs) {
+    const interfaceName = "SVGFE" + name + "Element";
+    reflectString(interfaceName, "result");
+    for (const property of ["x", "y", "width", "height"]) {
+      put(interfaceName, property, (element) => {
+        const holder = scratch();
+        const read = () => holder.setAttribute("x", element.getAttribute(property) ?? zeroPercent[property]);
+        read();
+        const length = holder.x;
+        new MutationObserver(read).observe(element, { attributes: true, attributeFilter: [property] });
+        new MutationObserver(() => { const text = holder.getAttribute("x"); if (text !== (element.getAttribute(property) ?? zeroPercent[property])) element.setAttribute(property, text); }).observe(holder, { attributes: true });
+        return length;
+      });
+    }
+  }
+  for (const name of ["Blend", "ColorMatrix", "ComponentTransfer", "Composite", "ConvolveMatrix", "DiffuseLighting", "DisplacementMap", "DropShadow", "GaussianBlur", "Morphology", "Offset", "SpecularLighting", "Tile"]) reflectString("SVGFE" + name + "Element", "in1", "in");
+  for (const name of ["Blend", "Composite", "DisplacementMap"]) reflectString("SVGFE" + name + "Element", "in2");
+  reflectString("SVGFEMergeNodeElement", "in1", "in");
+  const modes = ["", "normal", "multiply", "screen", "darken", "lighten", "overlay", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
+  enumeration("SVGFEBlendElement", "mode", modes);
+  enumeration("SVGFECompositeElement", "operator", ["", "over", "in", "out", "atop", "xor", "arithmetic", "lighter"]);
+  enumeration("SVGFEColorMatrixElement", "type", ["", "matrix", "saturate", "hueRotate", "luminanceToAlpha"]);
+  enumeration("SVGFEMorphologyElement", "operator", ["", "erode", "dilate"]);
+  enumeration("SVGFETurbulenceElement", "type", ["", "fractalNoise", "turbulence"], 2);
+  enumeration("SVGFETurbulenceElement", "stitchTiles", ["", "stitch", "noStitch"], 2);
+  enumeration("SVGFEDisplacementMapElement", "xChannelSelector", ["", "R", "G", "B", "A"], 4);
+  enumeration("SVGFEDisplacementMapElement", "yChannelSelector", ["", "R", "G", "B", "A"], 4);
+  enumeration("SVGFEConvolveMatrixElement", "edgeMode", ["", "duplicate", "wrap", "none"]);
+  enumeration("SVGFEGaussianBlurElement", "edgeMode", ["", "duplicate", "wrap", "none"], 3);
+  enumeration("SVGComponentTransferFunctionElement", "type", ["", "identity", "table", "discrete", "linear", "gamma"]);
+  for (const property of ["k1", "k2", "k3", "k4"]) reflectNumber("SVGFECompositeElement", property);
+  for (const name of ["Offset", "DropShadow"]) for (const property of ["dx", "dy"]) reflectNumber("SVGFE" + name + "Element", property, property, 0, name === "DropShadow" ? 2 : 0);
+  for (const name of ["GaussianBlur", "DropShadow"]) {
+    reflectNumber("SVGFE" + name + "Element", "stdDeviationX", "stdDeviation", 0, name === "DropShadow" ? 2 : 0);
+    reflectNumber("SVGFE" + name + "Element", "stdDeviationY", "stdDeviation", 1, name === "DropShadow" ? 2 : 0);
+    define((globalThis["SVGFE" + name + "Element"] || {}).prototype || {}, "setStdDeviation", function setStdDeviation(x, y) { this.setAttribute("stdDeviation", finite(x) + " " + finite(y)); });
+  }
+  reflectNumber("SVGFEMorphologyElement", "radiusX", "radius", 0);
+  reflectNumber("SVGFEMorphologyElement", "radiusY", "radius", 1);
+  reflectNumber("SVGFETurbulenceElement", "baseFrequencyX", "baseFrequency", 0);
+  reflectNumber("SVGFETurbulenceElement", "baseFrequencyY", "baseFrequency", 1);
+  reflectNumber("SVGFETurbulenceElement", "numOctaves", "numOctaves", 0, 1, true);
+  reflectNumber("SVGFETurbulenceElement", "seed");
+  reflectNumber("SVGFEDisplacementMapElement", "scale");
+  reflectNumber("SVGFEDiffuseLightingElement", "surfaceScale", "surfaceScale", 0, 1);
+  reflectNumber("SVGFEDiffuseLightingElement", "diffuseConstant", "diffuseConstant", 0, 1);
+  reflectNumber("SVGFESpecularLightingElement", "surfaceScale", "surfaceScale", 0, 1);
+  reflectNumber("SVGFESpecularLightingElement", "specularConstant", "specularConstant", 0, 1);
+  reflectNumber("SVGFESpecularLightingElement", "specularExponent", "specularExponent", 0, 1);
+  reflectNumber("SVGFEDistantLightElement", "azimuth");
+  reflectNumber("SVGFEDistantLightElement", "elevation");
+  for (const property of ["x", "y", "z"]) { reflectNumber("SVGFEPointLightElement", property); reflectNumber("SVGFESpotLightElement", property); }
+  for (const property of ["pointsAtX", "pointsAtY", "pointsAtZ", "limitingConeAngle"]) reflectNumber("SVGFESpotLightElement", property);
+  reflectNumber("SVGFESpotLightElement", "specularExponent", "specularExponent", 0, 1);
+  for (const property of ["slope", "intercept", "amplitude", "exponent", "offset"]) reflectNumber("SVGComponentTransferFunctionElement", property, property, 0, property === "slope" || property === "amplitude" || property === "exponent" ? 1 : 0);
+  reflectString("SVGTextPathElement", "href");
+
+  // ---- Boxes and text lengths ----
+  // getBBox: the geometry of what is drawn, in the element's own coordinates: a shape's outline, and for a container the boxes of its children under their transforms.
+  const boxOfPoints = (points) => {
+    if (!points.length) return null;
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    for (const [x, y] of points) { x1 = Math.min(x1, x); y1 = Math.min(y1, y); x2 = Math.max(x2, x); y2 = Math.max(y2, y); }
+    return [x1, y1, x2, y2];
+  };
+  let textContext;
+  const textWidth = (element, text) => {
+    textContext = textContext || document.createElement("canvas").getContext("2d");
+    const style = getComputedStyle(element);
+    if (textContext) textContext.font = style.fontStyle + " " + style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+    return textContext ? textContext.measureText(text).width : text.length * (parseFloat(style.fontSize) || 16) * 0.5;
+  };
+  const cornersOf = (element) => {
+    const local = element.localName;
+    if (local === "text" || local === "tspan" || local === "textPath") {
+      const text = element.textContent.replace(/\s+/g, " ").trim();
+      if (!text) return [];
+      const size = parseFloat(getComputedStyle(element).fontSize) || 16, width = textWidth(element, text);
+      const first = (name) => { const n = numbers(element.getAttribute(name) || ""); return n.length ? n[0] : 0; };
+      const anchor = getComputedStyle(element).getPropertyValue("text-anchor") || element.getAttribute("text-anchor");
+      const x = first("x") + first("dx") - (anchor === "middle" ? width / 2 : anchor === "end" ? width : 0), y = first("y") + first("dy");
+      return [[x, y - size * 0.8], [x + width, y + size * 0.2]];
+    }
+    if (local === "rect" || local === "image" || local === "foreignObject") {
+      const x = valueOf(element, "x"), y = valueOf(element, "y"), w = valueOf(element, "width"), h = valueOf(element, "height");
+      return w > 0 && h > 0 ? [[x, y], [x + w, y + h]] : [];
+    }
+    if (typeof SVGGeometryElement === "function" && element instanceof SVGGeometryElement) return outline(element).segments.flatMap((s) => [[s[0], s[1]], [s[2], s[3]]]);
+    let corners = [];
+    if (local === "use") {
+      const href = element.getAttribute("href") || element.getAttributeNS("http://www.w3.org/1999/xlink", "href") || "";
+      const target = href.startsWith("#") ? element.ownerDocument.getElementById(href.slice(1)) : null;
+      if (target && !target.contains(element)) corners = cornersOf(target).map(([x, y]) => [x + valueOf(element, "x"), y + valueOf(element, "y")]);
+      return corners;
+    }
+    for (const child of element.children) {
+      if (!(child instanceof SVGElement) || /^(defs|symbol|marker|clipPath|mask|pattern|filter|linearGradient|radialGradient|style|script|title|desc|metadata)$/.test(child.localName)) continue;
+      if (child.getAttribute("display") === "none" || getComputedStyle(child).display === "none") continue;
+      const box = boxOfPoints(cornersOf(child));
+      if (!box) continue;
+      let matrix = new DOMMatrix();
+      for (const t of parseTransforms(child.getAttribute("transform") || "")) matrix = matrix.multiply(matrixOf(transform(t.type, t.args)));
+      for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]]) {
+        const p = matrix.transformPoint({ x, y });
+        corners.push([p.x, p.y]);
+      }
+    }
+    return corners;
+  };
+  const put2 = (proto, name, value) => Object.defineProperty(proto, name, { value, writable: true, enumerable: true, configurable: true });
+  if (typeof SVGGraphicsElement === "function") {
+    put2(SVGGraphicsElement.prototype, "getBBox", function getBBox() {
+      const box = boxOfPoints(cornersOf(this));
+      return box ? new DOMRect(box[0], box[1], box[2] - box[0], box[3] - box[1]) : new DOMRect();
+    });
+  }
+  if (typeof SVGTextContentElement === "function") {
+    const characters = (element) => element.textContent.replace(/\s+/g, " ").trim();
+    put2(SVGTextContentElement.prototype, "getNumberOfChars", function getNumberOfChars() { return characters(this).length; });
+    put2(SVGTextContentElement.prototype, "getComputedTextLength", function getComputedTextLength() { return textWidth(this, characters(this)); });
+    put2(SVGTextContentElement.prototype, "getSubStringLength", function getSubStringLength(start, count) {
+      const text = characters(this);
+      if ((start >>>= 0) >= text.length) throw new DOMException("The character number is out of range.", "IndexSizeError");
+      return textWidth(this, text.slice(start, start + (count >>> 0)));
+    });
+  }
+
   // ---- SVGSVGElement's own factories ----
   define(SVGSVGElement.prototype, "createSVGNumber", function createSVGNumber() { return freeNumber(); });
   define(SVGSVGElement.prototype, "createSVGAngle", function createSVGAngle() { return freeAngle(); });
