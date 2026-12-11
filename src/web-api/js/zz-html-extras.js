@@ -28,8 +28,6 @@
   reflect(HTMLImageElement, "browsingTopics", "browsingtopics", "bool");
   for (const [property, attribute] of [["align", "align"], ["archive", "archive"], ["border", "border"], ["code", "code"], ["codeBase", "codebase"], ["codeType", "codetype"], ["hspace", "hspace"], ["standby", "standby"], ["vspace", "vspace"]]) reflect(HTMLObjectElement, property, attribute);
   reflect(HTMLObjectElement, "declare", "declare", "bool");
-  addMember(HTMLObjectElement.prototype, "contentDocument", { get() { return null; } });
-  addMember(HTMLObjectElement.prototype, "contentWindow", { get() { return null; } });
   define(HTMLObjectElement.prototype, "getSVGDocument", function getSVGDocument() { return null; });
   define(HTMLIFrameElement.prototype, "getSVGDocument", function getSVGDocument() { const d = this.contentDocument; return d && d.documentElement && d.documentElement.localName === "svg" ? d : null; });
   addMember(HTMLElement.prototype, "autocorrect", { get() { return this.getAttribute("autocorrect") !== "off"; }, set(value) { this.setAttribute("autocorrect", value ? "on" : "off"); } });
