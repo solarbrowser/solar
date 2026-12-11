@@ -771,12 +771,16 @@ const char* const kPlatformScript = R"JS(
   // A navigation that only changes the fragment: an entry of this document, and no load.
   const fragmentNavigate = (href, replace) => {
     const from = document.URL;
+    // (The Navigation API is told of what is about to happen; it may refuse it, and what it gives back runs when it has happened.)
+    const told = hooks && href !== from ? hooks(replace ? "replace" : "push", href, null, true) : null;
+    if (told === false) return;
     keepPlace();
     if (replace || href === from) entries[index] = { state: null, url: href };
     else { entries.length = index + 1; entries.push({ state: null, url: href }); index = entries.length - 1; }
     moveUrl(href);
     note(replace || href === from ? 1 : 0, 0, href);
     scrollToFragment(href);
+    if (told) told();
     window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
     if (href !== from) setTimeout(() => window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: from, newURL: href })), 0);
   };
@@ -785,12 +789,27 @@ const char* const kPlatformScript = R"JS(
   // A page that is come to with a fragment is scrolled to it once it has loaded, unless it has been scrolled meanwhile.
   if (document.URL.includes("#")) addEventListener("load", () => { if (globalThis.scrollY === 0) scrollToFragment(document.URL); }, { once: true });
   const history = Object.create(History.prototype);
+  let hooks = null;
+  const commit = (replace, href, kept) => {
+    if (replace) entries[index] = { ...kept, url: href, key: entries[index].key };
+    else { keepPlace(); entries.length = index + 1; entries.push({ ...kept, url: href }); index = entries.length - 1; }
+    moveUrl(href);
+    note(replace ? 1 : 0, 0, href, kept.bytes);
+  };
+  const changeState = (replace, state, url) => {
+    const kept = stored(state), href = url === undefined || url === null ? entries[index].url : urlFor(url);
+    const told = hooks ? hooks(replace ? "replace" : "push", href, kept.state, false) : null;
+    if (told === false) return;
+    commit(replace, href, kept);
+    if (told) told();
+  };
+  Object.defineProperty(globalThis, "__solarHistory", { value: { entries, index: () => index, urlFor, fragmentNavigate, commit: (replace, href) => commit(replace, href, { state: null }), watch: (watcher) => { hooks = watcher; } }, configurable: true, enumerable: false });
   Object.defineProperties(History.prototype, {
     length: { get() { return entries.length; }, enumerable: true, configurable: true },
     state: { get() { return entries[index].state; }, enumerable: true, configurable: true },
     scrollRestoration: { get() { return scrollRestoration; }, set(value) { if (value === "auto" || value === "manual") scrollRestoration = value; }, enumerable: true, configurable: true },
-    pushState: { value(state, title, url) { const kept = stored(state), href = url === undefined || url === null ? entries[index].url : urlFor(url); keepPlace(); entries.length = index + 1; entries.push({ ...kept, url: href }); index = entries.length - 1; moveUrl(href); note(0, 0, href, kept.bytes); }, writable: true, enumerable: true, configurable: true },
-    replaceState: { value(state, title, url) { const kept = stored(state), href = url === undefined || url === null ? entries[index].url : urlFor(url); entries[index] = { ...kept, url: href }; moveUrl(href); note(1, 0, href, kept.bytes); }, writable: true, enumerable: true, configurable: true },
+    pushState: { value(state, title, url) { changeState(false, state, url); }, writable: true, enumerable: true, configurable: true },
+    replaceState: { value(state, title, url) { changeState(true, state, url); }, writable: true, enumerable: true, configurable: true },
     go: { value(delta = 0) {
       const by = Math.trunc(Number(delta) || 0), next = index + by;
       if (by === 0) return;
@@ -802,7 +821,9 @@ const char* const kPlatformScript = R"JS(
       const entry = entries[index];
       note(2, by, entry.url, entry.bytes);
       setTimeout(() => {
+        const told = hooks ? hooks("traverse", entry.url, entry.state, from !== entry.url && withoutHash(from) === withoutHash(entry.url), next) : null;
         moveUrl(entry.url);
+        if (told) setTimeout(told, 0);
         window.dispatchEvent(new PopStateEvent("popstate", { state: entry.state }));
         if (scrollRestoration === "auto" && entry.place) globalThis.scrollTo(entry.place[0], entry.place[1]);
         if (from !== entry.url && withoutHash(from) === withoutHash(entry.url)) window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: from, newURL: entry.url }));
