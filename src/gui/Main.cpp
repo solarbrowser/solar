@@ -1667,7 +1667,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   isolate->SetSerializationHooks(solar::web::MakeSerializationHooks());
   isolate->SetUncaughtExceptionHandler(solar::html::MakeUncaughtExceptionHandler());
   isolate->SetPromiseRejectionHandler(solar::html::MakeRejectionHandler());
-  if (std::getenv("SOLAR_GUI_POSITIONS")) isolate->SetSourcePositionTracking(true);
+  if (std::getenv("SOLAR_GUI_POSITIONS")) isolate->SetSourcePositionTracking(true, true);
   // (A page that is shut in does not have io_uring: its loop waits with epoll.)
   auto loop = solar::net::Loop::Create(shared.sandboxed ? solar::net::LoopBackend::Readiness : solar::net::LoopBackend::Automatic);
   if (!loop) {
