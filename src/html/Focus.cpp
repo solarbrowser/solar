@@ -110,7 +110,14 @@ bool IsFocusable(dom::Element* element) {
   if (!Connected(element)) return false;
   if (AncestorHas(element, "inert") || AncestorHas(element, "hidden")) return false;
   if (IsDisabled(element)) return false;
-  if (dom::g_beingRenderedHook && !dom::g_beingRenderedHook(element)) return false;
+  // (What is inside an svg element has no box of its own: it is drawn where the outermost svg element is.)
+  dom::Element* drawn = element;
+  while (drawn->namespaceUri == dom::kSvgNamespace) {
+    dom::Element* up = dom::AsElement(drawn->parentNode);
+    if (!up || up->namespaceUri != dom::kSvgNamespace) break;
+    drawn = up;
+  }
+  if (dom::g_beingRenderedHook && !dom::g_beingRenderedHook(drawn)) return false;
   long ignored = 0;
   return ParseTabIndex(element, ignored) || NativelyFocusable(element);
 }
