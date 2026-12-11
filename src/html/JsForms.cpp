@@ -340,6 +340,27 @@ const char* const kFormScript = R"JS(
     }
     return entries;
   };
+  // The formdata event: the form's entries as a FormData its listeners may change, and what is sent is what they leave.
+  globalThis.FormDataEvent = class FormDataEvent extends Event {
+    #formData;
+    constructor(type, init) {
+      if (!init || !(init.formData instanceof FormData)) throw new TypeError("Failed to construct 'FormDataEvent': required member formData is undefined or not a FormData.");
+      super(type, init);
+      this.#formData = init.formData;
+    }
+    get formData() { return this.#formData; }
+  };
+  const constructing = new WeakSet();
+  const announce = (form, entries) => {
+    if (constructing.has(form)) throw new DOMException("The form is already constructing its entry list.", "InvalidStateError");
+    constructing.add(form);
+    try {
+      const data = new FormData();
+      for (const [name, value] of entries) data.append(name, value);
+      form.dispatchEvent(new FormDataEvent("formdata", { bubbles: true, formData: data }));
+      return Array.from(data);
+    } finally { constructing.delete(form); }
+  };
   // FormData(form, submitter): the entry list of the form, for the constructor in the fetch module.
   if (typeof globalThis.__solarRegisterForm === "function") {
     const register = globalThis.__solarRegisterForm;
@@ -350,7 +371,7 @@ const char* const kFormScript = R"JS(
         if (!(submitter instanceof HTMLElement) || !((submitter instanceof HTMLButtonElement && submitter.type === "submit") || (submitter instanceof HTMLInputElement && /^(submit|image)$/.test(typeOf(submitter))))) throw new TypeError("Failed to construct 'FormData': The specified element is not a submit button.");
         if (submitter.form !== form) throw new DOMException("The specified element is not owned by this form element.", "NotFoundError");
       }
-      return entriesOf(form, submitter || null, true);
+      return announce(form, entriesOf(form, submitter || null, true));
     });
   }
   const encode = (s) => encodeURIComponent(s).replace(/%20/g, "+").replace(/[!'()~]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
@@ -358,7 +379,9 @@ const char* const kFormScript = R"JS(
     const method = submitter && submitter.hasAttribute("formmethod") ? submitter.formMethod : form.method;
     let action = submitter && submitter.hasAttribute("formaction") ? new URL(submitter.getAttribute("formaction"), form.baseURI).href : form.action;
     if (method === "dialog") return;
-    const query = entriesOf(form, submitter).map(([n, v]) => encode(n) + "=" + encode(v)).join("&");
+    const entries = announce(form, entriesOf(form, submitter, true));
+    const textOf = (v) => (typeof v === "string" ? v : v.name);
+    const query = entries.map(([n, v]) => encode(n) + "=" + encode(textOf(v))).join("&");
     const url = new URL(action);
     const targeted = submitter && submitter.hasAttribute("formtarget") ? submitter.getAttribute("formtarget") : form.getAttribute("target");
     const blank = typeof openNative === "function" && String(targeted || "").toLowerCase() === "_blank";
@@ -370,7 +393,7 @@ const char* const kFormScript = R"JS(
       const boundary = "----SolarFormBoundary" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
       const quoted = (s) => s.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
       const parts = [];
-      for (const [name, value] of entriesOf(form, submitter, true)) {
+      for (const [name, value] of entries) {
         parts.push("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + quoted(name) + "\"");
         if (typeof value === "string") parts.push("\r\n\r\n" + value + "\r\n");
         else parts.push("; filename=\"" + quoted(value.name) + "\"\r\nContent-Type: " + (value.type || "application/octet-stream") + "\r\n\r\n", value, "\r\n");
@@ -381,11 +404,11 @@ const char* const kFormScript = R"JS(
       return;
     }
     if (blank) {
-      openTab(url.href, "POST", enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
+      openTab(url.href, "POST", enc === "text/plain" ? entries.map(([n, v]) => n + "=" + textOf(v)).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
       return;
     }
     withPolicy(form, submitter);
-    if (typeof submitPost === "function") submitPost(url.href, enc === "text/plain" ? entriesOf(form, submitter).map(([n, v]) => n + "=" + v).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
+    if (typeof submitPost === "function") submitPost(url.href, enc === "text/plain" ? entries.map(([n, v]) => n + "=" + textOf(v)).join("\r\n") : query, enc === "text/plain" ? "text/plain" : "application/x-www-form-urlencoded");
     else { url.search = query; location.assign(url.href); }
   };
   method(F, "submit", function () { submit(this, null); });
