@@ -821,8 +821,9 @@ const char* const kFormScript = R"JS(
     get files() { const s = stateOfData(this); return listOf(s.mode === "protected" ? [] : s.files); }
     get items() {
       const s = stateOfData(this);
-      const items = [...s.strings.keys()].map((type) => ({ kind: "string", type, getAsString(callback) { const v = s.strings.get(type); if (s.mode !== "protected" && callback) setTimeout(() => callback(v), 0); }, getAsFile: () => null }));
-      for (const file of s.files) items.push({ kind: "file", type: s.mode === "protected" ? "" : file.type, getAsString() {}, getAsFile: () => (s.mode === "protected" ? null : file) });
+      const itemOf = (members) => Object.assign(Object.create(DataTransferItem.prototype), members);
+      const items = [...s.strings.keys()].map((type) => itemOf({ kind: "string", type, getAsString(callback) { const v = s.strings.get(type); if (s.mode !== "protected" && callback) setTimeout(() => callback(v), 0); }, getAsFile: () => null }));
+      for (const file of s.files) items.push(itemOf({ kind: "file", type: s.mode === "protected" ? "" : file.type, getAsString() {}, getAsFile: () => (s.mode === "protected" ? null : file) }));
       Object.defineProperties(items, {
         add: { value: (data, type) => { if (s.mode !== "readwrite") return null; if (data instanceof File) s.files.push(data); else s.strings.set(typeName(type), String(data)); return null; } },
         clear: { value: () => { if (s.mode === "readwrite") { s.strings.clear(); s.files.length = 0; } } },
@@ -833,6 +834,9 @@ const char* const kFormScript = R"JS(
   }
   Object.defineProperty(DataTransfer.prototype, Symbol.toStringTag, { value: "DataTransfer", configurable: true });
   Object.defineProperty(globalThis, "DataTransfer", { value: DataTransfer, writable: true, configurable: true });
+  class DataTransferItem { constructor() { throw new TypeError("Illegal constructor"); } }
+  Object.defineProperty(DataTransferItem.prototype, Symbol.toStringTag, { value: "DataTransferItem", configurable: true });
+  Object.defineProperty(globalThis, "DataTransferItem", { value: DataTransferItem, writable: true, configurable: true });
   let drag = null;  // { source (null for files from outside), data, target, allowed }
   const dragEvent = (target, type, x, y, mode, cancelable) => {
     dragData.get(drag.data).mode = mode;
