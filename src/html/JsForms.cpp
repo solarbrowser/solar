@@ -582,13 +582,39 @@ const char* const kFormScript = R"JS(
     bubbles, cancelable: bubbles, composed: true, view: globalThis, clientX: x, clientY: y, button: type === "pointermove" || type.startsWith("pointerover") || type === "pointerout" || type === "pointerenter" || type === "pointerleave" ? -1 : button, buttons,
     relatedTarget: related || null, pointerId: 1, width: 1, height: 1, pressure: buttons ? 0.5 : 0, pointerType: "mouse", isPrimary: true });
   let mouseSuppressed = false;
+  // Pointer capture (https://w3c.github.io/pointerevents/#pointer-capture): while the mouse's button is down, its events go to the element that asked for them. What was asked
+  // takes effect before the next event, with lostpointercapture and gotpointercapture, and ends with the release of the button.
+  let captured = null, wanted = null, pressed = 0;
+  const notFound = () => new DOMException("No active pointer with the given id is found.", "NotFoundError");
+  method(Element.prototype, "setPointerCapture", function setPointerCapture(id) {
+    if (id !== 1) throw notFound();
+    if (!this.isConnected) throw new DOMException("The element is not in a document.", "InvalidStateError");
+    if (pressed) wanted = this;
+  });
+  method(Element.prototype, "releasePointerCapture", function releasePointerCapture(id) {
+    if (id !== 1) throw notFound();
+    if (wanted === this) wanted = null;
+  });
+  method(Element.prototype, "hasPointerCapture", function hasPointerCapture(id) { return id === 1 && wanted === this; });
+  const applyCapture = (x, y, button, buttons) => {
+    if (wanted && !wanted.isConnected) wanted = null;
+    if (wanted === captured) return;
+    const before = captured;
+    captured = wanted;
+    if (before) (before.isConnected ? before : document).dispatchEvent(trusted(pointerEvent("lostpointercapture", x, y, button, buttons, null, true)));
+    if (captured) captured.dispatchEvent(trusted(pointerEvent("gotpointercapture", x, y, button, buttons)));
+  };
   setHelper("pointer", (target, type, x, y, button, buttons) => {
+    pressed = type === "mouseup" ? 0 : type === "mousedown" ? 1 : buttons;
+    applyCapture(x, y, button, buttons);
+    if (captured) target = captured;
     if (type !== "mousemove") activate();
     const pointerType = type === "mousedown" ? "pointerdown" : type === "mouseup" ? "pointerup" : "pointermove";
     const pointerOk = target.dispatchEvent(trusted(pointerEvent(pointerType, x, y, button, buttons)));
     if (pointerType === "pointerdown" && !pointerOk) mouseSuppressed = true;
     const skipMouse = mouseSuppressed;
     if (pointerType === "pointerup") mouseSuppressed = false;
+    const releases = type === "mouseup";
     const proceed = skipMouse ? true : target.dispatchEvent(trusted(new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, button, buttons, detail: type === "mousemove" ? 0 : 1 })));
     // A press gives the focus to the nearest thing that can take it, or takes it from what has it.
     if (type === "mousedown" && proceed && button === 0) {
@@ -600,6 +626,7 @@ const char* const kFormScript = R"JS(
       }
       if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     }
+    if (releases) { wanted = null; applyCapture(x, y, button, buttons); }
     return proceed;
   });
   // A key of the keyboard: the event goes to the target (the focused element, or the body).
@@ -611,6 +638,8 @@ const char* const kFormScript = R"JS(
   });
   // The pointer moved from one element to another: out and leave for the ones it left, over and enter for the ones it came into.
   setHelper("hover", (from, to, x, y) => {
+    // (A captured pointer is over the capturing element, as far as the boundary events say.)
+    if (captured) return;
     const chain = (e) => { const list = []; for (let p = e; p; p = p.parentNode instanceof Element ? p.parentNode : (p.parentNode && p.parentNode.host) || null) list.push(p); return list; };
     const before = chain(from), after = chain(to);
     const init = (related, bubbles) => ({ bubbles, cancelable: bubbles, composed: true, view: globalThis, clientX: x, clientY: y, relatedTarget: related });

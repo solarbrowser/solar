@@ -1735,9 +1735,6 @@ const char* const kStubScript = R"JS(
   ensure(globalThis, "close", function close() {});
 
   if (typeof HTMLElement === "function") {
-    ensure(HTMLElement.prototype, "setPointerCapture", function setPointerCapture() {});
-    ensure(HTMLElement.prototype, "releasePointerCapture", function releasePointerCapture() {});
-    ensure(HTMLElement.prototype, "hasPointerCapture", function hasPointerCapture() { return false; });
   }
   if (typeof HTMLInputElement === "function") ensure(HTMLInputElement.prototype, "showPicker", function showPicker() {});
   if (typeof HTMLDialogElement === "function") {
