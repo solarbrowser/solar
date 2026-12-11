@@ -61,9 +61,6 @@
   // (The time the file says it was changed is the server's to say, which a script has no header to read from here: the time of the load, as a browser does where it has none.)
   add(Document.prototype, "lastModified", { get() { return pad(loaded.getMonth() + 1) + "/" + pad(loaded.getDate()) + "/" + loaded.getFullYear() + " " + pad(loaded.getHours()) + ":" + pad(loaded.getMinutes()) + ":" + pad(loaded.getSeconds()); } });
   add(Document.prototype, "rootElement", { get() { const root = this.documentElement; return typeof SVGSVGElement === "function" && root instanceof SVGSVGElement ? root : null; } });
-  add(Document.prototype, "xmlEncoding", { get() { return null; } });
-  add(Document.prototype, "xmlVersion", { get() { return this.contentType === "text/html" ? null : "1.0"; } });
-  add(Document.prototype, "xmlStandalone", { get() { return false; } });
   add(Document.prototype, "wasDiscarded", { get() { return false; } });
   add(Document.prototype, "prerendering", { get() { return false; } });
   add(Document.prototype, "fullscreen", { get() { return !!this.fullscreenElement; } });
