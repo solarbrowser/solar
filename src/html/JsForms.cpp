@@ -312,7 +312,48 @@ const char* const kFormScript = R"JS(
   define(F, "encoding", function () { return this.enctype; }, function (v) { this.enctype = v; });
   bool(F, "noValidate", "novalidate");
   enumerated(F, "autocomplete", "autocomplete", ["on", "off"], "on");
-  define(F, "elements", function () { const list = controlsOf(this); list.item = (i) => list[i] || null; list.namedItem = (n) => list.find((e) => e.id === n || e.getAttribute("name") === n) || null; return list; });
+  // form.elements: an HTMLFormControlsCollection, in which a name several controls have is a RadioNodeList of them.
+  const illegalConstructor = () => { throw new TypeError("Illegal constructor"); };
+  class RadioNodeList extends NodeList {
+    constructor() { illegalConstructor(); }
+    get value() { for (const e of this) if (e instanceof HTMLInputElement && typeOf(e) === "radio" && e.checked) return e.value; return ""; }
+    set value(v) {
+      v = String(v);
+      for (const e of this) if (e instanceof HTMLInputElement && typeOf(e) === "radio" && (e.value === v || (v === "on" && !e.hasAttribute("value")))) { e.checked = true; return; }
+    }
+  }
+  const controlList = (C, nodes) => {
+    const list = Object.create(C.prototype);
+    nodes.forEach((node, i) => Object.defineProperty(list, i, { value: node, enumerable: true, configurable: true }));
+    Object.defineProperty(list, "length", { value: nodes.length, configurable: true });
+    return list;
+  };
+  const named = (nodes, name) => nodes.filter((e) => e.id === name || e.getAttribute("name") === name);
+  class HTMLFormControlsCollection extends HTMLCollection {
+    constructor() { illegalConstructor(); }
+    item(i) { return this[i >>> 0] || null; }
+    namedItem(name) {
+      name = String(name);
+      if (!name) return null;
+      const matches = named(Array.from(this), name);
+      return matches.length > 1 ? controlList(RadioNodeList, matches) : matches[0] || null;
+    }
+  }
+  for (const [name, C] of [["RadioNodeList", RadioNodeList], ["HTMLFormControlsCollection", HTMLFormControlsCollection]]) {
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    Object.defineProperty(C.prototype, Symbol.iterator, { value: Array.prototype[Symbol.iterator], writable: true, configurable: true });
+    Object.defineProperty(globalThis, name, { value: C, writable: true, enumerable: false, configurable: true });
+  }
+  define(F, "elements", function () {
+    const controls = controlsOf(this);
+    const list = controlList(HTMLFormControlsCollection, controls);
+    for (const control of controls) {
+      for (const name of [control.id, control.getAttribute("name")]) {
+        if (name && !(name in list)) Object.defineProperty(list, name, { get: () => list.namedItem(name), configurable: true });
+      }
+    }
+    return list;
+  });
   define(F, "length", function () { return controlsOf(this).length; });
   method(F, "checkValidity", function () { return true; });
   method(F, "reportValidity", function () { return true; });
