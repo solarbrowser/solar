@@ -910,7 +910,7 @@
   // The constants are on the classes and on the instances' prototypes.
   for (const [name, value] of Object.entries(C)) {
     for (const cls of [WebGLRenderingContext, WebGL2RenderingContext]) Object.defineProperty(cls, name, { value, enumerable: true });
-    Object.defineProperty(WebGLRenderingContext.prototype, name, { value, enumerable: true });
+    for (const proto of [WebGLRenderingContext.prototype, WebGL2RenderingContext.prototype]) Object.defineProperty(proto, name, { value, enumerable: true });
   }
   define(globalThis, "WebGLRenderingContext", WebGLRenderingContext);
   define(globalThis, "WebGL2RenderingContext", WebGL2RenderingContext);
