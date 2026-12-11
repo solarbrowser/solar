@@ -660,4 +660,97 @@
       });
     });
   }
+
+  // ---- More of the elements: the root element's own members, text positions and the attributes that reflect ----
+  {
+    const start = performance.now();
+    let offset = 0, scale = 1, paused = false, pausedAt = 0, suspended = 0;
+    const translate = new WeakMap();
+    getter(SVGSVGElement.prototype, "currentScale", function () { return scale; }, function (v) { scale = finite(v); });
+    getter(SVGSVGElement.prototype, "currentTranslate", function () { let p = translate.get(this); if (!p) translate.set(this, (p = new DOMPoint())); return p; });
+    getter(SVGSVGElement.prototype, "zoomAndPan", function () { return this.getAttribute("zoomAndPan") === "disable" ? 1 : 2; }, function (v) { this.setAttribute("zoomAndPan", (v >>> 0) === 1 ? "disable" : "magnify"); });
+    const clock = () => (paused ? pausedAt : (performance.now() - start) / 1000) + offset;
+    put2(SVGSVGElement.prototype, "pauseAnimations", function pauseAnimations() { if (!paused) { pausedAt = (performance.now() - start) / 1000; paused = true; } });
+    put2(SVGSVGElement.prototype, "unpauseAnimations", function unpauseAnimations() { if (paused) { offset -= (performance.now() - start) / 1000 - pausedAt; paused = false; } });
+    put2(SVGSVGElement.prototype, "animationsPaused", function animationsPaused() { return paused; });
+    put2(SVGSVGElement.prototype, "getCurrentTime", function getCurrentTime() { return clock(); });
+    put2(SVGSVGElement.prototype, "setCurrentTime", function setCurrentTime(seconds) { offset += finite(seconds) - clock(); });
+    put2(SVGSVGElement.prototype, "deselectAll", function deselectAll() { getSelection().removeAllRanges(); });
+    put2(SVGSVGElement.prototype, "forceRedraw", function forceRedraw() {});
+    put2(SVGSVGElement.prototype, "suspendRedraw", function suspendRedraw() { return ++suspended; });
+    put2(SVGSVGElement.prototype, "unsuspendRedraw", function unsuspendRedraw(handle) { if (handle >>> 0 > suspended) throw new DOMException("The handle is not valid.", "NotFoundError"); });
+    put2(SVGSVGElement.prototype, "unsuspendRedrawAll", function unsuspendRedrawAll() {});
+    put2(SVGSVGElement.prototype, "getElementById", function getElementById(id) { return this.querySelector("[id=" + JSON.stringify(String(id)) + "]"); });
+    const boxOf = (element) => { const b = element.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height]; };
+    const rectOf2 = (r) => [r.x, r.y, r.x + r.width, r.y + r.height];
+    const intersects = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    const encloses = (outer, inner) => outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
+    const listOf2 = (svg, rect, test) => {
+      const found = [...svg.querySelectorAll("*")].filter((e) => e instanceof SVGGraphicsElement && !(e instanceof SVGSVGElement) && !e.children.length && test(rectOf2(rect), boxOf(e)));
+      return found;
+    };
+    put2(SVGSVGElement.prototype, "checkIntersection", function checkIntersection(element, rect) { return intersects(rectOf2(rect), boxOf(element)); });
+    put2(SVGSVGElement.prototype, "checkEnclosure", function checkEnclosure(element, rect) { return encloses(rectOf2(rect), boxOf(element)); });
+    put2(SVGSVGElement.prototype, "getIntersectionList", function getIntersectionList(rect) { return listOf2(this, rect, intersects); });
+    put2(SVGSVGElement.prototype, "getEnclosureList", function getEnclosureList(rect) { return listOf2(this, rect, encloses); });
+  }
+  if (typeof SVGTextContentElement === "function") {
+    const text = (element) => element.textContent.replace(/\s+/g, " ").trim();
+    const anchorX = (element) => { const n = numbers(element.getAttribute("x") || ""); return (n.length ? n[0] : 0) + (numbers(element.getAttribute("dx") || "")[0] || 0); };
+    const baseY = (element) => (numbers(element.getAttribute("y") || "")[0] || 0) + (numbers(element.getAttribute("dy") || "")[0] || 0);
+    const advance = (element, upTo) => (upTo ? element.getSubStringLength(0, upTo) : 0);
+    const out = (element, index) => { if ((index >>>= 0) >= text(element).length) throw new DOMException("The character index is out of range.", "IndexSizeError"); return index; };
+    put2(SVGTextContentElement.prototype, "getStartPositionOfChar", function getStartPositionOfChar(index) { index = out(this, index); return new DOMPoint(anchorX(this) + advance(this, index), baseY(this)); });
+    put2(SVGTextContentElement.prototype, "getEndPositionOfChar", function getEndPositionOfChar(index) { index = out(this, index); return new DOMPoint(anchorX(this) + advance(this, index + 1), baseY(this)); });
+    put2(SVGTextContentElement.prototype, "getExtentOfChar", function getExtentOfChar(index) {
+      index = out(this, index);
+      const size = parseFloat(getComputedStyle(this).fontSize) || 16;
+      return new DOMRect(anchorX(this) + advance(this, index), baseY(this) - size * 0.8, this.getSubStringLength(index, 1), size);
+    });
+    put2(SVGTextContentElement.prototype, "getRotationOfChar", function getRotationOfChar(index) { out(this, index); const r = numbers(this.getAttribute("rotate") || ""); return r.length ? r[Math.min(index >>> 0, r.length - 1)] : 0; });
+    put2(SVGTextContentElement.prototype, "getCharNumAtPosition", function getCharNumAtPosition(point = {}) {
+      const total = text(this).length;
+      for (let i = 0; i < total; i++) {
+        const box = this.getExtentOfChar(i);
+        if (point.x >= box.x && point.x < box.x + box.width && point.y >= box.y && point.y <= box.y + box.height) return i;
+      }
+      return -1;
+    });
+    put2(SVGTextContentElement.prototype, "selectSubString", function selectSubString(start, count) {
+      const total = text(this).length;
+      if ((start >>>= 0) >= total) throw new DOMException("The character index is out of range.", "IndexSizeError");
+      const node = this.firstChild;
+      if (!node || node.nodeType !== Node.TEXT_NODE) return;
+      const range = document.createRange();
+      range.setStart(node, Math.min(start, node.data.length));
+      range.setEnd(node, Math.min(start + (count >>> 0), node.data.length));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    });
+    enumeration("SVGTextContentElement", "lengthAdjust", ["", "spacing", "spacingAndGlyphs"], 1);
+  }
+  const reflectText = (interfaceName, property, attribute = property.toLowerCase()) => {
+    const C = globalThis[interfaceName];
+    if (typeof C === "function") getter(C.prototype, property, function () { return this.getAttribute(attribute) || ""; }, function (v) { this.setAttribute(attribute, String(v)); });
+  };
+  for (const [property, attribute] of [["download", "download"], ["hreflang", "hreflang"], ["ping", "ping"], ["referrerPolicy", "referrerpolicy"], ["rel", "rel"], ["type", "type"]]) reflectText("SVGAElement", property, attribute);
+  if (typeof SVGAElement === "function") {
+    getter(SVGAElement.prototype, "interestForElement", function () { return null; }, function () {});
+  }
+  for (const [property, attribute] of [["media", "media"], ["title", "title"], ["type", "type"]]) reflectText("SVGStyleElement", property, attribute);
+  if (typeof SVGStyleElement === "function") {
+    getter(SVGStyleElement.prototype, "disabled", function () { return !!(this.sheet && this.sheet.disabled); }, function (v) { if (this.sheet) this.sheet.disabled = !!v; });
+    getter(SVGStyleElement.prototype, "sheet", function () { return [...document.styleSheets].find((s) => s.ownerNode === this) || null; });
+  }
+  reflectText("SVGScriptElement", "type");
+  if (typeof SVGScriptElement === "function") getter(SVGScriptElement.prototype, "async", function () { return this.hasAttribute("async"); }, function (v) { this.toggleAttribute("async", !!v); });
+  reflectText("SVGImageElement", "crossOrigin", "crossorigin");
+  reflectText("SVGImageElement", "decoding");
+  if (typeof SVGImageElement === "function") {
+    put2(SVGImageElement.prototype, "decode", function decode() {
+      const href = this.href.baseVal;
+      if (!href) return Promise.reject(new DOMException("The source image cannot be decoded.", "EncodingError"));
+      return new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(); image.onerror = () => reject(new DOMException("The source image cannot be decoded.", "EncodingError")); image.src = new URL(href, this.baseURI).href; });
+    });
+  }
 })();

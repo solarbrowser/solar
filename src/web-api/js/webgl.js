@@ -902,6 +902,11 @@
 
   Object.defineProperty(WebGLRenderingContext.prototype, Symbol.toStringTag, { value: "WebGLRenderingContext", configurable: true });
   Object.defineProperty(WebGL2RenderingContext.prototype, Symbol.toStringTag, { value: "WebGL2RenderingContext", configurable: true });
+  // (WebGL 2's context is no WebGL 1 context: it has its own copy of the members, and is not an instance of the other.)
+  for (const key of Reflect.ownKeys(WebGLRenderingContext.prototype)) {
+    if (key !== "constructor" && !Object.prototype.hasOwnProperty.call(WebGL2RenderingContext.prototype, key)) Object.defineProperty(WebGL2RenderingContext.prototype, key, Object.getOwnPropertyDescriptor(WebGLRenderingContext.prototype, key));
+  }
+  Object.setPrototypeOf(WebGL2RenderingContext.prototype, Object.prototype);
   // The constants are on the classes and on the instances' prototypes.
   for (const [name, value] of Object.entries(C)) {
     for (const cls of [WebGLRenderingContext, WebGL2RenderingContext]) Object.defineProperty(cls, name, { value, enumerable: true });

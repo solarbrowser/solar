@@ -154,6 +154,10 @@
     SVGUseElement: { x: zero, y: zero, width: zero, height: zero },
     SVGMaskElement: { x: { number: -10, unit: PERCENTAGE }, y: { number: -10, unit: PERCENTAGE }, width: { number: 120, unit: PERCENTAGE }, height: { number: 120, unit: PERCENTAGE } },
     SVGPatternElement: { x: zero, y: zero, width: zero, height: zero },
+    SVGLinearGradientElement: { x1: zero, y1: zero, x2: full, y2: zero },
+    SVGRadialGradientElement: { cx: { number: 50, unit: PERCENTAGE }, cy: { number: 50, unit: PERCENTAGE }, r: { number: 50, unit: PERCENTAGE }, fx: { number: 50, unit: PERCENTAGE }, fy: { number: 50, unit: PERCENTAGE }, fr: zero },
+    SVGMarkerElement: { refX: zero, refY: zero, markerWidth: { number: 3, unit: NUMBER }, markerHeight: { number: 3, unit: NUMBER } },
+    SVGTextContentElement: { textLength: zero },
     SVGFilterElement: { x: { number: -10, unit: PERCENTAGE }, y: { number: -10, unit: PERCENTAGE }, width: { number: 120, unit: PERCENTAGE }, height: { number: 120, unit: PERCENTAGE } },
   };
   for (const [interfaceName, names] of Object.entries(table)) {

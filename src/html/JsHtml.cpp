@@ -1211,7 +1211,22 @@ const char* const kWindowScript = R"JS(
     for (const name of ["domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]) timing[name] = 0;
     timing.toJSON = () => ({ ...timing });
     const relative = (name) => (timing[name] ? Math.max(0, timing[name] - timeOrigin) : 0);
-    Object.defineProperty(globalThis, "__solarEntryShape", { value: toPrototype, configurable: true, enumerable: false });
+    // (The interfaces are made after this, in the script of stubs: they ask for what they need to say what an entry does.)
+    let timingObject = null;
+    Object.defineProperty(globalThis, "__solarEntryShape", { value: {
+      toPrototype,
+      names(proto, names) {
+        for (const name of names) if (!Object.getOwnPropertyDescriptor(proto, name)) Object.defineProperty(proto, name, { get() { const bag = this[slots]; return bag ? bag[name] : undefined; }, enumerable: true, configurable: true });
+        if (!Object.getOwnPropertyDescriptor(proto, "toJSON")) Object.defineProperty(proto, "toJSON", { value: function toJSON() { const out = {}; for (const name of ["name", "entryType", "startTime", "duration", ...names]) out[name] = this[name]; return out; }, writable: true, enumerable: true, configurable: true });
+      },
+      timing(C) {
+        const instance = Object.create(C.prototype);
+        for (const name of Object.keys(timing)) if (name !== "toJSON") Object.defineProperty(C.prototype, name, { get() { return timing[name]; }, enumerable: true, configurable: true });
+        Object.defineProperty(C.prototype, "toJSON", { value: function toJSON() { return { ...timing }; }, writable: true, enumerable: true, configurable: true });
+        Object.defineProperty(C.prototype, Symbol.toStringTag, { value: "PerformanceTiming", configurable: true });
+        timingObject = instance;
+      },
+    }, configurable: true, enumerable: false });
     let documentBytes = 0;
     const navigationEntry = Object.assign(new PerformanceEntry(getDocument().URL, "navigation", 0, 0), { initiatorType: "navigation", type: "navigate", redirectCount: 0, nextHopProtocol: getDocument().URL.startsWith("https:") ? "h2" : "http/1.1",
       renderBlockingStatus: "non-blocking", responseStatus: 200, deliveryType: "", contentType: "text/html", workerStart: 0, activationStart: 0, criticalCHRestart: 0, serverTiming: [], notRestoredReasons: null });
@@ -1334,7 +1349,7 @@ const char* const kWindowScript = R"JS(
     let resourceBufferFull = null;
     class Performance extends EventTarget {
       get timeOrigin() { return timeOrigin; }
-      get timing() { return timing; }
+      get timing() { return timingObject || timing; }
       get navigation() { return navigationObject; }
       get onresourcetimingbufferfull() { return resourceBufferFull; }
       set onresourcetimingbufferfull(handler) { resourceBufferFull = typeof handler === "function" ? handler : null; }
@@ -1516,14 +1531,21 @@ const char* const kStubScript = R"JS(
 
   if (typeof MouseEvent === "function" && typeof PointerEvent === "undefined") {
     const defaults = { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: "", isPrimary: false };
+    const kept = new WeakMap();
     class PointerEvent extends MouseEvent {
       constructor(type, init = {}) {
         super(type, init);
-        for (const key of Object.keys(defaults)) Object.defineProperty(this, key, { value: init[key] === undefined ? defaults[key] : init[key], enumerable: true, configurable: true });
+        const values = {};
+        for (const key of Object.keys(defaults)) values[key] = init[key] === undefined ? defaults[key] : init[key];
+        values.altitudeAngle = init.altitudeAngle === undefined ? Math.PI / 2 : init.altitudeAngle;
+        values.azimuthAngle = init.azimuthAngle === undefined ? 0 : init.azimuthAngle;
+        values.persistentDeviceId = init.persistentDeviceId === undefined ? 0 : init.persistentDeviceId;
+        kept.set(this, values);
       }
       getCoalescedEvents() { return []; }
       getPredictedEvents() { return []; }
     }
+    for (const key of [...Object.keys(defaults), "altitudeAngle", "azimuthAngle", "persistentDeviceId"]) Object.defineProperty(PointerEvent.prototype, key, { get() { return kept.get(this)[key]; }, enumerable: true, configurable: true });
     define(globalThis, "PointerEvent", PointerEvent);
   }
   if (typeof ClipboardEvent === "undefined") {
@@ -1533,6 +1555,7 @@ const char* const kStubScript = R"JS(
     define(globalThis, "ClipboardEvent", ClipboardEvent);
   }
 
+  defineGlobal("PerformanceTiming", class PerformanceTiming { constructor() { illegal(); } });
   if (typeof PerformanceEntry === "function") {
     for (const name of ["PerformanceResourceTiming", "PerformanceNavigationTiming"]) {
       defineGlobal(name, class extends PerformanceEntry { constructor() { super(); illegal(); } });
@@ -1540,10 +1563,19 @@ const char* const kStubScript = R"JS(
     }
     // The second extends the first, as the specification has it.
     if (!(PerformanceNavigationTiming.prototype instanceof PerformanceResourceTiming)) Object.setPrototypeOf(PerformanceNavigationTiming.prototype, PerformanceResourceTiming.prototype);
-    { const navigation = performance.getEntriesByType("navigation")[0]; if (navigation) { Object.setPrototypeOf(navigation, PerformanceNavigationTiming.prototype); globalThis.__solarEntryShape(navigation); } }
+    {
+      const tools = globalThis.__solarEntryShape;
+      const navigation = performance.getEntriesByType("navigation")[0];
+      if (navigation) { Object.setPrototypeOf(navigation, PerformanceNavigationTiming.prototype); tools.toPrototype(navigation); }
+      tools.names(PerformanceResourceTiming.prototype, ["connectEnd", "connectStart", "contentEncoding", "contentType", "decodedBodySize", "deliveryType", "domainLookupEnd", "domainLookupStart", "encodedBodySize", "fetchStart",
+        "finalResponseHeadersStart", "firstInterimResponseStart", "initiatorType", "nextHopProtocol", "redirectEnd", "redirectStart", "renderBlockingStatus", "requestStart", "responseEnd", "responseStart", "responseStatus",
+        "secureConnectionStart", "serverTiming", "transferSize", "workerCacheLookupStart", "workerFinalSourceType", "workerMatchedSourceType", "workerRouterEvaluationStart", "workerStart"]);
+      tools.names(PerformanceNavigationTiming.prototype, ["activationStart", "criticalCHRestart", "domComplete", "domContentLoadedEventEnd", "domContentLoadedEventStart", "domInteractive", "loadEventEnd", "loadEventStart", "notRestoredReasons", "redirectCount",
+        "type", "unloadEventEnd", "unloadEventStart"]);
+      tools.timing(PerformanceTiming);
+    }
     delete globalThis.__solarEntryShape;
   }
-  defineGlobal("PerformanceTiming", class PerformanceTiming { constructor() { illegal(); } });
 
   defineGlobal("SVGAnimatedString", class SVGAnimatedString { constructor() { illegal(); } get baseVal() { return ""; } set baseVal(v) {} get animVal() { return ""; } });
   // ElementCSSInlineStyle is on SVG elements too (and MathML's): the accessor of HTMLElement serves any element.
@@ -1853,6 +1885,8 @@ const char* const kEventHandlerScript = R"JS(
     define(Document.prototype, type);
   }
   for (const type of ["beforecopy", "beforecut", "beforepaste", "freeze", "resume", "prerenderingchange", "search", "webkitfullscreenchange", "webkitfullscreenerror"]) define(Document.prototype, type);
+  for (const type of ["beforecopy", "beforecut", "beforepaste", "fullscreenchange", "fullscreenerror", "search", "webkitfullscreenchange", "webkitfullscreenerror"]) define(Element.prototype, type);
+  for (const type of ["encrypted", "waitingforkey"]) if (typeof HTMLMediaElement === "function") define(HTMLMediaElement.prototype, type);
   // The content attributes, onclick="..." and the like: a function made of the text, set as the property is. On body
   // and frameset the handlers of the window events are the window's.
   const windowTypes = new Set(["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur", "storage",
