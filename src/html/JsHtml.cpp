@@ -1138,8 +1138,26 @@ const char* const kWindowScript = R"JS(
   {
     // The performance timeline: marks and measures the page makes, and the navigation timing of a page that is not timed in more than its start.
     const now = () => Date.now() - timeOrigin;
+    // (What an entry says is read by accessors on its interface's prototype, as in other browsers: the values are kept apart from the object.)
+    const slots = Symbol("entry");
+    const toPrototype = (entry) => {
+      const proto = Object.getPrototypeOf(entry);
+      for (const key of Object.keys(entry)) {
+        Object.defineProperty(entry[slots], key, { ...Object.getOwnPropertyDescriptor(entry, key), configurable: true });
+        delete entry[key];
+        if (!Object.getOwnPropertyDescriptor(proto, key)) {
+          Object.defineProperty(proto, key, { get() { return this[slots][key]; }, set(value) { Object.defineProperty(this, key, { value, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+        }
+      }
+    };
     class PerformanceEntry {
-      constructor(name, entryType, startTime, duration) { this.name = name; this.entryType = entryType; this.startTime = startTime; this.duration = duration; }
+      constructor(name, entryType, startTime, duration) {
+        Object.defineProperty(this, slots, { value: { name, entryType, startTime, duration } });
+      }
+      get name() { return this[slots].name; }
+      get entryType() { return this[slots].entryType; }
+      get startTime() { return this[slots].startTime; }
+      get duration() { return this[slots].duration; }
       toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
     }
     class PerformanceMark extends PerformanceEntry {
@@ -1173,6 +1191,7 @@ const char* const kWindowScript = R"JS(
     const observers = new Set();
     let flushing = false;
     const note = (entry) => {
+      toPrototype(entry);
       entries.push(entry);
       for (const observer of observers) if (observer.types.has(entry.entryType)) observer.queue.push(entry);
       // (Observers are told once the script that made the entry is done.)
@@ -1192,6 +1211,7 @@ const char* const kWindowScript = R"JS(
     for (const name of ["domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]) timing[name] = 0;
     timing.toJSON = () => ({ ...timing });
     const relative = (name) => (timing[name] ? Math.max(0, timing[name] - timeOrigin) : 0);
+    Object.defineProperty(globalThis, "__solarEntryShape", { value: toPrototype, configurable: true, enumerable: false });
     let documentBytes = 0;
     const navigationEntry = Object.assign(new PerformanceEntry(getDocument().URL, "navigation", 0, 0), { initiatorType: "navigation", type: "navigate", redirectCount: 0, nextHopProtocol: getDocument().URL.startsWith("https:") ? "h2" : "http/1.1",
       renderBlockingStatus: "non-blocking", responseStatus: 200, deliveryType: "", contentType: "text/html", workerStart: 0, activationStart: 0, criticalCHRestart: 0, serverTiming: [], notRestoredReasons: null });
@@ -1236,7 +1256,7 @@ const char* const kWindowScript = R"JS(
         if (last && last.entryType === "resource" && last.initiatorType === "fetch" && last.name === String(name)) { last.initiatorType = "xmlhttprequest"; return; }
       }
       const entry = Object.assign(new PerformanceEntry(String(name), "resource", Math.max(0, end - duration), duration), {
-        initiatorType, nextHopProtocol: "h2", renderBlockingStatus: "non-blocking", responseStatus: status, transferSize: size + 300, encodedBodySize: size, decodedBodySize: size, deliveryType: "", contentType: "", workerStart: 0,
+        initiatorType, nextHopProtocol: String(name).startsWith("https:") ? "h2" : "http/1.1", renderBlockingStatus: "non-blocking", responseStatus: status, transferSize: size + 300, encodedBodySize: size, decodedBodySize: size, deliveryType: "", contentType: "", workerStart: 0,
         redirectStart: 0, redirectEnd: 0, fetchStart: Math.max(0, end - duration), domainLookupStart: Math.max(0, end - duration), domainLookupEnd: Math.max(0, end - duration), connectStart: Math.max(0, end - duration), connectEnd: Math.max(0, end - duration),
         secureConnectionStart: Math.max(0, end - duration), requestStart: Math.max(0, end - duration), responseStart: end, responseEnd: end,
       });
@@ -1520,7 +1540,8 @@ const char* const kStubScript = R"JS(
     }
     // The second extends the first, as the specification has it.
     if (!(PerformanceNavigationTiming.prototype instanceof PerformanceResourceTiming)) Object.setPrototypeOf(PerformanceNavigationTiming.prototype, PerformanceResourceTiming.prototype);
-    { const navigation = performance.getEntriesByType("navigation")[0]; if (navigation) Object.setPrototypeOf(navigation, PerformanceNavigationTiming.prototype); }
+    { const navigation = performance.getEntriesByType("navigation")[0]; if (navigation) { Object.setPrototypeOf(navigation, PerformanceNavigationTiming.prototype); globalThis.__solarEntryShape(navigation); } }
+    delete globalThis.__solarEntryShape;
   }
   defineGlobal("PerformanceTiming", class PerformanceTiming { constructor() { illegal(); } });
 
