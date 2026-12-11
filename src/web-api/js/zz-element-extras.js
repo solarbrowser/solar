@@ -71,6 +71,21 @@
   add(Document.prototype, "hasStorageAccess", { value: function hasStorageAccess() { return Promise.resolve(true); }, writable: true });
   add(Document.prototype, "requestStorageAccess", { value: function requestStorageAccess() { return Promise.resolve(); }, writable: true });
 
+  // The older members of events.
+  if (typeof UIEvent === "function") {
+    add(UIEvent.prototype, "which", { get() {
+      if (this instanceof MouseEvent) return /^(mousedown|mouseup|click|dblclick|auxclick|contextmenu|pointerdown|pointerup)$/.test(this.type) || this.buttons ? this.button + 1 : 0;
+      return this instanceof KeyboardEvent ? this.keyCode || this.charCode : 0;
+    } });
+  }
+  if (typeof MouseEvent === "function") {
+    add(MouseEvent.prototype, "layerX", { get() { return this.offsetX; } });
+    add(MouseEvent.prototype, "layerY", { get() { return this.offsetY; } });
+    add(MouseEvent.prototype, "fromElement", { get() { return /out|leave/.test(this.type) ? this.target : this.relatedTarget; } });
+    add(MouseEvent.prototype, "toElement", { get() { return /out|leave/.test(this.type) ? this.relatedTarget : this.target; } });
+  }
+  if (typeof File === "function") add(File.prototype, "lastModifiedDate", { get() { return new Date(this.lastModified); } });
+
   // Selection's older names, and getComposedRanges.
   if (typeof Selection === "function") {
     for (const [name, source] of [["baseNode", "anchorNode"], ["baseOffset", "anchorOffset"], ["extentNode", "focusNode"], ["extentOffset", "focusOffset"]]) add(Selection.prototype, name, { get() { return this[source]; } });
