@@ -1759,7 +1759,13 @@ const char* const kEventHandlerScript = R"JS(
     "slotchange", "stalled", "submit", "suspend", "timeupdate", "toggle", "volumechange", "waiting", "wheel", "pointerdown", "pointerup", "pointermove",
     "pointerover", "pointerout", "pointerenter", "pointerleave", "pointercancel", "gotpointercapture", "lostpointercapture", "touchstart", "touchend", "touchmove",
     "touchcancel", "transitionend", "animationend", "animationstart", "animationiteration", "readystatechange", "fullscreenchange", "fullscreenerror",
-    "selectionchange", "visibilitychange", "securitypolicyviolation", "beforetoggle"];
+    "selectionchange", "visibilitychange", "securitypolicyviolation", "beforetoggle",
+    "animationcancel", "beforematch", "beforexrselect", "command", "contentvisibilityautostatechange", "contextlost", "contextrestored", "cuechange", "installresult", "mousewheel",
+    "pointerrawupdate", "scrollend", "scrollsnapchange", "scrollsnapchanging", "selectstart", "transitioncancel", "transitionrun", "transitionstart", "webkitanimationend",
+    "webkitanimationiteration", "webkitanimationstart", "webkittransitionend"];
+  // (The event a handler of the older name hears is spelled as the older engines spelled it.)
+  const eventNames = { webkitanimationend: "webkitAnimationEnd", webkitanimationiteration: "webkitAnimationIteration", webkitanimationstart: "webkitAnimationStart", webkittransitionend: "webkitTransitionEnd",
+                       webkitfullscreenchange: "webkitfullscreenchange" };
   // click(): what a click of the mouse does, which is the event, if the element is not disabled.
   Object.defineProperty(HTMLElement.prototype, "click", { value: function click() {
     if (this.hasAttribute("disabled") && /^(button|input|select|textarea|fieldset|optgroup|option)$/.test(this.localName)) return;
@@ -1769,20 +1775,21 @@ const char* const kEventHandlerScript = R"JS(
   __solarSetHelper("eraseElementHandlers", () => { handlers = new WeakMap(); });
   const define = (prototype, type) => {
     Object.defineProperty(prototype, "on" + type, {
-      get() { const entry = handlers.get(this); return entry && entry[type] ? entry[type].handler : null; },
+      get() { const entry = handlers.get(this || globalThis); return entry && entry[type] ? entry[type].handler : null; },
       set(value) {
-        let entry = handlers.get(this);
-        if (!entry) { entry = {}; handlers.set(this, entry); }
+        const target = this || globalThis;
+        let entry = handlers.get(target);
+        if (!entry) { entry = {}; handlers.set(target, entry); }
         let record = entry[type];
         if (!record) {
           record = { handler: null };
           record.listener = (event) => {
             if (!record.handler) return;
-            const result = record.handler.call(this, event);
+            const result = record.handler.call(target, event);
             if (result === false) event.preventDefault();
           };
           entry[type] = record;
-          this.addEventListener(type, record.listener);
+          target.addEventListener(eventNames[type] || type, record.listener);
         }
         record.handler = typeof value === "function" || (typeof value === "object" && value !== null && typeof value.call === "function") ? value : null;
       },
@@ -1790,13 +1797,26 @@ const char* const kEventHandlerScript = R"JS(
       configurable: true,
     });
   };
+  const elementPrototypes = [HTMLElement.prototype];
+  for (const name of ["SVGElement", "MathMLElement"]) if (typeof globalThis[name] === "function") elementPrototypes.push(globalThis[name].prototype);
   for (const type of types) {
-    define(HTMLElement.prototype, type);
+    for (const prototype of elementPrototypes) if (!Object.getOwnPropertyDescriptor(prototype, "on" + type)) define(prototype, type);
     define(Document.prototype, type);
   }
+  for (const type of ["beforecopy", "beforecut", "beforepaste", "freeze", "resume", "prerenderingchange", "search", "webkitfullscreenchange", "webkitfullscreenerror"]) define(Document.prototype, type);
   // The content attributes, onclick="..." and the like: a function made of the text, set as the property is. On body
   // and frameset the handlers of the window events are the window's.
-  const windowTypes = new Set(["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur", "storage"]);
+  const windowTypes = new Set(["load", "error", "message", "hashchange", "popstate", "pageshow", "pagehide", "unload", "beforeunload", "resize", "scroll", "focus", "blur", "storage",
+    "afterprint", "beforeprint", "gamepadconnected", "gamepaddisconnected", "languagechange", "messageerror", "offline", "online", "rejectionhandled", "unhandledrejection"]);
+  // The window has every handler an element has, and those only it has; body and frameset reflect the window's own.
+  const windowOnly = ["appinstalled", "beforeinstallprompt", "devicemotion", "deviceorientation", "deviceorientationabsolute", "pagereveal", "pageswap"];
+  for (const type of new Set([...types, ...windowTypes, ...windowOnly, "search"])) if (!("on" + type in globalThis)) define(globalThis, type);
+  for (const name of ["HTMLBodyElement", "HTMLFrameSetElement"]) {
+    if (typeof globalThis[name] !== "function") continue;
+    for (const type of windowTypes) {
+      Object.defineProperty(globalThis[name].prototype, "on" + type, { get() { return globalThis["on" + type]; }, set(value) { globalThis["on" + type] = value; }, enumerable: true, configurable: true });
+    }
+  }
   __solarSetHelper("contentHandler", (element, name, value) => {
     const type = name.slice(2);
     if (!types.includes(type) && !windowTypes.has(type)) return;
