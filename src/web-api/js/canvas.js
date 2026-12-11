@@ -587,9 +587,33 @@
   Object.defineProperty(globalThis, "__solarCanvasInternals", { configurable: true, enumerable: false, value: {
     setWebGl(factory) { glFactory = factory; }, attach: N.CanvasAttach, pixelsOf, surfaces: canvasSurfaces, isCanvas: (v) => v instanceof HTMLCanvas || (typeof OffscreenCanvas === "function" && v instanceof OffscreenCanvas),
   } });
+  // ImageBitmapRenderingContext: a context whose only drawing is to take over a bitmap, shown on the canvas by a 2D surface the canvas keeps under it.
+  const bitmapContexts = new WeakMap();
+  class ImageBitmapRenderingContext {
+    #canvas; #attributes;
+    constructor(t, canvas, attributes) { if (t !== token) throw new TypeError("Illegal constructor"); this.#canvas = canvas; this.#attributes = { alpha: !attributes || attributes.alpha !== false }; }
+    get canvas() { return this.#canvas; }
+    getContextAttributes() { return { ...this.#attributes }; }
+    transferFromImageBitmap(bitmap) {
+      const surface = contexts.get(this.#canvas) || makeContext(this.#canvas, this.#canvas.width, this.#canvas.height);
+      surface.clearRect(0, 0, this.#canvas.width, this.#canvas.height);
+      if (bitmap === null) return;
+      if (!(bitmap instanceof ImageBitmap)) throw new TypeError("Failed to execute 'transferFromImageBitmap' on 'ImageBitmapRenderingContext': parameter 1 is not of type 'ImageBitmap'.");
+      if (ImageBitmap.id(bitmap) < 0) throw fail("InvalidStateError", "Failed to execute 'transferFromImageBitmap' on 'ImageBitmapRenderingContext': The image source is detached.");
+      surface.drawImage(bitmap, 0, 0);
+      bitmap.close();
+    }
+  }
+  tag(ImageBitmapRenderingContext, "ImageBitmapRenderingContext");
+  define(globalThis, "ImageBitmapRenderingContext", ImageBitmapRenderingContext);
   const getAnyContext = (canvas, type, attributes, w, h) => {
     type = String(type);
-    if (type === "2d") return glContexts.has(canvas) ? null : (contexts.get(canvas) || makeContext(canvas, w, h));
+    if (type === "bitmaprenderer") {
+      if (glContexts.has(canvas) || (contexts.has(canvas) && !bitmapContexts.has(canvas))) return null;
+      if (!bitmapContexts.has(canvas)) bitmapContexts.set(canvas, new ImageBitmapRenderingContext(token, canvas, attributes));
+      return bitmapContexts.get(canvas);
+    }
+    if (type === "2d") return glContexts.has(canvas) || bitmapContexts.has(canvas) ? null : (contexts.get(canvas) || makeContext(canvas, w, h));
     if ((type === "webgl" || type === "webgl2" || type === "experimental-webgl") && glFactory) {
       if (contexts.has(canvas)) return null;
       const existing = glContexts.get(canvas);
