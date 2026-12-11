@@ -593,6 +593,9 @@ void DefineHtmlElementInterfaces(Context& ctx) {
   }
   for (const char* tag : kPlainTags) dom::RegisterHtmlElementInterface(ctx, tag, htmlElement);
   DefineSvgElementInterfaces(ctx);
+  qe::ClassRef math = qe::DefineClass(ctx, "MathMLElement", IllegalConstructor, 0, dom::InterfacePrototype(ctx, dom::Interface::Element));
+  qe::DefineGlobal(ctx, "MathMLElement", math.constructor);
+  dom::SetMathMlElementInterface(ctx, math.prototype);
 }
 
 }  // namespace solar::html

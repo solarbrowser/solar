@@ -44,11 +44,13 @@ struct HtmlTable : DOMObject {
   std::unordered_map<std::string, Object*> byTag;
   std::unordered_map<std::string, Object*> svgByTag;  // the interfaces of SVG elements by name
   Object* svgElement = nullptr;                          // SVGElement: the ones that have none of their own
+  Object* mathElement = nullptr;                         // MathMLElement: every MathML element's
   Object* unknown = nullptr;
   void Visit(Quanta::Visitor& visitor) {
     for (auto& entry : byTag) visitor.Mark(entry.second);
     for (auto& entry : svgByTag) visitor.Mark(entry.second);
     visitor.Mark(svgElement);
+    visitor.Mark(mathElement);
     visitor.Mark(unknown);
   }
 };
@@ -593,6 +595,15 @@ Object* SvgElementPrototype(Context& ctx, std::string_view localName) {
   if (!table) return nullptr;
   const auto found = table->svgByTag.find(std::string(localName));
   return found != table->svgByTag.end() ? found->second : table->svgElement;
+}
+
+void SetMathMlElementInterface(Context& ctx, Object* prototype) {
+  if (HtmlTable* table = TableOf(ctx, true)) table->mathElement = prototype;
+}
+
+Object* MathMlElementPrototype(Context& ctx) {
+  HtmlTable* table = TableOf(ctx, false);
+  return table ? table->mathElement : nullptr;
 }
 
 Object* UnknownHtmlElementPrototype(Context& ctx) {
