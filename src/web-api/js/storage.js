@@ -79,19 +79,34 @@
     class TaskPriorityChangeEvent extends Event {
       constructor(type, init) { super(type, init); this.previousPriority = init && init.previousPriority; }
     }
+    class TaskSignal extends AbortSignal {
+      get priority() { return priorities.get(this) || "user-visible"; }
+    }
+    const priorities = new WeakMap();
+    Object.defineProperty(TaskSignal.prototype, Symbol.toStringTag, { value: "TaskSignal", configurable: true });
+    TaskSignal.any = function any(signals, init = {}) {
+      const signal = AbortSignal.any(signals);
+      const priority = init.priority === undefined ? "user-visible" : init.priority;
+      Object.setPrototypeOf(signal, TaskSignal.prototype);
+      priorities.set(signal, typeof priority === "string" ? priority : priority.priority);
+      return signal;
+    };
+    hide("TaskSignal", TaskSignal);
     class TaskController extends AbortController {
       #priority;
       constructor(init = {}) {
         super();
         this.#priority = init.priority === undefined ? "user-visible" : String(init.priority);
         if (!(this.#priority in delays)) throw new TypeError(`The provided value '${this.#priority}' is not a valid enum value of type TaskPriority.`);
-        Object.defineProperty(this.signal, "priority", { get: () => this.#priority, configurable: true });
+        Object.setPrototypeOf(this.signal, TaskSignal.prototype);
+        priorities.set(this.signal, this.#priority);
       }
       setPriority(priority) {
         priority = String(priority);
         if (!(priority in delays)) throw new TypeError(`The provided value '${priority}' is not a valid enum value of type TaskPriority.`);
         const previous = this.#priority;
         this.#priority = priority;
+        priorities.set(this.signal, priority);
         this.signal.dispatchEvent(new TaskPriorityChangeEvent("prioritychange", { previousPriority: previous }));
       }
     }

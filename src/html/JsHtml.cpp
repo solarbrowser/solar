@@ -909,14 +909,26 @@ const char* const kPlatformScript = R"JS(
     Object.defineProperty(globalThis, "crypto", { value: new Crypto(), writable: true, enumerable: true, configurable: true });
   }
   if (typeof requestIdleCallback === "undefined") {
-    define(globalThis, "requestIdleCallback", function requestIdleCallback(callback) {
-      const start = Date.now();
-      return setTimeout(() => callback({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (Date.now() - start)) }), 1);
+    const made = new WeakMap();
+    class IdleDeadline {
+      constructor() { throw new TypeError("Illegal constructor"); }
+      get didTimeout() { return made.get(this).timedOut; }
+      timeRemaining() { return Math.max(0, 50 - (Date.now() - made.get(this).start)); }
+    }
+    Object.defineProperty(IdleDeadline.prototype, Symbol.toStringTag, { value: "IdleDeadline", configurable: true });
+    define(globalThis, "IdleDeadline", IdleDeadline);
+    define(globalThis, "requestIdleCallback", function requestIdleCallback(callback, options) {
+      const asked = Date.now();
+      return setTimeout(() => {
+        const deadline = Object.create(IdleDeadline.prototype);
+        const timeout = options && options.timeout;
+        made.set(deadline, { start: Date.now(), timedOut: timeout > 0 && Date.now() - asked >= timeout });
+        callback(deadline);
+      }, 1);
     });
     define(globalThis, "cancelIdleCallback", function cancelIdleCallback(handle) { clearTimeout(handle); });
   }
   if (typeof navigator !== "undefined") {
-    if (!navigator.sendBeacon) define(navigator, "sendBeacon", function sendBeacon() { return true; });
     if (!("connection" in navigator)) Object.defineProperty(navigator, "connection", { value: Object.assign(new EventTarget(), { effectiveType: "4g", downlink: 10, rtt: 50, saveData: false }), configurable: true, enumerable: true });
     if (!("deviceMemory" in navigator)) Object.defineProperty(navigator, "deviceMemory", { value: 8, configurable: true, enumerable: true });
     if (!("mediaDevices" in navigator)) Object.defineProperty(navigator, "mediaDevices", { value: Object.assign(new EventTarget(), { enumerateDevices: () => Promise.resolve([]), getUserMedia: () => Promise.reject(new DOMException("Requested device not found", "NotFoundError")), getSupportedConstraints: () => ({}) }), configurable: true, enumerable: true });
