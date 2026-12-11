@@ -83,6 +83,13 @@
   }
   if (typeof File === "function") add(File.prototype, "lastModifiedDate", { get() { return new Date(this.lastModified); } });
 
+  // Every event interface says its own name (Object.prototype.toString).
+  for (const name of Object.getOwnPropertyNames(globalThis)) {
+    if (!name.endsWith("Event")) continue;
+    const C = Object.getOwnPropertyDescriptor(globalThis, name).value;
+    if (typeof C === "function" && C.prototype && !Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  }
+
   // Selection's older names, and getComposedRanges.
   if (typeof Selection === "function") {
     for (const [name, source] of [["baseNode", "anchorNode"], ["baseOffset", "anchorOffset"], ["extentNode", "focusNode"], ["extentOffset", "focusOffset"]]) add(Selection.prototype, name, { get() { return this[source]; } });
