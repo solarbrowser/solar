@@ -45,17 +45,6 @@
       define(globalThis, name, C);
     }
   }
-  if (!("DOMError" in globalThis)) {
-    class DOMError {
-      #name; #message;
-      constructor(name, message = "") { this.#name = String(name); this.#message = String(message); }
-      get name() { return this.#name; }
-      get message() { return this.#message; }
-    }
-    Object.defineProperty(DOMError.prototype, Symbol.toStringTag, { value: "DOMError", configurable: true });
-    define(globalThis, "DOMError", DOMError);
-  }
-
   // What enumerateDevices gives is a MediaDeviceInfo, and an InputDeviceInfo for a camera or microphone.
   const devices = typeof navigator === "object" && navigator.mediaDevices;
   if (devices && typeof devices.enumerateDevices === "function" && !("MediaDeviceInfo" in globalThis)) {
