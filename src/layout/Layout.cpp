@@ -204,14 +204,19 @@ namespace {
 
 // The boxes of elements whose animation changed only how they are drawn are given the style they draw with now (opacity, transform, its background color); what else is read at
 // paint time is read from the style then. False when a box is of a kind that is not for this (its style makes a stacking context or a containing block differently now).
-bool RefreshDrawn(Quanta::Context& ctx, Tree& tree, const std::vector<dom::Document::DrawAnimated>& entries) {
-  for (const dom::Document::DrawAnimated& entry : entries) {
-    dom::Element* element = entry.element;
-    const std::vector<Box*>& boxes = BoxesOf(tree, element);
-    if (boxes.empty()) continue;
-    const std::shared_ptr<const BoxStyle> fresh = ReadStyle(ctx, element, entry.pseudo);
-    if (!fresh) return false;
-    for (Box* box : boxes) {
+bool RefreshDrawn(Quanta::Context& ctx, dom::Document* document, Tree& tree, const std::vector<dom::Document::DrawAnimated>& entries) {
+  // (Every style is read before any box is touched: reading one can ask a container's size, which lays out again and takes the boxes away.)
+  std::vector<std::shared_ptr<const BoxStyle>> styles(entries.size());
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (BoxesOf(tree, entries[i].element).empty()) continue;
+    styles[i] = ReadStyle(ctx, entries[i].element, entries[i].pseudo);
+    if (!styles[i] || document->layoutTree.get() != &tree) return false;
+  }
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const dom::Document::DrawAnimated& entry = entries[i];
+    const std::shared_ptr<const BoxStyle>& fresh = styles[i];
+    if (!fresh) continue;
+    for (Box* box : BoxesOf(tree, entry.element)) {
       if (box->pseudo != entry.pseudo) continue;  // (the boxes of the element are not the ones of its pseudo-elements)
       if (!box->style) return false;
       if (box->style->containsPositioned != fresh->containsPositioned || box->style->stackingContext != fresh->stackingContext) return false;
@@ -291,7 +296,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
     document->drawAnimated.clear();
     Tree* current = document->layoutTree.get();
     if (current && current->root && current->builtFor == versionNow() && !current->damaged) {
-      if (!RefreshDrawn(ctx, *current, pending)) css::NoteAnimatedStyleChange(true, false);  // (a box that cannot: layout is made again)
+      if (!RefreshDrawn(ctx, document, *current, pending)) css::NoteAnimatedStyleChange(true, false);  // (a box that cannot: layout is made again)
     }
   }
   if (document->layoutTree && document->layoutTree->builtFor == versionNow() && document->layoutTree->root && (!document->layoutTree->truncated || g_previewBudget > 0)) return document->layoutTree.get();
