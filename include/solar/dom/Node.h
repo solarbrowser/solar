@@ -472,6 +472,8 @@ struct Element : Node {
   // lowering its case.
   Attr* FindAttribute(std::string_view name) const;
   Attr* FindAttribute(std::string_view namespaceUri, std::string_view localName) const;
+  // The same with names the caller keeps (as selectors and style do for id and class): compared by their pointers, not by their texts.
+  Attr* FindAttributeNamed(const Name& namespaceUri, const Name& localName) const;
   bool IsHtml() const { return namespaceUri == kHtmlNamespace; }
   bool IsHtml(std::string_view local) const { return IsHtml() && localName == local; }
   void Visit(Quanta::Visitor& visitor);

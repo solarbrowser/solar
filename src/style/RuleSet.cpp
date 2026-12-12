@@ -7,6 +7,7 @@
 #include "solar/style/RuleSet.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 
@@ -450,11 +451,21 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
                     const AncestorFilter* above, bool starting) const {
   const Matching matching(*this);
   const Index& index = index_[context.pseudoElement != nullptr];
-  std::vector<uint32_t> candidates = index.any;
-  if (!index.root.empty() && IsRootElement(element)) candidates.insert(candidates.end(), index.root.begin(), index.root.end());
+  // The lists of the selectors the element may match, by what it is.
+  const std::vector<uint32_t>* lists[16];
+  size_t listCount = 0;
+  std::vector<const std::vector<uint32_t>*> moreLists;
+  const auto add = [&](const std::vector<uint32_t>& list) {
+    if (list.empty()) return;
+    if (listCount < std::size(lists)) lists[listCount++] = &list;
+    else moreLists.push_back(&list);
+  };
+  add(index.any);
+  if (!index.root.empty() && IsRootElement(element)) add(index.root);
   const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
+    if (map.empty()) return;
     const auto found = map.find(key);
-    if (found != map.end()) candidates.insert(candidates.end(), found->second.begin(), found->second.end());
+    if (found != map.end()) add(found->second);
   };
   const ElementAtoms& atoms = AtomsOf(element);
   if (atoms.hasId) take(index.byId, atoms.id);
@@ -463,9 +474,39 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   if (!index.byAttribute.empty()) {
     for (const dom::Attr* attr : element->AttributesInView()) take(index.byAttribute, attr->localName.str());
   }
-  // (The selectors are numbered in the order of the rules: sorted, they are in cascade order, and a class twice on the element is one.)
-  std::sort(candidates.begin(), candidates.end());
-  candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+  // (The selectors are numbered in the order of the rules: in order, they are in cascade order, and a class twice on the element is one.) Each list is in
+  // order already, as the selectors were added: they are merged, which was a sort of all of them for each element (the most of the time of a restyle of a page
+  // with thousands of rules).
+  std::vector<uint32_t> candidates;
+  {
+    size_t total = 0;
+    bool ordered = true;
+    const auto each = [&](auto&& f) {
+      for (size_t i = 0; i < listCount; ++i) f(*lists[i]);
+      for (const std::vector<uint32_t>* list : moreLists) f(*list);
+    };
+    each([&](const std::vector<uint32_t>& list) {
+      total += list.size();
+      if (ordered && !std::is_sorted(list.begin(), list.end())) ordered = false;
+    });
+    candidates.reserve(total);
+    if (!ordered) {
+      each([&](const std::vector<uint32_t>& list) { candidates.insert(candidates.end(), list.begin(), list.end()); });
+      std::sort(candidates.begin(), candidates.end());
+    } else if (listCount > 0) {
+      candidates.assign(lists[0]->begin(), lists[0]->end());
+      std::vector<uint32_t> merged;
+      bool firstList = true;
+      each([&](const std::vector<uint32_t>& list) {
+        if (firstList) { firstList = false; return; }
+        merged.clear();
+        merged.reserve(candidates.size() + list.size());
+        std::merge(candidates.begin(), candidates.end(), list.begin(), list.end(), std::back_inserter(merged));
+        candidates.swap(merged);
+      });
+    }
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+  }
 
   std::unordered_map<int, bool> held;
   const std::function<bool(int)> holds = [&](int group) {

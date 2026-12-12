@@ -1646,6 +1646,13 @@ Attr* Element::FindAttribute(std::string_view name) const {
   return nullptr;
 }
 
+Attr* Element::FindAttributeNamed(const Name& ns, const Name& local) const {
+  for (Attr* attribute : AttributesInView()) {
+    if (attribute->localName == local && attribute->namespaceUri == ns) return attribute;
+  }
+  return nullptr;
+}
+
 Attr* Element::FindAttribute(std::string_view ns, std::string_view local) const {
   for (Attr* attribute : AttributesInView()) {
     if (attribute->namespaceUri == ns && attribute->localName == local) return attribute;
