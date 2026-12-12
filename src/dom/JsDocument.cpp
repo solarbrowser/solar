@@ -491,7 +491,7 @@ const NameIndex& NameIndexOf(Document* document) {
     }
   }
   // (Those that came in any order are put in the order of the tree where more than one has a name: that is what a collection of them is in.)
-  const auto inTreeOrder = [](Element* a, Element* b) { return (CompareDocumentPosition(a, b) & kFollowing) != 0; };
+  const auto inTreeOrder = [](Element* a, Element* b) { return TreeOrderLess(a, b); };
   for (auto* map : {&index.byName, &index.named}) {
     for (auto& entry : *map) {
       if (entry.second.size() > 1) std::sort(entry.second.begin(), entry.second.end(), inTreeOrder);
@@ -518,7 +518,7 @@ const std::vector<Element*>* WindowNamedElements(Document* document, const std::
   const auto byName = index.byName.find(name);
   if (byName != index.byName.end()) {
     merged.insert(merged.end(), byName->second.begin(), byName->second.end());
-    std::sort(merged.begin(), merged.end(), [](Element* a, Element* b) { return (CompareDocumentPosition(a, b) & kFollowing) != 0; });
+    std::sort(merged.begin(), merged.end(), TreeOrderLess);
   }
   std::vector<Element*>& stored = index.windowMerged[name];
   stored = std::move(merged);

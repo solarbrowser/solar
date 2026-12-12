@@ -232,7 +232,10 @@ void DropFromId(IdIndex& index, Element* element) {
 }
 void SyncIds(IdIndex& index) {
   if (index.dirty.empty()) return;
-  std::vector<std::vector<Element*>*> touched;
+  // What a bucket had is in the order of the tree. What comes into it is held apart, sorted, and merged in at the end: a page whose templates repeat ids has buckets
+  // of hundreds, and sorting the whole of each again for every few elements added was most of what appending to such a page cost.
+  // (Kept by the id and not by the bucket: a bucket that is emptied while this goes on is taken out of the map.)
+  std::unordered_map<std::string, std::vector<Element*>> added;
   for (Element* element : index.dirty) {
     const Attr* attribute = element->FindAttribute("", "id");
     const std::string now = attribute ? attribute->value : std::string();
@@ -242,14 +245,16 @@ void SyncIds(IdIndex& index) {
       DropFromId(index, element);
     }
     if (now.empty()) continue;
-    std::vector<Element*>& bucket = index.byId[now];
-    bucket.push_back(element);
+    added[now].push_back(element);
     index.idOf[element] = now;
-    if (bucket.size() > 1) touched.push_back(&bucket);
   }
   index.dirty.clear();
-  for (std::vector<Element*>* bucket : touched) {
-    std::sort(bucket->begin(), bucket->end(), [](Element* a, Element* b) { return (CompareDocumentPosition(a, b) & kFollowing) != 0; });
+  for (auto& [id, elements] : added) {
+    std::vector<Element*>* bucket = &index.byId[id];
+    if (elements.size() > 1) std::sort(elements.begin(), elements.end(), TreeOrderLess);
+    const size_t sorted = bucket->size();
+    bucket->insert(bucket->end(), elements.begin(), elements.end());
+    if (sorted) std::inplace_merge(bucket->begin(), bucket->begin() + static_cast<std::ptrdiff_t>(sorted), bucket->end(), TreeOrderLess);
   }
 }
 // `add`: the elements of the subtree are to be looked at; otherwise they go out of the index.
@@ -1541,26 +1546,63 @@ bool IsEqualNode(const Node* a, const Node* b) {
 
 namespace {
 
-// `a` comes before `b` in tree order; both are in one tree and neither contains the other.
-bool Precedes(const Node* a, const Node* b) {
-  std::vector<const Node*> pathA, pathB;
-  for (const Node* n = a; n; n = n->parentNode) pathA.push_back(n);
-  for (const Node* n = b; n; n = n->parentNode) pathB.push_back(n);
-  // From the root down, to where they part.
-  size_t i = pathA.size(), j = pathB.size();
-  while (i > 0 && j > 0 && pathA[i - 1] == pathB[j - 1]) {
-    --i;
-    --j;
+// Where two nodes are against each other, found in one walk up from each (no list of ancestors is made): the depth of each, which tells whether they are in one tree
+// and whether one holds the other, and then the two children of the node where their paths meet, which are siblings. The siblings are looked through from the one
+// toward both ends at once, so that what it costs is how far apart they are and not how many children their parent has (a list of comments has hundreds).
+enum class Order { Same, Disconnected, AContainsB, BContainsA, ABefore, BBefore };
+Order OrderOf(const Node* a, const Node* b) {
+  if (a == b) return Order::Same;
+  size_t depthA = 0, depthB = 0;
+  const Node* rootA = a;
+  const Node* rootB = b;
+  while (const Node* up = ParentOf(rootA)) {
+    rootA = up;
+    ++depthA;
   }
-  if (i == 0) return true;   // a contains b
-  if (j == 0) return false;  // b contains a
-  for (const Node* n = pathA[i - 1]->nextSibling; n; n = n->nextSibling) {
-    if (n == pathB[j - 1]) return true;
+  while (const Node* up = ParentOf(rootB)) {
+    rootB = up;
+    ++depthB;
   }
-  return false;
+  if (rootA != rootB) return Order::Disconnected;
+  const Node* x = a;
+  const Node* y = b;
+  for (; depthA > depthB; --depthA) x = ParentOf(x);
+  for (; depthB > depthA; --depthB) y = ParentOf(y);
+  if (x == b) return Order::BContainsA;
+  if (y == a) return Order::AContainsB;
+  while (ParentOf(x) != ParentOf(y)) {
+    x = ParentOf(x);
+    y = ParentOf(y);
+  }
+  for (const Node *forward = NextSiblingOf(x), *backward = PreviousSiblingOf(x); forward || backward;) {
+    if (forward) {
+      if (forward == y) return Order::ABefore;
+      forward = NextSiblingOf(forward);
+    }
+    if (backward) {
+      if (backward == y) return Order::BBefore;
+      backward = PreviousSiblingOf(backward);
+    }
+  }
+  return Order::BBefore;  // (not reached in a well-formed tree)
 }
 
 }  // namespace
+
+bool TreeOrderLess(const Node* a, const Node* b) {
+  switch (OrderOf(a, b)) {
+    case Order::Same:
+    case Order::BContainsA:
+    case Order::BBefore:
+      return false;
+    case Order::AContainsB:
+    case Order::ABefore:
+      return true;
+    case Order::Disconnected:
+      return std::less<const Node*>()(a, b);
+  }
+  return false;
+}
 
 uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
   if (thisNode == other) return 0;
@@ -1582,12 +1624,14 @@ uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
       }
     }
   }
-  if (!node1 || !node2 || node1->Root() != node2->Root()) {
+  const Order order = node1 && node2 ? OrderOf(node1, node2) : Order::Disconnected;
+  if (order == Order::Disconnected) {
     return kDisconnected | kImplementationSpecific | (std::less<const Node*>()(node1, node2) ? kPreceding : kFollowing);
   }
-  if ((node1->Contains(node2) && !attr1) || (node1 == node2 && attr2)) return kContains | kPreceding;
-  if ((node2->Contains(node1) && !attr2) || (node1 == node2 && attr1)) return kContainedBy | kFollowing;
-  return Precedes(node1, node2) ? kPreceding : kFollowing;
+  if ((order == Order::AContainsB && !attr1) || (order == Order::Same && attr2)) return kContains | kPreceding;
+  if ((order == Order::BContainsA && !attr2) || (order == Order::Same && attr1)) return kContainedBy | kFollowing;
+  // (An attribute's element, or one that holds it, comes before it.)
+  return order == Order::ABefore || order == Order::AContainsB || order == Order::Same ? kPreceding : kFollowing;
 }
 
 // ---- Attributes ----

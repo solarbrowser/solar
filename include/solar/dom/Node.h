@@ -780,6 +780,9 @@ bool IsEqualNode(const Node* a, const Node* b);
 // compareDocumentPosition's bit set.
 constexpr uint16_t kDisconnected = 1, kPreceding = 2, kFollowing = 4, kContains = 8, kContainedBy = 16, kImplementationSpecific = 32;
 uint16_t CompareDocumentPosition(Node* a, Node* b);
+// `a` comes before `b` in tree order (an ancestor before what it holds); nodes of two trees are put in an order of their own, which is fixed. A strict weak order, for sorting:
+// what CompareDocumentPosition(a, b) & kFollowing says, worked out in one walk up from each.
+bool TreeOrderLess(const Node* a, const Node* b);
 
 // ---- Names ----
 // Whether `name` is an XML Name (the Name production), and an NCName (one without a colon).

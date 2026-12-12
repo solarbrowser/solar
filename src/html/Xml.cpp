@@ -1256,7 +1256,7 @@ struct Serialization {
     }
     bool styleWritten = false;
     std::string styleValue;
-    std::vector<std::pair<std::string, std::string>> localNameSet;
+    std::vector<std::pair<dom::Name, dom::Name>> localNameSet;
     for (const dom::Attr* attribute : element->attributes) {
       const std::optional<std::string> attributeNs = Ns(attribute->namespaceUri);
       const auto name = std::make_pair(attribute->namespaceUri, attribute->localName);
