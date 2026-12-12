@@ -542,7 +542,7 @@ bool Document::NamedGetter(Context& ctx, Document& self, const std::string& name
   if (count == 0) return false;
   if (count == 1) {
     // An iframe is the window of the document in it.
-    if (first->IsHtml("iframe")) out = first->contentWindow ? qe::FromObject(first->contentWindow) : qe::Null();
+    if (first->IsHtml("iframe")) out = first->X().contentWindow ? qe::FromObject(first->X().contentWindow) : qe::Null();
     else out = qe::FromObject(first);
     return true;
   }

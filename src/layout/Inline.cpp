@@ -969,9 +969,9 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     // The first line has the strut of its ::first-line.
     firstStrutAbove = strutAbove;
     firstStrutBelow = strutBelow;
-    if (container.firstLineStyle) {
+    if (container.R().firstLineStyle) {
       double firstLineHeight = 0;
-      const Metrics m = BoxMetrics(lc, *container.firstLineStyle, firstLineHeight);
+      const Metrics m = BoxMetrics(lc, *container.R().firstLineStyle, firstLineHeight);
       const double half = (firstLineHeight - (m.ascent + m.descent)) / 2;
       firstStrutAbove = m.ascent + half;
       firstStrutBelow = m.descent + half;
@@ -1505,8 +1505,8 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
           const BoxStyle& lineStyle = *piece.inlineParent->style;
           const bool central = (lineStyle.writingMode == WritingMode::VerticalRl || lineStyle.writingMode == WritingMode::VerticalLr) && !lineStyle.sidewaysText && !(ownBaseline >= 0);
           const double middle = (b.margin.top + b.height + b.margin.bottom) / 2;
-          const double aboveBase = central ? middle + b.rubyOver : b.margin.top + baselineInBox + b.rubyOver;
-          const double belowBase = central ? b.margin.top + b.height + b.margin.bottom - middle + b.rubyUnder : b.height - baselineInBox + b.margin.bottom + b.rubyUnder;
+          const double aboveBase = central ? middle + b.R().rubyOver : b.margin.top + baselineInBox + b.R().rubyOver;
+          const double belowBase = central ? b.margin.top + b.height + b.margin.bottom - middle + b.R().rubyUnder : b.height - baselineInBox + b.margin.bottom + b.R().rubyUnder;
           double shift = parentShift;
           const BoxStyle& s = *b.style;
           double lh = 0;
@@ -1644,7 +1644,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
         // `above` holds the margin top plus baseline offset; the border box starts after the margin.
         item.rect.x += originX;
         // (what a ruby has over it is outside its box: the box starts below that)
-        item.rect.y = originY + top + item.box->margin.top + item.box->rubyOver;
+        item.rect.y = originY + top + item.box->margin.top + item.box->R().rubyOver;
         // position: relative moves it (and its contents with it) from where it was put.
         item.rect.x += p.relX;
         item.rect.y += p.relY;

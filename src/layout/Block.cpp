@@ -211,7 +211,7 @@ FloatRecord PlaceFloat(LayoutContext& lc, Box& box, double cbLeft, double cbWidt
 void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double& w, double& h, bool ignoreWidth) {
   const BoxStyle& s = *box.style;
   // The natural size and the attributes, but for what size containment says: it has none of its own, and contain-intrinsic-size is the size instead.
-  double nw = box.naturalWidth, nh = box.naturalHeight, nr = box.naturalRatio, aw = box.attrWidth, ah = box.attrHeight;
+  double nw = box.R().naturalWidth, nh = box.R().naturalHeight, nr = box.R().naturalRatio, aw = box.R().attrWidth, ah = box.R().attrHeight;
   if (s.containSizeInline) { nw = s.containIntrinsicWidthSet ? s.containIntrinsicWidth.value : 0; nr = 0; aw = -1; }
   if (s.containSizeBlock) { nh = s.containIntrinsicHeightSet ? s.containIntrinsicHeight.value : 0; nr = 0; ah = -1; }
   const bool contained = s.containSizeInline || s.containSizeBlock;
@@ -225,7 +225,7 @@ void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double
   if (s.height.kind == Length::Kind::Stretch && Known(cbHeight)) cssH = std::max(0.0, cbHeight - MarginOf(s, 0, cbWidth) - MarginOf(s, 2, cbWidth) - extrasV);
   double ratio = nr;
   if (!contained) {
-    if (ratio <= 0 && nw > 0 && nh > 0 && !box.defaultSize) ratio = nw / nh;
+    if (ratio <= 0 && nw > 0 && nh > 0 && !box.R().defaultSize) ratio = nw / nh;
     if (ratio <= 0 && aw > 0 && ah > 0) ratio = aw / ah;
   }
   if (s.aspectRatio > 0 && !s.aspectRatioAuto) ratio = s.aspectRatio;
@@ -286,24 +286,24 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     ReplacedContentSize(box, kNaN, kNaN, w, h);
     box.minContent = box.maxContent = w;
     // (With a ratio alone it can be made as small as its room: a flex or grid track is not held open at 300.)
-    if (box.naturalWidth < 0 && box.naturalHeight < 0 && box.naturalRatio > 0 && s.width.IsAuto() && s.height.IsAuto()) box.minContent = 0;
+    if (box.R().naturalWidth < 0 && box.R().naturalHeight < 0 && box.R().naturalRatio > 0 && s.width.IsAuto() && s.height.IsAuto()) box.minContent = 0;
     return;
   }
   if (s.containSizeInline && (!IsGridDisplay(s.display) || s.gridLanes)) {  // its contents count for nothing
     const dom::Element* element = box.element();
     // (content-visibility: auto keeps the block size it had, not the inline size, as the engines that sized the tests do.)
-    if (s.containIntrinsicWidthAuto && s.skipContents && element && element->lastRenderedWidth >= 0) {
-      box.minContent = box.maxContent = element->lastRenderedWidth;
+    if (s.containIntrinsicWidthAuto && s.skipContents && element && element->X().lastRenderedWidth >= 0) {
+      box.minContent = box.maxContent = element->X().lastRenderedWidth;
       return;
     }
-    box.minContent = box.maxContent = s.containIntrinsicWidthSet ? s.containIntrinsicWidth.value : (box.emptyWidth >= 0 ? box.emptyWidth : 0);
+    box.minContent = box.maxContent = s.containIntrinsicWidthSet ? s.containIntrinsicWidth.value : (box.R().emptyWidth >= 0 ? box.R().emptyWidth : 0);
     return;
   }
   if (box.formControl) {
-    box.minContent = box.maxContent = box.naturalWidth;
+    box.minContent = box.maxContent = box.R().naturalWidth;
     return;
   }
-  if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->rubyRole != 0) {
+  if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->R().rubyRole != 0) {
     RubyContentSizes(lc, box, box.minContent, box.maxContent);
     return;
   }
@@ -627,8 +627,8 @@ static void LayoutBlockLevelDetecting(LayoutContext& lc, Box& box, double cbWidt
   const bool keepOwnFrame = lc.keepOwnFrame;
   dom::Element* const element = box.node && box.node->IsElement() ? static_cast<dom::Element*>(box.node) : nullptr;
   // Without the keyword there is no last remembered size.
-  if (element && element->lastRenderedWidth >= 0 && !box.style->containIntrinsicWidthAuto && !box.style->containIntrinsicHeightAuto && !box.style->contentVisibilityAuto) {
-    element->lastRenderedWidth = element->lastRenderedHeight = -1;
+  if (element && element->X().lastRenderedWidth >= 0 && !box.style->containIntrinsicWidthAuto && !box.style->containIntrinsicHeightAuto && !box.style->contentVisibilityAuto) {
+    if (element->extras) element->extras->lastRenderedWidth = element->extras->lastRenderedHeight = -1;
   }
   box.scrollbarForce[0] = box.scrollbarForce[1] = false;
   if (element && lc.tree.keepScrollbars) {
@@ -882,8 +882,8 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     width = rw;
     // A height it is given (stretched in a grid) with an automatic width gives the width by the ratio.
     if (Known(forceHeight) && s.width.IsAuto() && !s.containSizeInline) {
-      double ratio = box.naturalRatio;
-      if (ratio <= 0 && box.naturalWidth > 0 && box.naturalHeight > 0) ratio = box.naturalWidth / box.naturalHeight;
+      double ratio = box.R().naturalRatio;
+      if (ratio <= 0 && box.R().naturalWidth > 0 && box.R().naturalHeight > 0) ratio = box.R().naturalWidth / box.R().naturalHeight;
       if (s.aspectRatio > 0 && !s.aspectRatioAuto) ratio = s.aspectRatio;
       if (ratio > 0) width = std::max(0.0, forceHeight) * ratio;
     }
@@ -1025,9 +1025,9 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     ReplacedContentSize(box, cbWidth, cbHeight, rw, rh);
     // (when the width was forced, or is not what the style said once clamped, the height follows the ratio)
     if (Known(forceWidth) || std::fabs(width - rw) > 1e-9) {
-      double ratio = box.naturalRatio;
-      if (ratio <= 0 && box.naturalWidth > 0 && box.naturalHeight > 0) ratio = box.naturalWidth / box.naturalHeight;
-      if (ratio <= 0 && box.attrWidth > 0 && box.attrHeight > 0) ratio = box.attrWidth / box.attrHeight;
+      double ratio = box.R().naturalRatio;
+      if (ratio <= 0 && box.R().naturalWidth > 0 && box.R().naturalHeight > 0) ratio = box.R().naturalWidth / box.R().naturalHeight;
+      if (ratio <= 0 && box.R().attrWidth > 0 && box.R().attrHeight > 0) ratio = box.R().attrWidth / box.R().attrHeight;
       if (s.aspectRatio > 0 && !s.aspectRatioAuto) ratio = s.aspectRatio;
       const bool heightFixed = Known(ResolveSize(s.height, cbHeight)) || s.height.kind == Length::Kind::Stretch ;
       if (!heightFixed && ratio > 0) rh = width / ratio;
@@ -1039,7 +1039,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   // ---- contents ----
   box.collapsedThrough = false;
   box.baseline = -1;
-  if (box.formControl && box.controlAscent >= 0) box.baseline = box.ContentTop() + box.controlAscent;
+  if (box.formControl && box.R().controlAscent >= 0) box.baseline = box.ContentTop() + box.R().controlAscent;
   double contentHeight = 0;
   // align-content other than normal puts the contents of a block container in the room it has, and makes it a formatting context.
   const bool plainBlock = !box.replaced && !IsFlexDisplay(s.display) && !IsGridDisplay(s.display) && !IsTableDisplay(s.display) && s.display != Display::TableCell;
@@ -1079,7 +1079,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   if (box.replaced) {
     contentHeight = Known(specifiedHeight) ? specifiedHeight : 0;
     hasContent = true;
-  } else if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->rubyRole != 0) {
+  } else if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->R().rubyRole != 0) {
     lc.cbX = contentLeftBfc;
     LayoutRuby(lc, box, width, contentHeight);
     hasContent = true;
@@ -1142,8 +1142,8 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   double usedHeight;
   if (Known(specifiedHeight)) usedHeight = specifiedHeight;
   else if (Known(ratioHeight)) usedHeight = ratioHeight;
-  else if (s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) && (s.containIntrinsicHeightAuto || s.contentVisibilityAuto) && s.skipContents && box.element() && box.element()->lastRenderedHeight >= 0) usedHeight = box.element()->lastRenderedHeight;
-  else usedHeight = s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) ? (s.containIntrinsicHeightSet ? s.containIntrinsicHeight.value : (box.emptyHeight >= 0 ? box.emptyHeight : box.formControl ? box.naturalHeight : 0)) : (box.formControl ? box.naturalHeight : contentHeight);
+  else if (s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) && (s.containIntrinsicHeightAuto || s.contentVisibilityAuto) && s.skipContents && box.element() && box.element()->X().lastRenderedHeight >= 0) usedHeight = box.element()->X().lastRenderedHeight;
+  else usedHeight = s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) ? (s.containIntrinsicHeightSet ? s.containIntrinsicHeight.value : (box.R().emptyHeight >= 0 ? box.R().emptyHeight : box.formControl ? box.R().naturalHeight : 0)) : (box.formControl ? box.R().naturalHeight : contentHeight);
   if (!Known(forceHeight)) {
     const double maxH = ResolveSize(s.maxHeight, cbHeight);
     if (Known(maxH)) usedHeight = std::min(usedHeight, std::max(0.0, maxH - (borderBox ? extrasV : sbV)));
@@ -1285,7 +1285,7 @@ double AbsoluteInset(const Box& box, int side, double viewportWidth, double view
     break;
   }
   (void)holder;
-  const Length& given = (box.anchoredStyle ? box.anchoredStyle->Physical() : box.style->Physical()).inset[side];
+  const Length& given = (box.R().anchoredStyle ? box.R().anchoredStyle->Physical() : box.style->Physical()).inset[side];
   const double basis = side % 2 == 0 ? ch : cw;
   if (!given.IsAuto()) {
     const double v = ResolveSize(given, basis);
@@ -1439,7 +1439,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a);
 // does not fit in the containing block the insets leave, with the next of its position-try-fallbacks that does.
 void PlaceOne(LayoutContext& lc, Box& a) {
   if (!NeedsAnchors(*a.style)) {
-    a.anchoredStyle = nullptr;
+    if (a.rare) a.rare->anchoredStyle = nullptr;
     PlaceOneAt(lc, a);
     return;
   }
@@ -1460,7 +1460,7 @@ void PlaceOne(LayoutContext& lc, Box& a) {
     lc.areaKnown = result.area;
     lc.areaX = result.areaX; lc.areaY = result.areaY; lc.areaWidth = result.areaWidth; lc.areaHeight = result.areaHeight;
     PlaceOneAt(lc, a);
-    a.anchoredStyle = result.style;
+    a.W().anchoredStyle = result.style;
     if (!options.empty()) {
       // The margin box must be inside the containing block (the area, when there is one) less the insets.
       double x = result.area ? result.areaX : cb.x, y = result.area ? result.areaY : cb.y, w = result.area ? result.areaWidth : cb.width, h = result.area ? result.areaHeight : cb.height;
@@ -1519,7 +1519,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   bool inGridArea = false;
   const Box* cbGrid = cbPhys.box;
   // Inside a grid container, the grid-placement properties name the area that is the containing block.
-  if (cbPhys.box && IsGridDisplay(cbPhys.box->style->display) && cbPhys.box->gridLines) {
+  if (cbPhys.box && IsGridDisplay(cbPhys.box->style->display) && cbPhys.box->R().gridLines) {
     const Box& g = *cbPhys.box;
     const Edges own = EdgesToFrame(g.Mode(), g.border);
     const double paddingW = g.ownWidth - own.left - own.right, paddingH = g.ownHeight - own.top - own.bottom;

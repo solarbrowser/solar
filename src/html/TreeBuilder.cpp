@@ -334,7 +334,7 @@ TreeBuilder::Location TreeBuilder::AppropriatePlace(Node* overrideTarget) const 
     }
   }
   if (!IsHtmlElement(AsElement(target), "template")) return {target, reference};
-  return {static_cast<Element*>(target)->templateContents, nullptr};
+  return {static_cast<Element*>(target)->X().templateContents, nullptr};
 }
 
 TreeBuilder::Location TreeBuilder::AdjustedInsertionLocation(Node* overrideTarget) const {
@@ -365,10 +365,10 @@ Element* TreeBuilder::CreateElementForToken(const Token& token, std::string_view
   Element* element = intoTemplateContent ? dom::CreateElementInFragment(ctx_, document, token.name, ns, is) : dom::CreateElement(ctx_, document, token.name, ns, "", is, willExecuteScript);
   if (scriptHandler_) retained_.Append(qe::FromObject(element));
   if (element->IsHtml("script")) {
-    element->scriptParserInserted = true;
-    element->scriptForceAsync = false;
+    element->MakeX().scriptParserInserted = true;
+    element->MakeX().scriptForceAsync = false;
     // A script made by the fragment parser is never run.
-    element->scriptStarted = fragmentContext_ != nullptr;
+    element->MakeX().scriptStarted = fragmentContext_ != nullptr;
   }
   for (const TokenAttribute& attribute : token.attributes) {
     dom::Attr* node = attribute.localName.empty() ? dom::NewAttr(ctx_, document, "", "", attribute.name, attribute.value)
@@ -818,7 +818,7 @@ void TreeBuilder::InHead(Token& token) {
     }
     shadow->availableToElementInternals = true;
     shadow->declarative = true;
-    templateElement->templateContents = shadow;
+    templateElement->MakeX().templateContents = shadow;
     return;
   }
   if (IsEnd(token, "template")) {

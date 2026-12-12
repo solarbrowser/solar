@@ -46,10 +46,10 @@ bool UpdateContainerSizes(Tree& tree, std::vector<dom::Element*>& changedContain
       const double h = std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical());
       // (A container of inline-size is asked of in the inline axis only: for the other the queries have nothing, and the layout is not made again for it.)
       const bool vertical = box.style->writingMode != WritingMode::HorizontalTb;
-      const bool wDiffers = std::fabs(element->containerWidth - w) > 0.005, hDiffers = std::fabs(element->containerHeight - h) > 0.005;
+      const bool wDiffers = std::fabs(element->X().containerWidth - w) > 0.005, hDiffers = std::fabs(element->X().containerHeight - h) > 0.005;
       if (wDiffers || hDiffers) {
-        element->containerWidth = w;
-        element->containerHeight = h;
+        element->MakeX().containerWidth = w;
+        element->MakeX().containerHeight = h;
         if (box.style->sizeContainerBothAxes || (vertical ? hDiffers : wDiffers)) {
           changedContainers.push_back(element);
           changed = true;
@@ -137,7 +137,7 @@ bool SameBoxes(const Box& a, const Box& b, std::string& where) {
     if (!close(ea[i].top, eb[i].top) || !close(ea[i].right, eb[i].right) || !close(ea[i].bottom, eb[i].bottom) || !close(ea[i].left, eb[i].left)) return differ("edges");
   }
   if (!close(a.topPositive, b.topPositive) || !close(a.topNegative, b.topNegative) || !close(a.bottomPositive, b.bottomPositive) || !close(a.bottomNegative, b.bottomNegative) || a.collapsedThrough != b.collapsedThrough) return differ("margins");
-  if (!close(a.ownWidth, b.ownWidth) || !close(a.ownHeight, b.ownHeight) || !close(a.rubyOver, b.rubyOver) || !close(a.rubyUnder, b.rubyUnder)) return differ("own/ruby");
+  if (!close(a.ownWidth, b.ownWidth) || !close(a.ownHeight, b.ownHeight) || !close(a.R().rubyOver, b.R().rubyOver) || !close(a.R().rubyUnder, b.R().rubyUnder)) return differ("own/ruby");
   if (a.fragments.size() != b.fragments.size()) return differ("fragments");
   for (size_t i = 0; i < a.fragments.size(); ++i) {
     if (!close(a.fragments[i].x, b.fragments[i].x) || !close(a.fragments[i].y, b.fragments[i].y) || !close(a.fragments[i].width, b.fragments[i].width) || !close(a.fragments[i].height, b.fragments[i].height)) return differ("fragment");
@@ -700,9 +700,9 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
   const bool isInline = box->kind != Box::Kind::Block;  // a non-replaced inline: width and height are not used values
   static const char* const sides[4] = {"top", "right", "bottom", "left"};
   // A min or max size that was an anchor-size() with no anchor is the size it falls back to, or the initial one.
-  if (box->anchoredStyle && (property == "min-width" || property == "min-height" || property == "max-width" || property == "max-height")) {
+  if (box->R().anchoredStyle && (property == "min-width" || property == "min-height" || property == "max-width" || property == "max-height")) {
     const BoxStyle& given = box->style->Physical();
-    const BoxStyle& resolved = box->anchoredStyle->Physical();
+    const BoxStyle& resolved = box->R().anchoredStyle->Physical();
     const Length& was = property == "min-width" ? given.minWidth : property == "min-height" ? given.minHeight : property == "max-width" ? given.maxWidth : given.maxHeight;
     const Length& now = property == "min-width" ? resolved.minWidth : property == "min-height" ? resolved.minHeight : property == "max-width" ? resolved.maxWidth : resolved.maxHeight;
     if (was.IsAnchor()) {
@@ -753,10 +753,10 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
       return true;
     }
   }
-  if ((property == "grid-template-columns" || property == "grid-template-rows") && box->gridLines) {
+  if ((property == "grid-template-columns" || property == "grid-template-rows") && box->R().gridLines) {
     // The used tracks of a grid container, with the names of the lines.
     const int axis = property == "grid-template-columns" ? 1 : 0;
-    const GridLines& g = *box->gridLines;
+    const GridLines& g = *box->R().gridLines;
     // A subgrid has the lines of the grid above: its used value is subgrid, and the names of each line it spans.
     if (box->SubgridRead(axis).active) {
       std::string text = "subgrid";
@@ -947,7 +947,7 @@ void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& d
     if (found != tree.scroll.end()) { dx += found->second.first; dy += found->second.second; }
   };
   // (A fixed box that is anchored to an element is put where the anchor is in the page, and the page scrolling moves it with the anchor.)
-  const auto isFixed = [](const Box* q) { return q->kind == Box::Kind::Block && q->style && q->style->position == Position::Fixed && !q->anchoredStyle; };
+  const auto isFixed = [](const Box* q) { return q->kind == Box::Kind::Block && q->style && q->style->position == Position::Fixed && !q->R().anchoredStyle; };
   for (const Box* p = start; p; p = p->parent) {
     // (What a box scrolls moves what it holds, a fixed box too: it is what is above it that does not move it.)
     if (p != start || includeStart) addScroll(p);

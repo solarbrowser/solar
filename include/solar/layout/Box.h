@@ -104,12 +104,36 @@ struct LayoutMemo {
   double ownFirstBaseline = -1, ownLastBaseline = -1;
 };
 
+// What few boxes have: replaced elements and form controls, list items, ruby, ::first-line, grids, anchored boxes. Kept apart, in a block made when one of them is
+// first written (see Box::W), so that the box of a plain element or of a text is a size class smaller (a page has a box for each of tens of thousands of nodes).
+struct BoxRare {
+  // Replaced boxes: the natural size, negative where there is none.
+  double naturalWidth = -1, naturalHeight = -1;
+  bool defaultSize = false;  // 300 by 150 because the picture says no size and no ratio: the ratio of those is not its ratio
+  double emptyWidth = -1, emptyHeight = -1;  // a form control: its size with nothing in it, which size containment gives it
+  double controlAscent = -1;  // a form control with text: where its baseline is, from the top of its content box
+  double naturalRatio = 0;   // width / height, 0 when it has none
+  std::string imageUrl;      // an image (img, input type=image): its address, absolute, for painting
+  double attrWidth = -1, attrHeight = -1;  // the width and height attributes, which size it when the style does not
+  int listValue = 0;           // a list item's counter
+  double rubyOver = 0, rubyUnder = 0;  // a ruby: how far its annotations reach above and below it, which the line it is on makes room for
+  uint8_t rubyRole = 0;        // in a ruby: 1 a base, 2 an annotation over it, 3 one under it
+  std::shared_ptr<const BoxStyle> firstLineStyle;  // the style of its ::first-line, when it has one
+  std::shared_ptr<const BoxStyle> anchoredStyle;   // a positioned box with anchors: its style with their lengths worked out, as it was placed
+  std::vector<FirstLineEdit> firstLineEdits;
+  std::shared_ptr<GridLines> gridLines;  // a grid container's, once laid out
+};
+
 struct Box {
   enum class Kind : uint8_t { Block, Inline, Text, LineBreak };
   Kind kind = Kind::Block;
   bool anonymous = false;
   bool inlineLevel = false;   // takes part in its parent's inline formatting context (inline boxes, text, atomic inlines)
   bool replaced = false;
+  bool outsideMarker = false;  // a list item's marker, outside its principal box
+  bool formControl = false;   // a form control: a box with a size of its own when its width and height are auto
+  bool hasInlineContent = false;  // the children are all inline-level
+  bool collapsedThrough = false;
   dom::Node* node = nullptr;  // null for anonymous boxes
   std::shared_ptr<const BoxStyle> style;
   Box* parent = nullptr;
@@ -119,21 +143,8 @@ struct Box {
   std::string text;           // Text: the characters of the node
   std::string processed;      // Text: after white space and text-transform, as shaped
   std::vector<uint32_t> processedSource;  // Text: for each byte of `processed` the byte of `text` it came from (one more at the end)
-  int listValue = 0;           // a list item's counter
-  double rubyOver = 0, rubyUnder = 0;  // a ruby: how far its annotations reach above and below it, which the line it is on makes room for
-  uint8_t rubyRole = 0;        // in a ruby: 1 a base, 2 an annotation over it, 3 one under it
-  bool outsideMarker = false;  // a list item's marker, outside its principal box
   std::string pseudo;         // "::before", "::after", "::marker" for generated content
 
-  // Replaced boxes: the natural size, negative where there is none.
-  double naturalWidth = -1, naturalHeight = -1;
-  bool defaultSize = false;  // 300 by 150 because the picture says no size and no ratio: the ratio of those is not its ratio
-  double emptyWidth = -1, emptyHeight = -1;  // a form control: its size with nothing in it, which size containment gives it
-  bool formControl = false;   // a form control: a box with a size of its own when its width and height are auto
-  double controlAscent = -1;  // a form control with text: where its baseline is, from the top of its content box
-  double naturalRatio = 0;   // width / height, 0 when it has none
-  std::string imageUrl;      // an image (img, input type=image): its address, absolute, for painting
-  double attrWidth = -1, attrHeight = -1;  // the width and height attributes, which size it when the style does not
 
   // The border box in its own frame, before the sizes are turned into the parent's: the frame the contents are placed in.
   double ownWidth = 0, ownHeight = 0;
@@ -144,15 +155,10 @@ struct Box {
   double x = 0, y = 0, width = 0, height = 0;
   Edges margin, border, padding;
   Edges scrollbar;  // the room scrollbars take, which is part of the padding (and gutters, which are kept whether or not a scrollbar is shown)
-  bool scrollbarForce[2] = {false, false};  // a scrollbar overflow: auto came to need: [0] the one on the right or left, [1] the one at the bottom
   // Inline boxes: where each piece of it fell, relative to the border box of the block container that holds the lines.
   std::vector<Rect> fragments;
   // Block containers with inline content: the lines, in the container's border box.
   std::vector<Line> lines;
-  std::shared_ptr<const BoxStyle> firstLineStyle;  // the style of its ::first-line, when it has one
-  std::shared_ptr<const BoxStyle> anchoredStyle;   // a positioned box with anchors: its style with their lengths worked out, as it was placed
-  std::vector<FirstLineEdit> firstLineEdits;
-  bool hasInlineContent = false;  // the children are all inline-level
   // (Made when a grid sets them: nearly no box is a subgrid, and a pair of them is 130 bytes.)
   struct SubgridStore {
     SubgridTracks axis[2];
@@ -169,10 +175,8 @@ struct Box {
   void ClearSubgridActive() {
     if (subgridStore) subgridStore->axis[0].active = subgridStore->axis[1].active = false;
   }
-  std::shared_ptr<GridLines> gridLines;  // a grid container's, once laid out
   // Margin collapsing: the margins that go out through the top and bottom of the box as sums of the largest positive and most negative.
   double topPositive = 0, topNegative = 0, bottomPositive = 0, bottomNegative = 0;
-  bool collapsedThrough = false;
   // Out of flow boxes: where the box would have been, in the border box of its parent (for position: absolute's auto offsets).
   double staticX = 0, staticY = 0;
   // position: relative shifts.
@@ -186,11 +190,8 @@ struct Box {
   double firstBaseline = -1;
   double ownFirstBaseline = -1, ownLastBaseline = -1;  // the baselines in the box's own frame (the others are given up when it is turned into its parent's)
   // A flex or grid item is its own formatting context whatever its style.
-  bool forceBfc = false;
   // Kept from the tree before when nothing in it changed (see Builder): a box whose subtree depends on more than the document's nodes is volatile.
-  bool volatileSubtree = false;
   uint64_t reusedIn = 0;  // the build that took it over from the tree before
-  bool sameDom = false;   // an element's box: nothing of the element or under it (nodes, attributes) is another than when the box before it was made (see Graft)
   // The last two ways it was laid out, and which of them the boxes under it are as laid out in now (a box that is asked in two ways in turn by its parent, a flex item that is
   // stretched after it was measured, has both): see LayoutBlockLevel.
   static constexpr int kMemoSlots = 2;
@@ -204,21 +205,37 @@ struct Box {
     return memoStore->slot[i];
   }
   bool MemoValid(int i) const { return memoStore && memoStore->slot[i].valid; }
+  // (The flags are kept together: one apart from the next left seven bytes empty each time, and the box a size class larger.)
+  bool scrollbarForce[2] = {false, false};  // a scrollbar overflow: auto came to need: [0] the one on the right or left, [1] the one at the bottom
+  bool forceBfc = false;
+  bool volatileSubtree = false;
+  bool sameDom = false;   // an element's box: nothing of the element or under it (nodes, attributes) is another than when the box before it was made (see Graft)
   int8_t memoDesc = -1;
-  uint64_t memoDescSerial = 0;  // the tree whose layout left what is under it as it is
   bool memoStrict = false;        // it was left unsettled once: it is left as it was only when asked the way its contents are laid out as
   bool memoStrictFresh = false;  // it was made strict by the last layout (see LayoutDocument): it stays so for the next, and is let go of after it if it was not found unsettled again
   mutable int8_t autoOverflowBelow = -1;  // the box, or one under it, has an overflow of auto (-1: not looked at)
+  mutable uint8_t featuresBelow = 0;
+  bool memoInconsistent = false;  // its size and place are those of another slot than the one its contents are laid out as: to be settled before the layout is done
+  bool converted = false;  // what is in it is in the physical frame already (it has not been laid out since)
+  uint64_t memoDescSerial = 0;  // the tree whose layout left what is under it as it is
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
   enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kKnown = 128 };
-  mutable uint8_t featuresBelow = 0;
   uint8_t FeaturesBelow() const;
-  bool memoInconsistent = false;  // its size and place are those of another slot than the one its contents are laid out as: to be settled before the layout is done
   uint64_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
-  bool converted = false;  // what is in it is in the physical frame already (it has not been laid out since)
   // Intrinsic widths, cached.
   double minContent = -1, maxContent = -1;
+
+  // The rare fields: R() to read them (the defaults where the box has none), W() to write them (made on the first write).
+  std::unique_ptr<BoxRare> rare;
+  const BoxRare& R() const {
+    static const BoxRare none;
+    return rare ? *rare : none;
+  }
+  BoxRare& W() {
+    if (!rare) rare = std::make_unique<BoxRare>();
+    return *rare;
+  }
 
   Box* AddChild(std::unique_ptr<Box> child) {
     child->parent = this;
@@ -234,6 +251,8 @@ struct Box {
   double ContentWidth() const { return width - border.Horizontal() - padding.Horizontal(); }
   double ContentHeight() const { return height - border.Vertical() - padding.Vertical(); }
 };
+// A page has a box for each of tens of thousands of nodes, and the allocator's size classes go 640, 768, 896: a field more can cost a fifth of each.
+static_assert(sizeof(Box) <= 640, "Box grew past its size class");
 
 // Whether the box is painted as a stacking context: what its style says, and a flex or grid item with a z-index, positioned or not (the style alone does not know it is one).
 inline bool IsStackingContext(const Box& box) {

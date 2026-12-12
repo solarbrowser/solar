@@ -85,21 +85,21 @@ constexpr char kSlot[] = "slot";
 Value GetAttributes(Context& ctx, Value t, qe::Args, Value) {
   Element* self = ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->attributeMap) {
-    self->attributeMap = NewNamedNodeMap(ctx, self);
+  if (!self->X().attributeMap) {
+    self->MakeX().attributeMap = NewNamedNodeMap(ctx, self);
     self->NoteWrite();
   }
-  return qe::FromObject(self->attributeMap);
+  return qe::FromObject(self->X().attributeMap);
 }
 
 Value GetClassList(Context& ctx, Value t, qe::Args, Value) {
   Element* self = ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->tokenList) {
-    self->tokenList = NewTokenList(ctx, self, "class");
+  if (!self->X().tokenList) {
+    self->MakeX().tokenList = NewTokenList(ctx, self, "class");
     self->NoteWrite();
   }
-  return qe::FromObject(self->tokenList);
+  return qe::FromObject(self->X().tokenList);
 }
 
 // [PutForwards=value]: assigning to classList assigns to its value.

@@ -317,10 +317,10 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
     return (unit.empty() || unit == "px") ? v : -1;
   };
   if (svgRoot) {
-    box.attrWidth = attribute("width");
-    box.attrHeight = attribute("height");
-    box.naturalWidth = box.attrWidth;
-    box.naturalHeight = box.attrHeight;
+    box.W().attrWidth = attribute("width");
+    box.W().attrHeight = attribute("height");
+    box.W().naturalWidth = box.R().attrWidth;
+    box.W().naturalHeight = box.R().attrHeight;
     if (const dom::Attr* vb = element->FindAttribute("viewBox")) {
       double v[4] = {0, 0, 0, 0};
       const char* p = vb->Value().c_str();
@@ -333,61 +333,61 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
         p = e;
         ++n;
       }
-      if (n == 4 && v[2] > 0 && v[3] > 0) box.naturalRatio = v[2] / v[3];
+      if (n == 4 && v[2] > 0 && v[3] > 0) box.W().naturalRatio = v[2] / v[3];
     }
     // The ratio is that of the attributes when there are both; the view box is for when there is not.
-    if (box.attrWidth > 0 && box.attrHeight > 0) box.naturalRatio = box.attrWidth / box.attrHeight;
-    if (box.naturalWidth < 0 && box.naturalHeight < 0 && box.naturalRatio == 0) { box.naturalWidth = 300; box.naturalHeight = 150; box.defaultSize = true; }
+    if (box.R().attrWidth > 0 && box.R().attrHeight > 0) box.W().naturalRatio = box.R().attrWidth / box.R().attrHeight;
+    if (box.R().naturalWidth < 0 && box.R().naturalHeight < 0 && box.R().naturalRatio == 0) { box.W().naturalWidth = 300; box.W().naturalHeight = 150; box.W().defaultSize = true; }
     return true;
   }
   if (name == "img" || (name == "input" && element->FindAttribute("type") && element->FindAttribute("type")->Value() == "image")) {
-    box.attrWidth = attribute("width");
-    box.attrHeight = attribute("height");
+    box.W().attrWidth = attribute("width");
+    box.W().attrHeight = attribute("height");
     const auto chosen = name == "img" ? ChooseImageSource(element) : std::make_pair(element->FindAttribute("src") ? element->FindAttribute("src")->Value() : std::string(), 1.0);
     const std::string& src = chosen.first;
     const double density = chosen.second > 0 ? chosen.second : 1;
     double w = -1, h = -1, ratio = 0;
-    if (!src.empty()) box.imageUrl = AbsoluteAddress(src, base);
-    if (!src.empty() && box.attrWidth > 0 && box.attrHeight > 0) {
+    if (!src.empty()) box.W().imageUrl = AbsoluteAddress(src, base);
+    if (!src.empty() && box.R().attrWidth > 0 && box.R().attrHeight > 0) {
       // A picture with both its sizes given is laid out by them: what it is is not waited for (and the page is not laid out again when it comes).
-      box.naturalWidth = box.attrWidth;
-      box.naturalHeight = box.attrHeight;
-      box.naturalRatio = box.attrWidth / box.attrHeight;
+      box.W().naturalWidth = box.R().attrWidth;
+      box.W().naturalHeight = box.R().attrHeight;
+      box.W().naturalRatio = box.R().attrWidth / box.R().attrHeight;
     } else if (!src.empty() && ImageMetricsOf(src, base, w, h, ratio)) {
-      box.naturalWidth = w / density;
-      box.naturalHeight = h / density;
-      box.naturalRatio = ratio;
+      box.W().naturalWidth = w / density;
+      box.W().naturalHeight = h / density;
+      box.W().naturalRatio = ratio;
     } else {
-      box.naturalWidth = box.naturalHeight = 0;  // broken: nothing, unless the attributes say
-      box.naturalRatio = 0;
+      box.W().naturalWidth = box.W().naturalHeight = 0;  // broken: nothing, unless the attributes say
+      box.W().naturalRatio = 0;
     }
     return true;
   }
   if (name == "canvas") {
-    box.naturalWidth = attribute("width");
-    box.naturalHeight = attribute("height");
-    if (box.naturalWidth < 0) box.naturalWidth = 300;
-    if (box.naturalHeight < 0) box.naturalHeight = 150;
-    box.naturalRatio = box.naturalHeight > 0 ? box.naturalWidth / box.naturalHeight : 0;
+    box.W().naturalWidth = attribute("width");
+    box.W().naturalHeight = attribute("height");
+    if (box.R().naturalWidth < 0) box.W().naturalWidth = 300;
+    if (box.R().naturalHeight < 0) box.W().naturalHeight = 150;
+    box.W().naturalRatio = box.R().naturalHeight > 0 ? box.R().naturalWidth / box.R().naturalHeight : 0;
     return true;
   }
   if (name == "video" || name == "iframe" || name == "embed" || name == "object") {
-    box.attrWidth = attribute("width");
-    box.attrHeight = attribute("height");
-    box.naturalWidth = 300;
-    box.naturalHeight = 150;
-    box.naturalRatio = name == "video" ? 0 : 2;
+    box.W().attrWidth = attribute("width");
+    box.W().attrHeight = attribute("height");
+    box.W().naturalWidth = 300;
+    box.W().naturalHeight = 150;
+    box.W().naturalRatio = name == "video" ? 0 : 2;
     if (name == "video") {
       if (const dom::Attr* poster = element->FindAttribute("poster")) {
-        if (!poster->Value().empty()) box.imageUrl = AbsoluteAddress(poster->Value(), base);
+        if (!poster->Value().empty()) box.W().imageUrl = AbsoluteAddress(poster->Value(), base);
       }
       // A video that has its first pictures is as large as they are.
       if (auto player = media::SourceOf(element)) {
         const media::PlayerState state = player->State();
         if (state.videoWidth > 0 && state.videoHeight > 0) {
-          box.naturalWidth = state.videoWidth;
-          box.naturalHeight = state.videoHeight;
-          box.naturalRatio = static_cast<double>(state.videoWidth) / state.videoHeight;
+          box.W().naturalWidth = state.videoWidth;
+          box.W().naturalHeight = state.videoHeight;
+          box.W().naturalRatio = static_cast<double>(state.videoWidth) / state.videoHeight;
         }
       }
     }
@@ -1066,7 +1066,7 @@ class Builder {
       }
       box->style = changed;
     }
-    box->listValue = listValue;
+    box->W().listValue = listValue;
     const BoxStyle& s = *box->style;
     box->inlineLevel = !s.IsBlockLevel() && !s.IsOutOfFlow() && !s.IsFloating() &&
                        (s.display == Display::Inline || s.display == Display::InlineBlock || s.display == Display::InlineFlex || s.display == Display::InlineGrid ||
@@ -1251,7 +1251,7 @@ class Builder {
       box->style = style;
       box->inlineLevel = false;
       box->kind = Box::Kind::Block;
-      box->rubyRole = static_cast<uint8_t>(role);
+      box->W().rubyRole = static_cast<uint8_t>(role);
       return box;
     };
     std::vector<std::unique_ptr<Box>> pending;
@@ -1270,7 +1270,7 @@ class Builder {
           centered->textAlign = TextAlign::Center;
           base->style = centered;
         }
-        base->rubyRole = 1;
+        base->W().rubyRole = 1;
         for (auto& p : pending) base->AddChild(std::move(p));
         columns.push_back({std::move(base), {}});
       }
@@ -1282,7 +1282,7 @@ class Builder {
         base->kind = Box::Kind::Block;
         base->anonymous = true;
         base->style = AnonymousStyle(*ruby.style, Display::Block);
-        base->rubyRole = 1;
+        base->W().rubyRole = 1;
         columns.push_back({std::move(base), {}});
       }
       const int role = note->style->rubyUnder ? 3 : 2;
@@ -1393,7 +1393,7 @@ class Builder {
       if (!ContentText(*markerStyle, element, text)) return;
     } else {
       const bool string = !type.empty() && (type[0] == '"' || type[0] == '\'');
-      text = FormatCounter(box.listValue, type);
+      text = FormatCounter(box.R().listValue, type);
       if (!string) text = styles_->Prefix(type.empty() ? "decimal" : type) + text + styles_->Suffix(type.empty() ? "decimal" : type);
     }
     if (text.empty()) return;
@@ -1719,12 +1719,12 @@ class Grafting {
   bool Same(const Box& made, const Box& before) {
     if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == serial_) return false;
     // (A box that depends on more than its nodes — a counter, what a replaced element holds — is compared like any other: the one that was made anew was made with those there are now.)
-    if (made.firstLineStyle || before.firstLineStyle || !before.firstLineEdits.empty() || before.anchoredStyle) return false;
-    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.listValue != before.listValue || made.rubyRole != before.rubyRole ||
-        made.outsideMarker != before.outsideMarker || made.defaultSize != before.defaultSize || made.formControl != before.formControl) return false;
-    if (made.naturalWidth != before.naturalWidth || made.naturalHeight != before.naturalHeight || made.naturalRatio != before.naturalRatio || made.emptyWidth != before.emptyWidth ||
-        made.emptyHeight != before.emptyHeight || made.controlAscent != before.controlAscent || made.attrWidth != before.attrWidth || made.attrHeight != before.attrHeight) return false;
-    if (made.text != before.text || made.imageUrl != before.imageUrl || made.children.size() != before.children.size()) return false;
+    if (made.R().firstLineStyle || before.R().firstLineStyle || !before.R().firstLineEdits.empty() || before.R().anchoredStyle) return false;
+    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole ||
+        made.outsideMarker != before.outsideMarker || made.R().defaultSize != before.R().defaultSize || made.formControl != before.formControl) return false;
+    if (made.R().naturalWidth != before.R().naturalWidth || made.R().naturalHeight != before.R().naturalHeight || made.R().naturalRatio != before.R().naturalRatio || made.R().emptyWidth != before.R().emptyWidth ||
+        made.R().emptyHeight != before.R().emptyHeight || made.R().controlAscent != before.R().controlAscent || made.R().attrWidth != before.R().attrWidth || made.R().attrHeight != before.R().attrHeight) return false;
+    if (made.text != before.text || made.R().imageUrl != before.R().imageUrl || made.children.size() != before.children.size()) return false;
     if (!made.style || !before.style || !SameStyle(*made.style, *before.style)) return false;
     for (size_t i = 0; i < made.children.size(); ++i) {
       if (!before.children[i] || !Same(*made.children[i], *before.children[i])) return false;

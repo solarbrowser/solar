@@ -1106,8 +1106,8 @@ struct Serialization {
     }
     markup += ">";
     if (skipEndTag) return markup;
-    if (html && element->localName == "template" && element->templateContents) {
-      markup += Children(element->templateContents, inherited, map, index);
+    if (html && element->localName == "template" && element->X().templateContents) {
+      markup += Children(element->X().templateContents, inherited, map, index);
     } else {
       markup += Children(element, inherited, map, index);
     }

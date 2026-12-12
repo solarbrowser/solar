@@ -1204,7 +1204,7 @@ std::vector<CssStyleSheet*> SheetsOfTreeUncached(dom::Node* root, Quanta::Contex
   std::vector<CssStyleSheet*> sheets;
   for (dom::Node* node = root; node; node = node->NextInTree(root)) {
     dom::Element* element = dom::AsElement(node);
-    if (element && element->styleSheet) sheets.push_back(static_cast<CssStyleSheet*>(element->styleSheet));
+    if (element && element->X().styleSheet) sheets.push_back(static_cast<CssStyleSheet*>(element->X().styleSheet));
   }
   // Then the ones adopted, in the order they are in the array.
   Quanta::Object* adopted = root->IsDocument() ? static_cast<dom::Document*>(root)->adoptedStyleSheets : root->IsFragment() ? static_cast<dom::DocumentFragment*>(root)->adoptedStyleSheets : nullptr;
@@ -1543,10 +1543,11 @@ std::unordered_map<dom::Element*, StyleEntry>& Cache() {
 
 // The element's entry, made when there is none. (Entries leave the table only when it is emptied, which makes a new generation, and when their element is gone.)
 StyleEntry& EntryOf(dom::Element* element) {
-  if (element->styleEntry && element->styleEntryGeneration == g_cacheGeneration) return *static_cast<StyleEntry*>(element->styleEntry);
+  if (element->extras && element->extras->styleEntry && element->extras->styleEntryGeneration == g_cacheGeneration) return *static_cast<StyleEntry*>(element->extras->styleEntry);
   StyleEntry& entry = Cache()[element];
-  element->styleEntry = &entry;
-  element->styleEntryGeneration = g_cacheGeneration;
+  dom::Element::Extras& extras = element->MakeX();
+  extras.styleEntry = &entry;
+  extras.styleEntryGeneration = g_cacheGeneration;
   return entry;
 }
 
@@ -6496,3 +6497,4 @@ std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element
 }
 
 }  // namespace solar::css
+

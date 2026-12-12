@@ -97,9 +97,9 @@ void Dump(const dom::Node* node, int depth, std::string& out) {
       }
       std::sort(attributes.begin(), attributes.end());
       for (const auto& [attributeName, value] : attributes) out += indent + "  " + attributeName + "=\"" + value + "\"\n";
-      if (element->templateContents) {
+      if (element->X().templateContents) {
         out += indent + "  content\n";
-        for (const dom::Node* child = element->templateContents->firstChild; child; child = child->nextSibling) Dump(child, depth + 2, out);
+        for (const dom::Node* child = element->X().templateContents->firstChild; child; child = child->nextSibling) Dump(child, depth + 2, out);
         return;
       }
       break;

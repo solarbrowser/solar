@@ -138,7 +138,7 @@ struct Flex {
       if (row != mainAxis) {
         // In the block axis they are the height of the contents; an image is as high as it is by itself.
         if (it.box->replaced) {
-          const double natural = it.box->naturalHeight >= 0 ? it.box->naturalHeight : 150;
+          const double natural = it.box->R().naturalHeight >= 0 ? it.box->R().naturalHeight : 150;
           return natural;
         }
         return kNaN;
@@ -179,9 +179,9 @@ struct Flex {
     const Box& b = *it.box;
     const BoxStyle& s = *b.style;
     const Align::Kind a = (s.alignSelf.kind == Align::Kind::Auto) ? style.alignItems.kind : s.alignSelf.kind;
-    if (!b.replaced || b.naturalWidth >= 0 || b.naturalHeight >= 0 || b.naturalRatio <= 0 || !s.height.IsAuto() || wraps || !Known(crossAvailable)) return kNaN;
+    if (!b.replaced || b.R().naturalWidth >= 0 || b.R().naturalHeight >= 0 || b.R().naturalRatio <= 0 || !s.height.IsAuto() || wraps || !Known(crossAvailable)) return kNaN;
     if ((a != Align::Kind::Normal && a != Align::Kind::Stretch) || it.autoCrossStart || it.autoCrossEnd) return kNaN;
-    return std::max(0.0, crossAvailable - it.marginCrossStart - it.marginCrossEnd - it.padBorderCross) * b.naturalRatio;
+    return std::max(0.0, crossAvailable - it.marginCrossStart - it.marginCrossEnd - it.padBorderCross) * b.R().naturalRatio;
   }
 
   double ContentMain(Item& it, double crossForColumn) {
@@ -230,7 +230,7 @@ struct Flex {
         base = Specified(it, basis, true);
       }
       if (!Known(base)) {
-        if (b.replaced && !row && b.naturalHeight >= 0) base = b.naturalHeight;
+        if (b.replaced && !row && b.R().naturalHeight >= 0) base = b.R().naturalHeight;
         else base = ContentMain(it, crossForColumn);
       }
       it.baseSize = std::max(0.0, base);
@@ -245,7 +245,7 @@ struct Flex {
         if (minLen.IsAuto() && !scroller) {
           // The content-based minimum: the smaller of what the size property says and the content.
           double content = MinContentMain(it, crossForColumn);
-          if (b.replaced && row && b.naturalWidth >= 0) content = b.naturalWidth;
+          if (b.replaced && row && b.R().naturalWidth >= 0) content = b.R().naturalWidth;
           const double specifiedSize = Specified(it, row ? s.width : s.height, true);
           double suggestion = Known(specifiedSize) ? std::min(specifiedSize, content) : content;
           minV = std::min(suggestion, it.maxMain);

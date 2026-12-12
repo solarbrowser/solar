@@ -246,11 +246,11 @@ Value HasChildNodes(Context& ctx, Value t, qe::Args, Value) {
 Value GetChildNodes(Context& ctx, Value t, qe::Args, Value) {
   Node* self = ThisNode(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->childNodesList) {
-    self->childNodesList = NewCollection(ctx, JsCollection::Kind::ChildNodes, self, true);
-    self->NoteWrite(qe::FromObject(self->childNodesList));
+  if (!self->lists || !self->lists->childNodesList) {
+    self->MakeLists().childNodesList = NewCollection(ctx, JsCollection::Kind::ChildNodes, self, true);
+    self->NoteWrite(qe::FromObject(self->lists->childNodesList));
   }
-  return qe::FromObject(self->childNodesList);
+  return qe::FromObject(self->lists->childNodesList);
 }
 
 Value GetFirstChild(Context& ctx, Value t, qe::Args, Value) {
@@ -531,11 +531,11 @@ Element* NextElement(Node* node, bool forward) {
 Value GetChildren(Context& ctx, Value t, qe::Args, Value) {
   Node* self = ThisNode(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->childrenList) {
-    self->childrenList = NewCollection(ctx, JsCollection::Kind::Children, self, false);
-    self->NoteWrite(qe::FromObject(self->childrenList));
+  if (!self->lists || !self->lists->childrenList) {
+    self->MakeLists().childrenList = NewCollection(ctx, JsCollection::Kind::Children, self, false);
+    self->NoteWrite(qe::FromObject(self->lists->childrenList));
   }
-  return qe::FromObject(self->childrenList);
+  return qe::FromObject(self->lists->childrenList);
 }
 
 Value GetFirstElementChild(Context& ctx, Value t, qe::Args, Value) {

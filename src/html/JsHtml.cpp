@@ -88,7 +88,7 @@ dom::Element* FragmentContext(dom::Node* node) {
 
 dom::Node* FragmentTarget(dom::Node* node) {
   dom::Element* element = dom::AsElement(node);
-  if (element && element->namespaceUri == dom::kHtmlNamespace && element->localName == "template" && element->templateContents) return element->templateContents;
+  if (element && element->namespaceUri == dom::kHtmlNamespace && element->localName == "template" && element->X().templateContents) return element->X().templateContents;
   return node;
 }
 
@@ -203,7 +203,7 @@ Value CreateContextualFragment(Context& ctx, Value t, qe::Args args, Value) {
   }
   dom::DocumentFragment* fragment = ParseFragment(ctx, context, markup, ScriptingMode::Fragment);
   for (dom::Node* n = fragment->firstChild; n; n = n->NextInTree(fragment)) {
-    if (dom::Element* element = dom::AsElement(n); element && element->IsHtml("script")) element->scriptStarted = false;
+    if (dom::Element* element = dom::AsElement(n); element && element->IsHtml("script") && element->extras) element->extras->scriptStarted = false;
   }
   return qe::FromObject(fragment);
 }

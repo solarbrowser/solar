@@ -117,11 +117,11 @@ const char* const kPlainTags[] = {"abbr", "acronym", "address", "article", "asid
 Value GetTemplateContent(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = dom::ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->IsHtml("template") || !self->templateContents) {
+  if (!self->IsHtml("template") || !self->X().templateContents) {
     qe::ThrowTypeError(ctx, "Illegal invocation");
     return qe::Undefined();
   }
-  return qe::FromObject(self->templateContents);
+  return qe::FromObject(self->X().templateContents);
 }
 
 // ---- HTMLSlotElement ----
@@ -368,10 +368,10 @@ Value AssignMethod(Context& ctx, Value t, qe::Args args, Value) {
     }
     if (std::find(nodes.begin(), nodes.end(), node) == nodes.end()) nodes.push_back(node);
   }
-  for (dom::Node* node : self->ManuallyAssignedNodes()) node->manualSlot = nullptr;
+  for (dom::Node* node : self->ManuallyAssignedNodes()) if (node->lists) node->lists->manualSlot = nullptr;
   std::vector<dom::Element*> previousSlots;
   for (dom::Node* node : nodes) {
-    if (dom::Element* previous = node->manualSlot) {
+    if (dom::Element* previous = node->ManualSlot()) {
       if (previous != self && std::find(previousSlots.begin(), previousSlots.end(), previous) == previousSlots.end()) previousSlots.push_back(previous);
       {
         auto& manual = previous->MakeRare().manuallyAssignedNodes;
@@ -380,7 +380,7 @@ Value AssignMethod(Context& ctx, Value t, qe::Args args, Value) {
     }
   }
   self->MakeRare().manuallyAssignedNodes = nodes;
-  for (dom::Node* node : nodes) node->manualSlot = self;
+  for (dom::Node* node : nodes) node->MakeLists().manualSlot = self;
   self->NoteWrite();
   dom::AssignSlottablesForTree(self->Root());
   for (dom::Element* previous : previousSlots) dom::AssignSlottablesForSlot(previous);

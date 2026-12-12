@@ -562,12 +562,12 @@ Value CvTake(Context& ctx, Value, qe::Args, Value) {
     if (box.kind == Box::Kind::Block && box.node && box.node->IsElement() && box.style && !box.style->skipContents &&
         (box.style->containIntrinsicWidthAuto || box.style->containIntrinsicHeightAuto || box.style->contentVisibilityAuto)) {
       dom::Element* element = static_cast<dom::Element*>(box.node);
-      element->lastRenderedWidth = std::max(0.0, box.width - box.border.Horizontal() - box.padding.Horizontal());
-      element->lastRenderedHeight = std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical());
+      element->MakeX().lastRenderedWidth = std::max(0.0, box.width - box.border.Horizontal() - box.padding.Horizontal());
+      element->MakeX().lastRenderedHeight = std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical());
     }
     // Without the keyword there is nothing to remember: what was remembered is gone.
     if (box.kind == Box::Kind::Block && box.node && box.node->IsElement() && box.style && !box.style->containIntrinsicWidthAuto && !box.style->containIntrinsicHeightAuto && !box.style->contentVisibilityAuto) {
-      static_cast<dom::Element*>(box.node)->lastRenderedWidth = static_cast<dom::Element*>(box.node)->lastRenderedHeight = -1;
+      if (auto& x = static_cast<dom::Element*>(box.node)->extras) x->lastRenderedWidth = x->lastRenderedHeight = -1;
     }
     if (box.kind == Box::Kind::Block && box.node && box.node->IsElement() && box.style && box.style->contentVisibilityAuto) {
       dom::Element* element = static_cast<dom::Element*>(box.node);
@@ -604,7 +604,7 @@ bool BeingRendered(dom::Element* element) {
 void ForgetRenderedSizes(dom::Node* node) {
   if (!css::g_contentVisibilityAutoMentioned) return;
   for (dom::Node* n = node; n; n = n->NextInTree(node)) {
-    if (dom::Element* e = dom::AsElement(n)) e->lastRenderedWidth = e->lastRenderedHeight = -1;
+    if (dom::Element* e = dom::AsElement(n); e && e->extras) e->extras->lastRenderedWidth = e->extras->lastRenderedHeight = -1;
   }
 }
 

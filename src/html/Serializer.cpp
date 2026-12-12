@@ -111,7 +111,7 @@ void SerializeInto(const Node* node, const Options& options, std::string& out) {
   // An element that serializes as void has no children to give; a template's are its contents'.
   if (const Element* element = dom::AsElement(node)) {
     if (IsVoid(element)) return;
-    if (element->namespaceUri == dom::kHtmlNamespace && element->localName == "template" && element->templateContents) node = element->templateContents;
+    if (element->namespaceUri == dom::kHtmlNamespace && element->localName == "template" && element->X().templateContents) node = element->X().templateContents;
     if (const dom::ShadowRoot* shadow = element->shadowRoot) {
       const bool listed = options.shadowRoots && std::find(options.shadowRoots->begin(), options.shadowRoots->end(), shadow) != options.shadowRoots->end();
       if ((options.serializableShadowRoots && shadow->serializable) || listed) {

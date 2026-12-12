@@ -467,8 +467,8 @@ std::optional<FrameContext> MakeContext(dom::Element* iframe, const std::string&
 }
 
 void Adopt(dom::Element* iframe, const FrameContext& context) {
-  iframe->contentDocument = context.document;
-  iframe->contentWindow = context.document->globalObject;
+  iframe->MakeX().contentDocument = context.document;
+  iframe->MakeX().contentWindow = context.document->globalObject;
   iframe->NoteWrite();
 }
 
@@ -509,15 +509,15 @@ std::string DocumentReferrerPolicy(const dom::Document* document) {
 void StartLoad(dom::Element* iframe) {
   dom::Document* parent = iframe->nodeDocument;
   if (!parent || !parent->context) return;
-  ++iframe->frameLoad;
+  ++iframe->MakeX().frameLoad;
   ++parent->pendingFrameLoads;
-  QueueTask(parent, "iframe load", iframe, [iframe, load = iframe->frameLoad] { RunFrameLoad(iframe, load); });
+  QueueTask(parent, "iframe load", iframe, [iframe, load = iframe->X().frameLoad] { RunFrameLoad(iframe, load); });
 }
 
 // "create a new nested browsing context", and start what the iframe's attributes say to load in it.
 void CreateContext(dom::Element* iframe) {
   dom::Document* parent = iframe->nodeDocument;
-  if (!parent || !parent->window || iframe->contentDocument) return;
+  if (!parent || !parent->window || iframe->X().contentDocument) return;
   std::optional<FrameContext> context = MakeContext(iframe, "about:blank");
   if (!context) return;
   // The initial about:blank document: an empty page, which is complete at once.
@@ -530,18 +530,18 @@ void CreateContext(dom::Element* iframe) {
 }
 
 void DiscardContext(dom::Element* iframe) {
-  if (!iframe->contentDocument) return;
+  if (!iframe->X().contentDocument) return;
   // The document is going: its window is told (a service worker is told by the page that it is no client of it any more).
-  if (iframe->contentDocument->context) {
-    if (Quanta::Embed::Realm* realm = Quanta::Embed::Realm::FromContext(*iframe->contentDocument->context)) {
+  if (iframe->X().contentDocument->context) {
+    if (Quanta::Embed::Realm* realm = Quanta::Embed::Realm::FromContext(*iframe->X().contentDocument->context)) {
       RunAs(*realm, [&] { realm->Evaluate("dispatchEvent(new Event('pagehide'));", "pagehide"); });
     }
   }
-  if (iframe->contentDocument->url.starts_with("about:")) iframe->contentDocument->inheritedBase = BaseOf(iframe->contentDocument);
-  iframe->contentDocument->frameElement = nullptr;
-  iframe->contentDocument = nullptr;
-  iframe->contentWindow = nullptr;
-  ++iframe->frameLoad;
+  if (iframe->X().contentDocument->url.starts_with("about:")) iframe->X().contentDocument->inheritedBase = BaseOf(iframe->X().contentDocument);
+  iframe->X().contentDocument->frameElement = nullptr;
+  if (iframe->extras) iframe->extras->contentDocument = nullptr;
+  if (iframe->extras) iframe->extras->contentWindow = nullptr;
+  ++iframe->MakeX().frameLoad;
   iframe->NoteWrite();
 }
 
@@ -613,15 +613,15 @@ std::vector<dom::Element*> IframesOfDocument(dom::Document* document) {
 // "prepare the script element" for one that script made and put in a document: an inline script runs now, and one with
 // a source, as a task of its own once it is loaded.
 void PrepareScript(dom::Element* script) {
-  if (script->scriptStarted || script->scriptParserInserted) return;
+  if (script->X().scriptStarted || script->X().scriptParserInserted) return;
   dom::Document* document = script->nodeDocument;
   if (!document || !document->window || !document->realm || !document->context) return;
   const bool hasSource = script->FindAttribute("", "src") != nullptr;
   if (!hasSource && script->DescendantText().empty()) return;
-  script->scriptStarted = true;
+  script->MakeX().scriptStarted = true;
   // A classic script with a source that is async (the default for one a page makes) starts to come now and runs, as a task, when it is here: waiting for it where it runs would hold
   // the page, and every script that is waited for in the middle of that wait, until this one and all of those have arrived.
-  if (hasSource && g_environment && LowerType(script) == "text/javascript" && !script->FindAttribute("", "nomodule") && (script->scriptForceAsync || script->FindAttribute("", "async"))) {
+  if (hasSource && g_environment && LowerType(script) == "text/javascript" && !script->FindAttribute("", "nomodule") && (script->X().scriptForceAsync || script->FindAttribute("", "async"))) {
     const dom::Attr* source = script->FindAttribute("", "src");
     const std::string address = Resolve(source->value, BaseOf(document));
     if (!address.empty() && !g_environment->SkipScript(address)) {
@@ -700,11 +700,11 @@ void UpdatePreload(dom::Element* link, bool module) {
 // "update a style block" for a link element: the sheet at its href, loaded now (the loader answers at once) and its imports
 // with it; load or error follows as a task.
 void UpdateLink(dom::Element* link) {
-  if (link->styleSheet) {
-    static_cast<css::CssStyleSheet*>(link->styleSheet)->ownerNode = nullptr;
+  if (link->X().styleSheet) {
+    static_cast<css::CssStyleSheet*>(link->X().styleSheet)->ownerNode = nullptr;
     css::NoteStyleChange();  // (the sheet it had is gone)
   }
-  link->styleSheet = nullptr;
+  if (link->extras) link->extras->styleSheet = nullptr;
   dom::NoteSheetOwnersChanged();
   dom::Document* document = link->nodeDocument;
   if (!document || !document->context || !g_environment) return;
@@ -746,18 +746,18 @@ void UpdateLink(dom::Element* link) {
   css::CssStyleSheet* sheet = css::NewLinkedSheet(ctx, link, address, *text);
   css::ProcessImports(ctx, sheet, [](const std::string& url) { return LoadSheetResource(url); });
   // An alternate style sheet with a title is off until it is chosen.
-  if (HasToken(rel->value, "alternate") && sheet->hasTitle && !link->linkExplicitlyEnabled) sheet->disabled = true;
+  if (HasToken(rel->value, "alternate") && sheet->hasTitle && !link->X().linkExplicitlyEnabled) sheet->disabled = true;
   if (sheet->hasTitle && !sheet->disabled && !document->hasPreferredSheetSet) {
     document->hasPreferredSheetSet = true;
     document->preferredSheetSet = sheet->title;
   }
-  link->styleSheet = sheet;
+  link->MakeX().styleSheet = sheet;
   dom::NoteSheetOwnersChanged();
   link->NoteWrite();
   css::NoteSheetAttached(sheet);
   const bool counted = DelayLoad(document);
   QueueTask(document, "link load", link, [link, sheet, document, counted] {
-    if (link->styleSheet == sheet) FireEvent(*link->nodeDocument->context, link, "load");  // not if it went away meanwhile
+    if (link->X().styleSheet == sheet) FireEvent(*link->nodeDocument->context, link, "load");  // not if it went away meanwhile
     if (counted) ResumeLoad(document);
   });
 }
@@ -767,8 +767,8 @@ void UpdateStyle(dom::Element* style) {
   dom::Document* document = style->nodeDocument;
   Context& ctx = *document->context;
   css::UpdateStyleElement(ctx, style);
-  if (!style->styleSheet || !g_environment) return;
-  css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(style->styleSheet);
+  if (!style->X().styleSheet || !g_environment) return;
+  css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(style->X().styleSheet);
   bool imports = false;
   for (const css::CssRule* rule : sheet->rules) imports = imports || rule->kind == css::RuleKind::Import;
   if (imports) {
@@ -777,7 +777,7 @@ void UpdateStyle(dom::Element* style) {
   }
   const bool counted = DelayLoad(document);
   QueueTask(document, "style load", style, [style, sheet, document, counted] {
-    if (style->styleSheet == sheet) FireEvent(*style->nodeDocument->context, style, "load");
+    if (style->X().styleSheet == sheet) FireEvent(*style->nodeDocument->context, style, "load");
     if (counted) ResumeLoad(document);
   });
 }
@@ -818,8 +818,8 @@ void AfterRemove(dom::Node* node, bool) {
     if (style->nodeDocument && style->nodeDocument->context) UpdateStyle(style);
   }
   for (dom::Element* link : watched.links) {
-    if (link->styleSheet) static_cast<css::CssStyleSheet*>(link->styleSheet)->ownerNode = nullptr;
-    link->styleSheet = nullptr;
+    if (link->X().styleSheet) static_cast<css::CssStyleSheet*>(link->X().styleSheet)->ownerNode = nullptr;
+    if (link->extras) link->extras->styleSheet = nullptr;
     dom::NoteSheetOwnersChanged();
     css::NoteStyleChange();
   }
@@ -864,9 +864,9 @@ void AttributeChanged(dom::Element* element, const std::string& name) {
   if (name.size() > 2 && name.starts_with("on")) ContentHandlerChanged(element, name);
   if (name == "style") css::StyleAttributeChanged(element);
   if (element->IsHtml("link") && (name == "href" || name == "rel" || name == "media" || name == "type" || name == "title" || name == "disabled")) {
-    if (name == "disabled" && !element->FindAttribute("", "disabled")) element->linkExplicitlyEnabled = true;
+    if (name == "disabled" && !element->FindAttribute("", "disabled")) element->MakeX().linkExplicitlyEnabled = true;
     if (name == "media" || name == "title") {
-      if (css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(element->styleSheet)) {
+      if (css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(element->X().styleSheet)) {
         if (name == "media") sheet->media->SetText(element->FindAttribute("", "media") ? element->FindAttribute("", "media")->value : "");
         css::NoteStyleChange();
         return;
@@ -880,14 +880,14 @@ void AttributeChanged(dom::Element* element, const std::string& name) {
   }
   if (!IsIframe(element) || (name != "src" && name != "srcdoc")) return;
   dom::Node* root = dom::ShadowIncludingRoot(element);
-  if (!root || !root->IsDocument() || !element->contentDocument) return;
+  if (!root || !root->IsDocument() || !element->X().contentDocument) return;
   StartLoad(element);
 }
 
 // The task that loads what the iframe asks for.
 void RunFrameLoad(dom::Element* iframe, uint64_t load) {
   if (!iframe || !g_environment) return;
-  if (load != iframe->frameLoad || !iframe->contentDocument) {
+  if (load != iframe->X().frameLoad || !iframe->X().contentDocument) {
     // Not the load that counts any more: the count it was in goes down all the same.
     FrameFinished(iframe, false);
     return;
@@ -946,7 +946,7 @@ void RunFrameLoad(dom::Element* iframe, uint64_t load) {
     FrameFinished(iframe, true);
     return;
   }
-  std::optional<FrameContext> context = MakeContext(iframe, address, iframe->contentWindow);
+  std::optional<FrameContext> context = MakeContext(iframe, address, iframe->X().contentWindow);
   if (!context) {
     FrameFinished(iframe, true);
     return;
@@ -1002,7 +1002,7 @@ void RequestNavigation(dom::Document* document, const std::string& url, bool rep
   }
   // A frame's own document goes elsewhere: the frame loads it as it loads its src, asking for the request that was made.
   dom::Element* iframe = document->frameElement;
-  if (iframe->contentDocument != document) return;
+  if (iframe->X().contentDocument != document) return;
   FrameEnvironment::NavigationRequest request;
   request.url = url;
   request.method = method.empty() ? "GET" : method;
@@ -1150,7 +1150,7 @@ void CompleteLoad(Quanta::Embed::Realm& realm, dom::Document* document, bool not
     FirePage(realm, "load");
     // The load of a frame is done when its page's is.
     if (notifyFrame) {
-      if (dom::Element* iframe = document->frameElement; iframe && iframe->contentDocument == document) FrameFinished(iframe, true);
+      if (dom::Element* iframe = document->frameElement; iframe && iframe->X().contentDocument == document) FrameFinished(iframe, true);
     }
   };
   if (document->pendingFrameLoads == 0) finish();
@@ -1176,7 +1176,7 @@ bool LoadPageIn(Quanta::Embed::Realm& realm, dom::Document* document, const std:
   std::vector<dom::Element*> deferred;
   Quanta::Embed::ValueList keep;
   const auto run = [&](dom::Element* script) {
-    script->scriptStarted = true;
+    script->MakeX().scriptStarted = true;
     // A module waits for the end of parsing unless it is async; so does a classic script from a file that says defer.
     const bool module = LowerType(script) == "module";
     // (an async script from a file runs when it has arrived, which for a parser that does not pause is after the page is
@@ -1272,7 +1272,7 @@ void OpenDocument(dom::Document* document) {
   if (document->realm) {
     Quanta::Embed::Realm* realm = document->realm;
     parser->builder->SetScriptHandler([realm, document](dom::Element* script) {
-      script->scriptStarted = true;
+      script->MakeX().scriptStarted = true;
       RunScript(*realm, document, script);
     });
   }
@@ -1353,7 +1353,7 @@ std::vector<Object*> ChildWindows(dom::Document* document) {
   std::vector<Object*> windows;
   if (!document) return windows;
   for (dom::Element* iframe : IframesIn(document)) {
-    if (iframe->contentWindow) windows.push_back(iframe->contentWindow);
+    if (iframe->X().contentWindow) windows.push_back(iframe->X().contentWindow);
   }
   return windows;
 }
@@ -1362,7 +1362,7 @@ std::vector<Object*> ChildWindows(dom::Document* document) {
 dom::Document* MoverIn(dom::Document* document, uint32_t mover, int depth) {
   if (!document || depth > 8) return nullptr;
   for (dom::Element* iframe : IframesIn(document)) {
-    dom::Document* inner = iframe->contentDocument;
+    dom::Document* inner = iframe->X().contentDocument;
     if (!inner || inner->frameElement != iframe) continue;
     if (inner->historyMover == mover) return inner;
     if (dom::Document* found = MoverIn(inner, mover, depth + 1)) return found;
@@ -1374,14 +1374,14 @@ dom::Document* MoverIn(dom::Document* document, uint32_t mover, int depth) {
 Value ParentWindow(Context& ctx, Value, qe::Args, Value) {
   dom::Document* document = DocumentOfRealm(ctx);
   dom::Element* iframe = document ? document->frameElement : nullptr;
-  if (!iframe || iframe->contentDocument != document || !iframe->nodeDocument || !iframe->nodeDocument->globalObject) return qe::Null();
+  if (!iframe || iframe->X().contentDocument != document || !iframe->nodeDocument || !iframe->nodeDocument->globalObject) return qe::Null();
   return qe::FromObject(iframe->nodeDocument->globalObject);
 }
 
 Value FrameElement(Context& ctx, Value, qe::Args, Value) {
   dom::Document* document = DocumentOfRealm(ctx);
   dom::Element* iframe = document ? document->frameElement : nullptr;
-  if (!iframe || iframe->contentDocument != document) return qe::Null();
+  if (!iframe || iframe->X().contentDocument != document) return qe::Null();
   // (Only the same origin is given the element: it is a way into the parent's document.)
   if (!iframe->nodeDocument || OriginOfDocument(iframe->nodeDocument) != OriginOfDocument(document)) return qe::Null();
   return qe::FromObject(iframe);
@@ -1436,12 +1436,12 @@ dom::Element* ThisIframe(Context& ctx, const Value& t) {
 
 Value GetContentDocument(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = ThisIframe(ctx, t);
-  return self ? (self->contentDocument ? qe::FromObject(self->contentDocument) : qe::Null()) : qe::Undefined();
+  return self ? (self->X().contentDocument ? qe::FromObject(self->X().contentDocument) : qe::Null()) : qe::Undefined();
 }
 
 Value GetContentWindow(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = ThisIframe(ctx, t);
-  return self ? (self->contentWindow ? qe::FromObject(self->contentWindow) : qe::Null()) : qe::Undefined();
+  return self ? (self->X().contentWindow ? qe::FromObject(self->X().contentWindow) : qe::Null()) : qe::Undefined();
 }
 
 // src: an address, so it reads back made absolute against the document it is in.
@@ -1645,13 +1645,13 @@ Value SetScriptText(Context& ctx, Value t, qe::Args args, Value) {
 Value GetScriptAsync(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = reflect::ThisHtml(ctx, t);
   if (!self) return qe::Undefined();
-  return qe::FromBool(self->scriptForceAsync || self->FindAttribute("", "async") != nullptr);
+  return qe::FromBool(self->X().scriptForceAsync || self->FindAttribute("", "async") != nullptr);
 }
 
 Value SetScriptAsync(Context& ctx, Value t, qe::Args args, Value) {
   dom::Element* self = reflect::ThisHtml(ctx, t);
   if (!self || args.empty()) return qe::Undefined();
-  self->scriptForceAsync = false;
+  self->MakeX().scriptForceAsync = false;
   if (args[0].to_boolean()) dom::SetAttribute(ctx, self, "async", "");
   else dom::RemoveAttribute(self, "async");
   return qe::Undefined();
@@ -1695,14 +1695,14 @@ constexpr char kDisabledAttribute[] = "disabled";
 Value GetStyleDisabled(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = reflect::ThisHtml(ctx, t);
   if (!self) return qe::Undefined();
-  const css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(self->styleSheet);
+  const css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(self->X().styleSheet);
   return qe::FromBool(sheet && sheet->disabled);
 }
 
 Value SetStyleDisabled(Context& ctx, Value t, qe::Args args, Value) {
   dom::Element* self = reflect::ThisHtml(ctx, t);
   if (!self || args.empty()) return qe::Undefined();
-  if (css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(self->styleSheet)) {
+  if (css::CssStyleSheet* sheet = static_cast<css::CssStyleSheet*>(self->X().styleSheet)) {
     sheet->disabled = args[0].to_boolean();
     self->NoteWrite();
     css::NoteStyleChange();
@@ -1722,7 +1722,7 @@ Value SetLinkDisabled(Context& ctx, Value t, qe::Args args, Value) {
     dom::SetAttribute(ctx, self, "disabled", "");
   } else if (self->FindAttribute("", "disabled")) {
     // Taking it off is what enables an alternate sheet.
-    self->linkExplicitlyEnabled = true;
+    self->MakeX().linkExplicitlyEnabled = true;
     dom::RemoveAttribute(self, "disabled");
   }
   return qe::Undefined();
@@ -1774,11 +1774,11 @@ Quanta::Object* ChildWindowNamed(dom::Document* document, const std::string& nam
   Quanta::Object* found = nullptr;
   dom::Element* first = nullptr;
   for (dom::Element* iframe : *dom::IframeElementsOf(document)) {
-    if (!iframe->contentWindow || dom::GetAttribute(iframe, "name") != name) continue;
+    if (!iframe->X().contentWindow || dom::GetAttribute(iframe, "name") != name) continue;
     // (The first in the order of the tree, as the walk of the tree found it.)
     if (!first || (dom::CompareDocumentPosition(first, iframe) & dom::kPreceding) != 0) {
       first = iframe;
-      found = iframe->contentWindow;
+      found = iframe->X().contentWindow;
     }
   }
   return found;
@@ -1803,7 +1803,7 @@ bool HasIframes(dom::Document* document) { return document && !IframesOfDocument
 void RefreshFrameControls(dom::Document* document) {
   if (!document) return;
   for (dom::Element* iframe : IframesOfDocument(document)) {
-    dom::Document* inner = iframe->contentDocument;
+    dom::Document* inner = iframe->X().contentDocument;
     if (!inner || !inner->context || inner->frameElement != iframe) continue;
     if (inner->realm) RunAs(*inner->realm, [&] { RefreshControls(inner); });
     RefreshFrameControls(inner);

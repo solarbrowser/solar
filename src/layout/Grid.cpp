@@ -1889,7 +1889,7 @@ void LayoutGridLanes(LayoutContext& lc, Box& container, double contentWidth, dou
     lines->implicitBefore[a] = a == L ? grid.implicitBefore[a] : 0;
     lines->names[a] = grid.lineNames[a];
   }
-  container.gridLines = lines;
+  container.W().gridLines = lines;
   // The baselines of the container: the first is that of the first item of the first lane that has any, the last that of the last item of the last lane.
   container.firstBaseline = container.baseline = -1;
   Slot* first = nullptr;
@@ -2191,14 +2191,14 @@ void LayoutGrid(LayoutContext& lc, Box& container, double contentWidth, double h
     lines->implicitBefore[a] = grid.implicitBefore[a];
     lines->names[a] = grid.lineNames[a];
   }
-  container.gridLines = lines;
+  container.W().gridLines = lines;
 }
 
 // The area a positioned box's grid-placement properties name in the grid, as a rectangle of the grid container's padding box (in the
 // container's own frame); auto lines are the padding edges.
 bool GridAreaOf(const Box& grid, const BoxStyle& absStyle, double paddingWidth, double paddingHeight, Rect& out) {
-  if (!grid.gridLines) return false;
-  const GridLines& g = *grid.gridLines;
+  if (!grid.R().gridLines) return false;
+  const GridLines& g = *grid.R().gridLines;
   const std::string* starts[2] = {&absStyle.gridRowStart, &absStyle.gridColumnStart};
   const std::string* ends[2] = {&absStyle.gridRowEnd, &absStyle.gridColumnEnd};
   double edges[2][2];  // [axis][start, end]

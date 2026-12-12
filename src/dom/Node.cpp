@@ -65,10 +65,12 @@ void Node::Visit(Quanta::Visitor& visitor) {
     if (committedLinks->assignedSlot != assignedSlot) visitor.Mark(committedLinks->assignedSlot);
   }
   visitor.Mark(nodeDocument);
-  visitor.Mark(childNodesList);
-  visitor.Mark(childrenList);
   visitor.Mark(assignedSlot);
-  visitor.Mark(manualSlot);
+  if (lists) {
+    visitor.Mark(lists->childNodesList);
+    visitor.Mark(lists->childrenList);
+    visitor.Mark(lists->manualSlot);
+  }
   if (registrations) {
     for (const Registration& registration : *registrations) visitor.Mark(registration.observer);
   }
@@ -112,19 +114,21 @@ void Attr::Visit(Quanta::Visitor& visitor) {
 
 void Element::Visit(Quanta::Visitor& visitor) {
   Node::Visit(visitor);
-  visitor.Mark(contentDocument);
-  visitor.Mark(contentWindow);
+  if (extras) {
+    visitor.Mark(extras->contentDocument);
+    visitor.Mark(extras->contentWindow);
+    visitor.Mark(extras->attributeMap);
+    visitor.Mark(extras->tokenList);
+    visitor.Mark(extras->styleSheet);
+    visitor.Mark(extras->inlineStyle);
+    visitor.Mark(extras->dataset);
+    visitor.Mark(extras->templateContents);
+  }
   for (Attr* attribute : attributes) visitor.Mark(attribute);
   if (committedAttributes_ && *committedAttributes_ != attributes) {
     for (Attr* attribute : *committedAttributes_) visitor.Mark(attribute);
   }
   if (committedShadowRoot != shadowRoot) visitor.Mark(committedShadowRoot);
-  visitor.Mark(attributeMap);
-  visitor.Mark(tokenList);
-  visitor.Mark(styleSheet);
-  visitor.Mark(inlineStyle);
-  visitor.Mark(dataset);
-  visitor.Mark(templateContents);
   visitor.Mark(shadowRoot);
   if (rare) {
     for (Node* node : rare->committedAssignedNodes) visitor.Mark(node);
@@ -462,7 +466,7 @@ void TellGone(Document* document, int depth) {
   if (!g_documentGone || !document || depth > 8) return;
   g_documentGone(document);
   for (Node* n = document; n; n = n->NextInTree(document)) {
-    if (n->IsElement() && static_cast<Element*>(n)->contentDocument) TellGone(static_cast<Element*>(n)->contentDocument, depth + 1);
+    if (n->IsElement() && static_cast<Element*>(n)->X().contentDocument) TellGone(static_cast<Element*>(n)->X().contentDocument, depth + 1);
   }
 }
 }  // namespace
@@ -485,7 +489,7 @@ void DisposeDocument(Document* document) {
       if (n->IsElement()) {
         Element* e = static_cast<Element*>(n);
         if (e->shadowRoot) pending.push_back(e->shadowRoot);
-        if (e->templateContents) pending.push_back(e->templateContents);
+        if (e->X().templateContents) pending.push_back(e->X().templateContents);
       }
     }
   }
@@ -493,21 +497,21 @@ void DisposeDocument(Document* document) {
     MarkLinks(n);
     MarkPending(n, kPendingShadow);
     n->parentNode = n->firstChild = n->lastChild = n->previousSibling = n->nextSibling = nullptr;
-    n->childNodesList = n->childrenList = nullptr;
-    n->assignedSlot = n->manualSlot = nullptr;
+    n->lists.reset();
+    n->assignedSlot = nullptr;
     n->registrations.reset();
     n->ClearEvents();
     if (n != document) n->nodeDocument = nullptr;
     if (n->IsElement()) {
       Element* e = static_cast<Element*>(n);
       e->attributes.clear();
-      if (e->styleSheet) NoteSheetOwnersChanged();
-      e->attributeMap = e->tokenList = e->styleSheet = e->inlineStyle = e->dataset = nullptr;
-      e->templateContents = nullptr;
+      if (e->X().styleSheet) NoteSheetOwnersChanged();
+      if (e->extras) e->extras->attributeMap = e->extras->tokenList = e->extras->styleSheet = e->extras->inlineStyle = e->extras->dataset = nullptr;
+      if (e->extras) e->extras->templateContents = nullptr;
       e->shadowRoot = nullptr;
       e->rare.reset();
-      e->contentDocument = nullptr;
-      e->contentWindow = nullptr;
+      if (e->extras) e->extras->contentDocument = nullptr;
+      if (e->extras) e->extras->contentWindow = nullptr;
       e->layoutStyle.reset();
     } else if (n->IsCharacterData()) {
       static_cast<CharacterData*>(n)->data.clear();
@@ -728,7 +732,7 @@ Element* NewElement(Context& ctx, Document* document, std::string_view localName
   if (namespaceUri == kHtmlNamespace && localName == "template" && document) {
     DocumentFragment* contents = NewDocumentFragment(ctx, TemplateContentsOwner(ctx, document));
     contents->host = element;
-    element->templateContents = contents;
+    element->MakeX().templateContents = contents;
     element->NoteWrite();
   }
   return element;
@@ -1446,7 +1450,7 @@ Node* CloneNode(Context& ctx, Node* node, bool deep, Document* into) {
         clone->attributes.push_back(attributeCopy);
         MarkPending(clone, kPendingAttributes);
       }
-      clone->scriptStarted = original->scriptStarted;
+      clone->MakeX().scriptStarted = original->X().scriptStarted;
       clone->NoteWrite();
       if (original->shadowRoot && original->shadowRoot->clonable) {
         ShadowRoot* shadow = nullptr;
@@ -1456,9 +1460,9 @@ Node* CloneNode(Context& ctx, Node* node, bool deep, Document* into) {
           for (Node* child = source->firstChild; child; child = child->nextSibling) InsertUnchecked(CloneNode(ctx, child, true), shadow, nullptr);
         }
       }
-      if (deep && original->templateContents && clone->templateContents) {
-        for (Node* child = original->templateContents->firstChild; child; child = child->nextSibling) {
-          InsertUnchecked(CloneNode(ctx, child, true), clone->templateContents, nullptr);
+      if (deep && original->X().templateContents && clone->X().templateContents) {
+        for (Node* child = original->X().templateContents->firstChild; child; child = child->nextSibling) {
+          InsertUnchecked(CloneNode(ctx, child, true), clone->X().templateContents, nullptr);
         }
       }
       copy = clone;
