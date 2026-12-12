@@ -781,7 +781,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
     else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot) {
       for (int j = 0; j < Box::kMemoSlots && hit < 0; ++j) {
-        if (j != box.memoDesc && box.memoStore && MemoMatches(box.memoStore->slot[j], lc, box, cbWidth, cbHeight, shrinkToFit)) hit = j;
+        if (j != box.memoDesc && box.MemoAt(j) && MemoMatches(*box.MemoAt(j), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = j;
       }
     }
   }
@@ -820,7 +820,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
       box.memoDesc = static_cast<int8_t>(slot);
       box.memoDescSerial = lc.tree.serial;
     } else {
-      if (box.memoStore) for (LayoutMemo& m : box.memoStore->slot) m.valid = false;
+      box.InvalidateMemos();
       box.memoDesc = -1;
     }
   }

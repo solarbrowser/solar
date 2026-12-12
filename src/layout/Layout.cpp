@@ -37,6 +37,17 @@ namespace {
 void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& dx, double& dy);
 
 // The content boxes of the containers, for the container queries. True if one is not what style was made with.
+// The boxes a damaged tree still holds, and what was worked out of them: what is kept is what is not of its boxes (how far things are scrolled, the room of the scrollbars).
+void DropBoxes(Tree& tree) {
+  tree.root.reset();
+  tree.paintCache.reset();
+  tree.hitCache.reset();
+  std::vector<Box*>().swap(tree.memoInconsistent);
+  std::vector<std::unique_ptr<Box>>().swap(tree.detached);
+  tree.overflowCached = false;
+  tree.overflowFor = nullptr;
+}
+
 bool UpdateContainerSizes(Tree& tree, std::vector<dom::Element*>& changedContainers) {
   bool changed = false;
   const auto walk = [&](auto&& self, const Box& box) -> void {
@@ -358,7 +369,11 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
       tree->viewportHeight = environment.height - barHeight - extraHeight;
       LayoutContext lc{ctx, *tree, tree->viewportWidth, tree->viewportHeight};
       const auto t0 = std::chrono::steady_clock::now();
-      BuildTree(lc, document, attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() : nullptr));
+      Tree* const reuseFrom = attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() : nullptr);
+      BuildTree(lc, document, reuseFrom);
+      // What is left of a tree whose boxes were taken over is nobody's: nothing reads a damaged tree, and its boxes (with their lines and glyphs) were held
+      // through the whole layout of the new one, two trees of a page at once where every style changed (a font size: 352 MB at the peak of a long article).
+      if (reuseFrom && reuseFrom->damaged) DropBoxes(*reuseFrom);
       const auto t1 = std::chrono::steady_clock::now();
       LayoutRoot(lc);
       // A box that was given back its size from one way it was laid out, and was left with what is under it as another way left it, and was not asked in that other way after: it

@@ -299,10 +299,16 @@ struct Collector {
   // The text after white space processing.
   std::string Process(Box& text) {
     const BoxStyle& s = *text.style;
-    std::string in = Transform(text.text, s.textTransform, s.lang);
+    std::string transformed;
+    const bool transforms = s.textTransform == TextTransform::Uppercase || s.textTransform == TextTransform::Lowercase || s.textTransform == TextTransform::Capitalize;
+    if (transforms) transformed = Transform(text.text, s.textTransform, s.lang);
+    const std::string& in = transforms ? transformed : text.text;
     std::string out;
-    std::vector<uint32_t>& source = text.processedSource;
+    out.reserve(in.size());
+    // (Made in a vector of the collector's, and kept in the box only when it is not each byte to itself.)
+    std::vector<uint32_t>& source = sourceScratch;
     source.clear();
+    source.reserve(in.size() + 1);
     switch (s.whiteSpaceCollapse) {
       case WhiteSpaceCollapse::Collapse:
         for (size_t i = 0; i < in.size();) {
@@ -371,8 +377,12 @@ struct Collector {
         break;
     }
     source.push_back(static_cast<uint32_t>(in.size()));
+    // (The bytes it came from only go up: as many as there were is each byte from itself.)
+    if (source.size() == in.size() + 1 && out.size() == in.size()) std::vector<uint32_t>().swap(text.processedSource);
+    else text.processedSource.assign(source.begin(), source.end());
     return out;
   }
+  std::vector<uint32_t> sourceScratch;
 
   void Collect(Box& parent) {
     for (auto& childPtr : parent.children) {
@@ -476,10 +486,13 @@ struct Collector {
 
   void AnalyzeBidi() {
     const BoxStyle& cs = *container.style;
-    bool need = cs.direction == Direction::Rtl || cs.unicodeBidi != UnicodeBidi::Normal;
+    // (Only something right to left makes the levels other than all even: an embedding, an isolate or an override that is left to right, over text with
+    // no character of a right-to-left class and no control, leaves every character at an even level, which is the order and the direction of text
+    // without them. The HTML sheet makes nearly every block an isolate — p, div, li, td — and every paragraph of a page was resolved for that.)
+    bool need = cs.direction == Direction::Rtl;
     for (size_t i = 0; i < atoms.size() && !need; ++i) {
       const Atom& a = atoms[i];
-      if (a.kind == Atom::Kind::Open && a.box->style->unicodeBidi != UnicodeBidi::Normal) need = true;
+      if (a.kind == Atom::Kind::Open && a.box->style->unicodeBidi != UnicodeBidi::Normal && a.box->style->direction == Direction::Rtl) need = true;
       if (a.kind != Atom::Kind::Text) continue;
       const std::string& t = a.box->processed;
       for (size_t k = 0; k < t.size() && !need;) {
@@ -733,8 +746,20 @@ std::shared_ptr<font::Face> FaceForText(Quanta::Context& ctx, Tree& tree, const 
 namespace {
 
 // Splits each text atom at the break opportunities, makes chunks.
+// The atoms of a chunk: a run of the atoms of the content (they come one after another), not a vector of their own — a chunk is mostly
+// one word, and a vector each was an allocation for every word at every layout.
+struct AtomRange {
+  std::vector<Atom>* pool = nullptr;
+  uint32_t first = 0, count = 0;
+  Atom* begin() const { return pool->data() + first; }
+  Atom* end() const { return pool->data() + first + count; }
+  size_t size() const { return count; }
+  bool empty() const { return count == 0; }
+  Atom& operator[](size_t i) const { return (*pool)[first + i]; }
+};
+
 struct Chunk {
-  std::vector<Atom> atoms;
+  AtomRange atoms;
   double width = 0;
   double trailing = 0;
   bool forced = false;
@@ -917,8 +942,11 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
   std::vector<Chunk> chunks;
   {
     Chunk current;
-    for (Atom& a : atoms) {
-      current.atoms.push_back(a);
+    current.atoms.pool = &atoms;
+    for (size_t index = 0; index < atoms.size(); ++index) {
+      Atom& a = atoms[index];
+      if (current.atoms.empty()) current.atoms.first = static_cast<uint32_t>(index);
+      ++current.atoms.count;
       if (a.kind == Atom::Kind::Text || a.kind == Atom::Kind::Atomic) current.hasContent = true;
       if (a.kind == Atom::Kind::Open || a.kind == Atom::Kind::Close) {
         const Box& b = *a.box;
@@ -928,11 +956,12 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
       const bool wraps = a.box && a.box->style->wrap;
       if ((a.breakAfter && (wraps || a.forced)) || a.forced) {
         current.forced = a.forced;
-        chunks.push_back(std::move(current));
+        chunks.push_back(current);
         current = Chunk();
+        current.atoms.pool = &atoms;
       }
     }
-    if (!current.atoms.empty()) chunks.push_back(std::move(current));
+    if (!current.atoms.empty()) chunks.push_back(current);
     for (Chunk& c : chunks) {
       c.width = 0;
       for (const Atom& a : c.atoms) c.width += a.width;
@@ -978,6 +1007,48 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     }
   }
   const double indent = cs.textIndent.Resolve(width);
+  struct Placed {
+    Atom atom;
+    double x = 0;
+    double width = 0;
+  };
+  struct Piece {
+    LineItem item;
+    Box* inlineParent;
+    double above = 0, below = 0;
+    double shift = 0;  // from the line's baseline, up positive
+    bool top = false, bottom = false;
+    double relX = 0, relY = 0;  // position: relative on the inline boxes it is in
+    TextData* data = nullptr;   // (text) what its glyphs are taken from, once the line is made
+    uint8_t level = 0;          // (text) its bidi level
+  };
+  struct BoxExtent {
+    Box* box;
+    double xStart, xEnd;
+    double lo = 1e300, hi = -1e300;  // the extent of everything of it on the line, as laid out left to right
+    double shift;
+    double relX = 0, relY = 0;  // position: relative on it and on the inline boxes around it
+    double above, below;  // of the inline box (line-height)
+    double contentAscent, contentDescent;
+    bool top, bottom;
+    bool used;
+  };
+  struct OpenBox {
+    Box* box;
+    size_t extentIndex;
+    double shift;
+    double ownX = 0, ownY = 0;  // its own position: relative offset
+  };
+  // (What each line is worked out in is kept from one line to the next, emptied, not made again: eight vectors a line.)
+  std::vector<Chunk*> onLine;
+  std::vector<Atom> head, tail;
+  std::vector<Placed> placed;
+  std::vector<size_t> visualOrder;
+  std::vector<uint8_t> levels;
+  std::vector<double> atomX;
+  std::vector<Piece> pieces;
+  std::vector<BoxExtent> extents;
+  std::vector<OpenBox> open;
   std::vector<StackEntry> stack;   // inline boxes open at the current point
   bool first = true;
   size_t ci = 0;
@@ -1021,7 +1092,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     }
     double available = std::max(0.0, availableLine - indentHere);
     // Gather chunks for this line.
-    std::vector<Chunk*> onLine;
+    onLine.clear();
     double used = 0, trailing = 0;
     bool forced = false;
     while (ci < chunks.size()) {
@@ -1067,7 +1138,8 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
       // Cut the chunk at the last character that fits, and put the rest back as the next chunk.
       Chunk& c = *onLine[0];
       double acc = 0;
-      std::vector<Atom> head, tail;
+      head.clear();
+      tail.clear();
       bool cut = false;
       for (Atom& a : c.atoms) {
         if (cut) { tail.push_back(a); continue; }
@@ -1106,8 +1178,15 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
         cut = true;
       }
       if (!tail.empty()) {
+        // (The two halves go at the end of the atoms, and the chunks are made runs of them there.)
         Chunk rest;
-        rest.atoms = std::move(tail);
+        c.atoms.first = static_cast<uint32_t>(atoms.size());
+        c.atoms.count = static_cast<uint32_t>(head.size());
+        atoms.insert(atoms.end(), head.begin(), head.end());
+        rest.atoms.pool = &atoms;
+        rest.atoms.first = static_cast<uint32_t>(atoms.size());
+        rest.atoms.count = static_cast<uint32_t>(tail.size());
+        atoms.insert(atoms.end(), tail.begin(), tail.end());
         rest.forced = c.forced;
         rest.hasContent = true;
         for (const Atom& a : rest.atoms) rest.width += a.width;
@@ -1115,7 +1194,6 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
           if (rest.atoms[k].kind == Atom::Kind::Text) { rest.trailing = rest.atoms[k].trailing; break; }
           if (rest.atoms[k].width > 0) break;
         }
-        c.atoms = std::move(head);
         c.forced = false;
         c.width = acc;
         c.trailing = 0;
@@ -1129,12 +1207,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
 
     // ---- Place the line's atoms ----
     // Trailing spaces that go, and the leading ones of a line (collapsible spaces at its start were removed in processing, except after a break).
-    struct Placed {
-      Atom atom;
-      double x = 0;
-      double width = 0;
-    };
-    std::vector<Placed> placed;
+    placed.clear();
     for (Chunk* c : onLine) {
       for (const Atom& a : c->atoms) placed.push_back({a, 0, a.width});
     }
@@ -1166,10 +1239,10 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     }
     // Bidirectional text: the atoms go left to right in the order they are seen in, and the edge a box has first is the one of the side it is
     // on there.
-    std::vector<size_t> visualOrder(placed.size());
+    visualOrder.resize(placed.size());
     for (size_t k = 0; k < placed.size(); ++k) visualOrder[k] = k;
     if (collector.bidiActive) {
-      std::vector<uint8_t> levels(placed.size(), collector.paragraphLevel);
+      levels.assign(placed.size(), collector.paragraphLevel);
       uint8_t carry = collector.paragraphLevel;
       const auto isContent = [&](size_t k) { return placed[k].atom.kind == Atom::Kind::Text || placed[k].atom.kind == Atom::Kind::Atomic; };
       for (size_t k = 0; k < placed.size(); ++k) {
@@ -1236,7 +1309,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     else if (align == TextAlign::Center) offset = freeSpace / 2;
     // With indentation in rtl the indent is from the right.
     double startX = lineOffsetX + (rtl ? 0 : indentHere) + offset;
-    std::vector<double> atomX(placed.size(), 0);
+    atomX.assign(placed.size(), 0);
     {
       double run = 0;
       for (size_t index : visualOrder) {
@@ -1256,37 +1329,10 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     }
 
     // Positions, and what each box looks like.
-    struct Piece {
-      LineItem item;
-      Box* inlineParent;
-      double above = 0, below = 0;
-      double shift = 0;  // from the line's baseline, up positive
-      bool top = false, bottom = false;
-      double relX = 0, relY = 0;  // position: relative on the inline boxes it is in
-      TextData* data = nullptr;   // (text) what its glyphs are taken from, once the line is made
-      uint8_t level = 0;          // (text) its bidi level
-    };
-    std::vector<Piece> pieces;
-    struct BoxExtent {
-      Box* box;
-      double xStart, xEnd;
-      double lo = 1e300, hi = -1e300;  // the extent of everything of it on the line, as laid out left to right
-      double shift;
-      double relX = 0, relY = 0;  // position: relative on it and on the inline boxes around it
-      double above, below;  // of the inline box (line-height)
-      double contentAscent, contentDescent;
-      bool top, bottom;
-      bool used;
-    };
-    std::vector<BoxExtent> extents;
+    pieces.clear();
+    extents.clear();
     // The boxes open at the start of the line continue.
-    struct OpenBox {
-      Box* box;
-      size_t extentIndex;
-      double shift;
-      double ownX = 0, ownY = 0;  // its own position: relative offset
-    };
-    std::vector<OpenBox> open;
+    open.clear();
     // position: relative on an inline box moves what is in it.
     const auto relativeOffset = [&](const Box* b, double& dx, double& dy) {
       dx = dy = 0;
@@ -1620,6 +1666,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
       b.fragments.push_back(r);
     }
     // Items.
+    line.items.reserve(pieces.size());
     for (Piece& p : pieces) {
       LineItem item = std::move(p.item);
       if (item.kind == LineItem::Kind::Text) {

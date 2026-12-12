@@ -237,7 +237,7 @@ double LayoutInlineContent(LayoutContext& lc, Box& container, double width, doub
   size_t offset = 0;
   if (leaf->kind == Box::Kind::Text) {
     const size_t processedEnd = last->text.end;
-    offset = processedEnd < leaf->processedSource.size() ? leaf->processedSource[processedEnd] : leaf->text.size();
+    offset = processedEnd < leaf->SourceCount() ? leaf->SourceByte(processedEnd) : leaf->text.size();
   }
   Undo(lc, container);
   Split(lc, container, *leaf, offset);

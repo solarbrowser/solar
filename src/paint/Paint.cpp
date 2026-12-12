@@ -1717,8 +1717,8 @@ class Painter {
     const size_t loByte = layout::BytesBeforeUnit(data, static_cast<size_t>(lo)), hiByte = layout::BytesBeforeUnit(data, static_cast<size_t>(std::max<int64_t>(hi, 0)));
     // Where the piece's processed text has those bytes of the data: the first processed byte that comes from at or after each.
     const auto processedAt = [&](size_t dataByte) {
-      for (size_t p = piece.begin; p < piece.end && p < box.processedSource.size(); ++p) {
-        if (box.textOffset + box.processedSource[p] >= dataByte) return p;
+      for (size_t p = piece.begin; p < piece.end && p < box.SourceCount(); ++p) {
+        if (box.textOffset + box.SourceByte(p) >= dataByte) return p;
       }
       return piece.end;
     };
@@ -2266,7 +2266,7 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
   }
   // The processed byte back to the node's data, and that to UTF-16 units.
   size_t dataByte = text.textOffset + text.text.size();
-  if (at < text.processedSource.size()) dataByte = text.textOffset + text.processedSource[at];
+  if (at < text.SourceCount()) dataByte = text.textOffset + text.SourceByte(at);
   const std::string& data = static_cast<const dom::CharacterData*>(text.node)->Data();
   node = text.node;
   offset = static_cast<uint32_t>(layout::UnitsBeforeByte(data, std::min(dataByte, data.size())));

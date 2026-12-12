@@ -91,15 +91,16 @@ struct FirstLineEdit {
 
 // What the layout of a box was given and what it came to, for the box to be left as it is when it is asked to lay out in the same way again
 // (the contents of it, in the frame of the tree they were converted to, stay where they are).
+// (Its flags are together, so that it and the pointer to a second one fit a size class of 384 bytes: see Box::MemoStore.)
 struct LayoutMemo {
   bool valid = false;
-  double cbWidth = 0, cbHeight = 0, forceWidth = 0, forceHeight = 0, availOverride = 0, inlineCbHeight = 0, viewportWidth = 0, viewportHeight = 0;
   bool shrinkToFit = false, keepOwnFrame = false, keepScrollbars = false;
+  bool scrollbarForce[2] = {false, false};
+  bool collapsedThrough = false;
+  double cbWidth = 0, cbHeight = 0, forceWidth = 0, forceHeight = 0, availOverride = 0, inlineCbHeight = 0, viewportWidth = 0, viewportHeight = 0;
   double x = 0, y = 0, width = 0, height = 0, ownWidth = 0, ownHeight = 0;
   Edges margin, border, padding, scrollbar;
-  bool scrollbarForce[2] = {false, false};
   double topPositive = 0, topNegative = 0, bottomPositive = 0, bottomNegative = 0;
-  bool collapsedThrough = false;
   double staticX = 0, staticY = 0, shiftX = 0, shiftY = 0, baseline = -1, firstBaseline = -1, minContent = -1, maxContent = -1;
   double ownFirstBaseline = -1, ownLastBaseline = -1;
 };
@@ -142,7 +143,11 @@ struct Box {
   size_t textOffset = 0;      // Text: where the characters are in the node's data, when the node's text is in more than one box
   std::string text;           // Text: the characters of the node
   std::string processed;      // Text: after white space and text-transform, as shaped
-  std::vector<uint32_t> processedSource;  // Text: for each byte of `processed` the byte of `text` it came from (one more at the end)
+  // Text: for each byte of `processed` the byte of `text` it came from (one more at the end); empty where each byte came from the same byte of it — nothing was
+  // collapsed or taken out, as in most text — which is not kept as four bytes for each of its bytes. Read through SourceByte and SourceCount.
+  std::vector<uint32_t> processedSource;
+  size_t SourceCount() const { return processedSource.empty() ? processed.size() + 1 : processedSource.size(); }
+  size_t SourceByte(size_t at) const { return processedSource.empty() ? at : processedSource[at]; }  // (at < SourceCount())
   std::string pseudo;         // "::before", "::after", "::marker" for generated content
 
 
@@ -196,15 +201,30 @@ struct Box {
   // stretched after it was measured, has both): see LayoutBlockLevel.
   static constexpr int kMemoSlots = 2;
   // (Only the boxes that are laid out as block-level boxes have them, which is a part of the boxes; one is ~400 bytes, so it is made when the first is stored.)
+  // The first way is kept with the store and the second apart, made when it is first written: most boxes are only ever laid out in one way, and two ways
+  // together were a block of 768 bytes for each block of a page (more than the box).
   struct MemoStore {
-    LayoutMemo slot[kMemoSlots];
+    LayoutMemo first;
+    std::unique_ptr<LayoutMemo> second;
   };
   std::unique_ptr<MemoStore> memoStore;
   LayoutMemo& Memo(int i) {
     if (!memoStore) memoStore = std::make_unique<MemoStore>();
-    return memoStore->slot[i];
+    if (i == 0) return memoStore->first;
+    if (!memoStore->second) memoStore->second = std::make_unique<LayoutMemo>();
+    return *memoStore->second;
   }
-  bool MemoValid(int i) const { return memoStore && memoStore->slot[i].valid; }
+  // The way in slot i, or null when there is none written.
+  const LayoutMemo* MemoAt(int i) const { return !memoStore ? nullptr : i == 0 ? &memoStore->first : memoStore->second.get(); }
+  bool MemoValid(int i) const {
+    const LayoutMemo* memo = MemoAt(i);
+    return memo && memo->valid;
+  }
+  void InvalidateMemos() {
+    if (!memoStore) return;
+    memoStore->first.valid = false;
+    if (memoStore->second) memoStore->second->valid = false;
+  }
   // (The flags are kept together: one apart from the next left seven bytes empty each time, and the box a size class larger.)
   bool scrollbarForce[2] = {false, false};  // a scrollbar overflow: auto came to need: [0] the one on the right or left, [1] the one at the bottom
   bool forceBfc = false;
@@ -253,6 +273,7 @@ struct Box {
 };
 // A page has a box for each of tens of thousands of nodes, and the allocator's size classes go 640, 768, 896: a field more can cost a fifth of each.
 static_assert(sizeof(Box) <= 640, "Box grew past its size class");
+static_assert(sizeof(Box::MemoStore) <= 384, "the store of the ways a box was laid out grew past its size class");
 
 // Whether the box is painted as a stacking context: what its style says, and a flex or grid item with a z-index, positioned or not (the style alone does not know it is one).
 inline bool IsStackingContext(const Box& box) {
