@@ -74,6 +74,33 @@ class TokenQueue {
   size_t head_ = 0;
 };
 
+// The input's code points: one byte each while all of them are below 256, two while all are below 0x10000, four once one is
+// not (most pages stay at one byte, where four for each was most of what the parser held).
+class CodePoints {
+ public:
+  size_t size() const { return width_ == 1 ? narrow_.size() : width_ == 2 ? bmp_.size() : wide_.size(); }
+  char32_t operator[](size_t i) const {
+    if (width_ == 1) return static_cast<unsigned char>(narrow_[i]);
+    return width_ == 2 ? static_cast<char32_t>(bmp_[i]) : wide_[i];
+  }
+  void push_back(char32_t c) {
+    if (c >= 0x100 && width_ < (c >= 0x10000 ? 4 : 2)) Widen(c >= 0x10000 ? 4 : 2);
+    if (width_ == 1) narrow_.push_back(static_cast<char>(c));
+    else if (width_ == 2) bmp_.push_back(static_cast<char16_t>(c));
+    else wide_.push_back(c);
+  }
+  void reserve(size_t n) { narrow_.reserve(n); }
+  void Insert(size_t at, const CodePoints& text);
+  void Append(const CodePoints& text) { Insert(size(), text); }
+
+ private:
+  void Widen(uint8_t width);
+  std::string narrow_;
+  std::u16string bmp_;
+  std::u32string wide_;
+  uint8_t width_ = 1;
+};
+
 class Tokenizer {
  public:
   // The states the tree builder puts the tokenizer in (and the tests start it in); the rest are its own.
@@ -218,7 +245,7 @@ class Tokenizer {
     if (Restricted()) starved_ = true;
     return kEof;
   }
-  static std::u32string Normalize(std::string_view markup);
+  static CodePoints Normalize(std::string_view markup);
   bool NextIs(std::string_view text, bool ignoreCase);
   void Error(const char* code) { errors_.push_back(code); }
 
@@ -249,7 +276,7 @@ class Tokenizer {
   void NamedReference();
   void ReferenceEnd();
 
-  std::u32string input_;
+  CodePoints input_;
   size_t pos_ = 0;
   size_t reported_ = 0;  // input positions below it have had their input stream errors reported
   State state_ = State::Data;
