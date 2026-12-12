@@ -14,13 +14,17 @@
       toString() { return this.#value; }
       toJSON() { return this.#value; }
       static is(object) { return typeof object === "object" && object !== null && #value in object; }
+      static text(object) { return object.#value; }
     } }[name];
-    const is = C.is;
+    const { is, text } = C;
     delete C.is;
+    delete C.text;
     Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
-    types[name] = { C, is };
+    types[name] = { C, is, text };
     define(globalThis, name, C);
   }
+  // What eval of an object asks the program for (src/html/Csp.cpp): a TrustedScript is code, any other object is handed back.
+  globalThis.__solarSetHelper?.("codeForEval", (object) => (types.TrustedScript.is(object) ? types.TrustedScript.text(object) : null));
   const names = new Set();
   let defaultPolicy = null;
   class TrustedTypePolicy {

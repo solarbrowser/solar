@@ -5,6 +5,7 @@
  */
 
 #include "solar/html/Csp.h"
+#include "solar/dom/NodeBindingsInternal.h"
 
 #include <algorithm>
 #include <cctype>
@@ -174,6 +175,19 @@ void SetTrustedCompile(bool on) { g_trustedCompile = on; }
 
 Quanta::Embed::CodeGenerationHooks MakeCodeGenerationHooks() {
   Quanta::Embed::CodeGenerationHooks hooks;
+  hooks.codeForEval = [](Quanta::Embed::Realm* realm, const Quanta::Value& object) -> std::optional<std::string> {
+    dom::Document* document = DocumentOfRealm(realm);
+    if (!document || !document->context) return std::nullopt;
+    Quanta::Context& ctx = *document->context;
+    Quanta::Object* holder = dom::RealmHolder(ctx);
+    if (!holder) return std::nullopt;
+    const Quanta::Value function = Quanta::Embed::Get(ctx, Quanta::Embed::FromObject(holder), "codeForEval");
+    if (!Quanta::Embed::IsCallable(function)) return std::nullopt;
+    Quanta::Value argument = object;
+    const Quanta::Value code = Quanta::Embed::Call(ctx, function, Quanta::Embed::Undefined(), Quanta::Embed::Args(&argument, 1));
+    if (Quanta::Embed::HasException(ctx) || !Quanta::Embed::IsString(code)) return std::nullopt;
+    return Quanta::Embed::ToWtf8(ctx, code);
+  };
   hooks.ensureCanCompile = [](Quanta::Embed::Realm* realm, Quanta::Embed::CompileKind, const std::vector<std::string>&) -> std::optional<std::string> {
     if (g_trustedCompile || AllowsEval(DocumentOfRealm(realm))) return std::nullopt;
     return "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script";

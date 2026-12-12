@@ -97,6 +97,12 @@ bool IsXmlNode(const dom::Node* node) {
   return document && !document->isHtml;
 }
 
+Value DocumentReferrer(Context& ctx, Value t, qe::Args, Value) {
+  dom::Node* node = dom::ThisNode(ctx, t);
+  if (!node || !node->IsDocument()) return qe::Undefined();
+  return qe::FromWtf8(ctx, static_cast<dom::Document*>(node)->referrer);
+}
+
 Value GetInnerHtml(Context& ctx, Value t, qe::Args, Value) {
   dom::Node* self = dom::ThisNode(ctx, t);
   if (!self) return qe::Undefined();
@@ -882,7 +888,6 @@ const char* const kPlatformScript = R"JS(
     hidden: { get() { return false; } },
     webkitHidden: { get() { return false; } },
     webkitVisibilityState: { get() { return "visible"; } },
-    referrer: { get() { return ""; } },
     fullscreenEnabled: { get() { return false; } },
     fullscreenElement: { get() { return null; } },
     pictureInPictureEnabled: { get() { return false; } },
@@ -2122,6 +2127,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     host.Evaluate(script, "window.js");
   }
   host.Evaluate(kEventHandlerScript, "handlers.js");
+  qe::DefineAccessor(qe::Get(ctx, qe::Get(ctx, qe::FromObject(ctx.get_global_object()), "Document"), "prototype").as_object(), "referrer", DocumentReferrer, nullptr);
   { const auto platform = host.Evaluate(kPlatformScript, "platform.js"); if (!platform.ok) std::fprintf(stderr, "platform.js: %s\n", platform.error.c_str()); }
   // SOLAR_PRELUDE=file runs a script of the developer's before anything of the page's, for looking into what a site does.
   if (const char* prelude = std::getenv("SOLAR_PRELUDE")) {
@@ -2175,9 +2181,10 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   const auto animationsResult = host.Evaluate(animations, "animations.js");
   if (!animationsResult.ok) std::fprintf(stderr, "animations.js: %s\n", animationsResult.error.c_str());
   // And the Web APIs of src/web-api that are written in script.
+  qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);  // (for these too: forms.js took it away)
   const auto webApiResult = host.Evaluate(webapi::Script(), "web-api.js");
   if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
-  host.Evaluate("delete globalThis.__solarMarkTrusted;", "web-api.js");  // (each of the program's scripts has taken it by now)
+  host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper;", "web-api.js");  // (each of the program's scripts has taken it by now)
   host.Evaluate(kHideEngineGlobalsScript, "web-api.js");
 }
 
