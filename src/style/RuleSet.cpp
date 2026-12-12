@@ -439,13 +439,13 @@ bool RuleSet::MayGiveContent(const dom::Element* element) const {
     return found != map.end() && any(found->second);
   };
   const ElementAtoms& atoms = AtomsOf(element);
-  if (any(index.any) || (IsRootElement(element) && any(index.root)) || (atoms.hasId && at(index.byId, atoms.id)) || at(index.byName, element->localName.str())) return true;
+  if (any(index.any) || (IsRootElement(element) && any(index.root)) || (atoms.hasId && at(index.byId, atoms.Id())) || at(index.byName, element->localName.str())) return true;
   if (!index.byAttribute.empty()) {
     for (const dom::Attr* attr : element->AttributesInView()) {
       if (at(index.byAttribute, attr->localName.str())) return true;
     }
   }
-  return std::any_of(atoms.list.begin(), atoms.list.end(), [&](const ElementAtoms::Class& c) { return at(index.byClass, std::string_view(atoms.classes).substr(c.start, c.length)); });
+  return std::any_of(atoms.list.begin(), atoms.list.end(), [&](const ElementAtoms::Class& c) { return at(index.byClass, atoms.Classes().substr(c.start, c.length)); });
 }
 
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
@@ -469,8 +469,8 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
     if (found != map.end()) add(found->second);
   };
   const ElementAtoms& atoms = AtomsOf(element);
-  if (atoms.hasId) take(index.byId, atoms.id);
-  for (const ElementAtoms::Class& c : atoms.list) take(index.byClass, std::string_view(atoms.classes).substr(c.start, c.length));
+  if (atoms.hasId) take(index.byId, atoms.Id());
+  for (const ElementAtoms::Class& c : atoms.list) take(index.byClass, atoms.Classes().substr(c.start, c.length));
   take(index.byName, element->localName.str());
   if (!index.byAttribute.empty()) {
     for (const dom::Attr* attr : element->AttributesInView()) take(index.byAttribute, attr->localName.str());

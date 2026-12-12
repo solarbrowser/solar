@@ -3140,8 +3140,8 @@ struct UserAgentKeys {
       if (found != map.end()) out.insert(out.end(), found->second.begin(), found->second.end());
     };
     const style::ElementAtoms& atoms = style::AtomsOf(element);
-    if (atoms.hasId) take(from.byId, atoms.id);
-    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, std::string_view(atoms.classes).substr(c.start, c.length));
+    if (atoms.hasId) take(from.byId, atoms.Id());
+    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, atoms.Classes().substr(c.start, c.length));
     take(from.byName, element->localName.str());
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());

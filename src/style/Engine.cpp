@@ -112,8 +112,8 @@ bool Same(const ComputedStyle& a, const ComputedStyle& b) { return a.Parent() ==
 template <class F>
 void ForEachKey(const dom::Element* element, F&& f) {
   const ElementAtoms& atoms = AtomsOf(element);
-  if (atoms.hasId) f(AncestorFilter::HashOf(AncestorFilter::Key::Id, atoms.id));
-  for (const ElementAtoms::Class& c : atoms.list) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, std::string_view(atoms.classes).substr(c.start, c.length)));
+  if (atoms.hasId) f(AncestorFilter::HashOf(AncestorFilter::Key::Id, atoms.Id()));
+  for (const ElementAtoms::Class& c : atoms.list) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, atoms.Classes().substr(c.start, c.length)));
   f(AncestorFilter::HashOf(AncestorFilter::Key::Name, element->localName.str()));
   for (const dom::Attr* attribute : element->AttributesInView()) f(AncestorFilter::HashOf(AncestorFilter::Key::Attribute, attribute->localName.str()));
 }

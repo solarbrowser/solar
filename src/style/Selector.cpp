@@ -48,8 +48,8 @@ uint32_t AncestorFilter::HashOf(Key kind, std::string_view text) {
 
 void AncestorFilter::AddElement(const dom::Element* element) {
   const ElementAtoms& atoms = AtomsOf(element);
-  if (atoms.hasId) Add(HashOf(Key::Id, atoms.id));
-  for (const ElementAtoms::Class& c : atoms.list) Add(HashOf(Key::Class, std::string_view(atoms.classes).substr(c.start, c.length)));
+  if (atoms.hasId) Add(HashOf(Key::Id, atoms.Id()));
+  for (const ElementAtoms::Class& c : atoms.list) Add(HashOf(Key::Class, atoms.Classes().substr(c.start, c.length)));
   Add(HashOf(Key::Name, element->localName.str()));
 }
 
@@ -72,15 +72,19 @@ const ElementAtoms& AtomsOf(const dom::Element* element) {
   atoms.version = version;
   const dom::Attr* id = element->FindAttribute("", "id");
   atoms.hasId = id != nullptr;
-  atoms.id = id ? id->Value() : std::string();
   const dom::Attr* classes = element->FindAttribute("", "class");
-  atoms.classes = classes ? classes->Value() : std::string();
+  const std::string_view idText = id ? std::string_view(id->Value()) : std::string_view();
+  const std::string_view classText = classes ? std::string_view(classes->Value()) : std::string_view();
+  atoms.text.clear();
+  atoms.text.reserve(idText.size() + classText.size());
+  atoms.text.append(idText).append(classText);
+  atoms.idLength = static_cast<uint32_t>(idText.size());
   atoms.list.clear();
-  for (size_t i = 0; i < atoms.classes.size();) {
-    while (i < atoms.classes.size() && IsSpace(atoms.classes[i])) ++i;
+  for (size_t i = 0; i < classText.size();) {
+    while (i < classText.size() && IsSpace(classText[i])) ++i;
     const size_t start = i;
-    while (i < atoms.classes.size() && !IsSpace(atoms.classes[i])) ++i;
-    if (i > start) atoms.list.push_back({HashOf(std::string_view(atoms.classes).substr(start, i - start)), static_cast<uint32_t>(start), static_cast<uint32_t>(i - start)});
+    while (i < classText.size() && !IsSpace(classText[i])) ++i;
+    if (i > start) atoms.list.push_back({HashOf(classText.substr(start, i - start)), static_cast<uint32_t>(start), static_cast<uint32_t>(i - start)});
   }
   return atoms;
 }
@@ -152,7 +156,7 @@ bool CompiledSelector::MatchesFrom(size_t index, const dom::Element* element, co
         const std::string& name = test.simple->name.str();
         bool found = false;
         for (const ElementAtoms::Class& c : atoms.list) {
-          if (c.hash == test.hash && c.length == name.size() && atoms.classes.compare(c.start, c.length, name) == 0) {
+          if (c.hash == test.hash && c.length == name.size() && atoms.Classes().compare(c.start, c.length, name) == 0) {
             found = true;
             break;
           }
@@ -163,7 +167,7 @@ bool CompiledSelector::MatchesFrom(size_t index, const dom::Element* element, co
       case Test::Code::Id: {
         if (context.quirks) break;
         const ElementAtoms& atoms = AtomsOf(element);
-        if (!atoms.hasId || atoms.id != test.simple->name.str()) return false;
+        if (!atoms.hasId || atoms.Id() != test.simple->name.str()) return false;
         continue;
       }
       case Test::Code::Other: break;
