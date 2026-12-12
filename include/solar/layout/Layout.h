@@ -57,8 +57,8 @@ bool TransformOf(const Box& box, Matrix& out);
 // `absolute` gets the address the image is known by.
 // `pending` says the picture is on its way (see SetImageRequestHandler): there is nothing now, and it is not a failure.
 std::shared_ptr<const std::string> ImageDataOf(const std::string& address, const std::string& base, std::string* absolute = nullptr, bool* pending = nullptr);
-// Asked of an address that is not here yet: true if the program is getting it (then the answer is a later one), false to have it loaded where it is asked for.
-using ImageRequestHandler = std::function<bool(const std::string& absolute)>;
+// (`base` is the address of the document that asks, empty where that is not known.) Asked of an address that is not here yet: true if the program is getting it (then the answer is a later one), false to have it loaded where it is asked for.
+using ImageRequestHandler = std::function<bool(const std::string& absolute, const std::string& base)>;
 // The pictures kept for the pages (their bytes and sizes) are let go: a page that is left has no use for them.
 void ForgetImages();
 // How long layout has taken (for looking at where the time of a page goes).

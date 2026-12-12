@@ -361,6 +361,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     Browser* owner = nullptr;
     std::string url;
     Kind kind = Kind::Generic;
+    std::string asker;  // the document it is for, when that is not the page's own
     int status = 0;
     bool done = false, failed = false;
     bool viaWorker = false;  // asked of the page's service worker (what it made is that page's, not to be kept for the next)
@@ -448,6 +449,12 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     solar::net::PageRequest request;
     request.url = *parsed;
     request.pageUrl = solar::url::Parse(pageUrl_).value_or(*parsed);
+    if (!resource.asker.empty() && resource.asker != pageUrl_) {
+      if (const auto asker = solar::url::Parse(resource.asker)) {
+        request.topUrl = request.pageUrl;
+        request.pageUrl = *asker;
+      }
+    }
     request.restartable = true;
     request.sendsReferrer = true;  // (under the default policy: the page's origin where it is another one, its address where it is the same)
     // (A module and a font are asked for with the cookies of the page's own origin only, so that a server that allows everyone does: credentials "same-origin".)
@@ -476,7 +483,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   }
 
   // Starts getting the resource at the address, if it is not being got already. Null for what is not for the network.
-  Resource* Start(const std::string& url, Kind kind = Kind::Generic) {
+  Resource* Start(const std::string& url, Kind kind = Kind::Generic, const std::string& asker = {}) {
     const std::string key = KeyOf(url, kind);
     const auto found = resources_.find(key);
     if (found != resources_.end()) return found->second.get();
@@ -486,6 +493,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     resource->owner = this;
     resource->url = url;
     resource->kind = kind;
+    resource->asker = asker;
     Resource* raw = resource.get();
     resources_[key] = std::move(resource);
     if (swControlled_ && !bypassWorker_ && pageRealm_ && AskWorker(raw)) return raw;
@@ -768,11 +776,12 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   }
 
   // The pictures that layout and painting asked for and that are on their way: they are fetched together, and the page is laid out again when they are here.
-  bool RequestImage(const std::string& absolute) {
+  bool RequestImage(const std::string& absolute, const std::string& base) {
     if (absolute.starts_with("file://")) return false;
     const auto found = resources_.find(KeyOf(absolute, Kind::Image));
     if (found != resources_.end() && found->second->done) return false;  // here (or failed): the loader has it
-    if (!Start(absolute, Kind::Image)) return false;
+    // (A picture of a frame's document is asked for as that document: its Referer and its origin are the frame's.)
+    if (!Start(absolute, Kind::Image, base.starts_with("http://") || base.starts_with("https://") ? base : std::string())) return false;
     if (!painting_) layoutImages_.insert(absolute);
     return true;
   }
@@ -1706,7 +1715,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   browser.uiLink_ = shared.browserLink;
   browser.timing_ = std::getenv("SOLAR_GUI_TIMES") != nullptr;
   browser.dropTimers_ = [&](qe::Realm* realm) { timers.DropRealm(realm); };
-  solar::layout::SetImageRequestHandler([&](const std::string& absolute) { return browser.RequestImage(absolute); });
+  solar::layout::SetImageRequestHandler([&](const std::string& absolute, const std::string& base) { return browser.RequestImage(absolute, base); });
   solar::html::SetFrameEnvironment(&browser);
 
   // The size the page is laid out for is the window's, in CSS pixels.

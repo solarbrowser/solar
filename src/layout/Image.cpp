@@ -219,7 +219,7 @@ std::shared_ptr<const std::string> ImageDataOf(const std::string& address, const
     }
   } else {
     // A picture the program has asked for and not yet got is not a missing one: the answer is not kept, and the page asks again when it is here.
-    if (g_imageRequestHandler && g_imageRequestHandler(absolute)) {
+    if (g_imageRequestHandler && g_imageRequestHandler(absolute, base)) {
       if (pending) *pending = true;
       return nullptr;
     }
