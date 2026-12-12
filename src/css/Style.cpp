@@ -4709,7 +4709,15 @@ bool DirtyKeysOfRules(const std::vector<CssRule*>& rules, std::unordered_set<uin
 bool MentionsAny(const std::vector<CssRule*>& rules, const std::vector<std::string>& names, int depth) {
   if (depth > 8) return true;
   for (const CssRule* rule : rules) {
-    if (rule->style && !rule->style->items.Lazy()) {
+    if (rule->style && rule->style->items.Pending()) {
+      // (Kept as text: a name in it is in the text, whether it is set or read. A plain one has none.)
+      if (!rule->style->items.Lazy()) {
+        const std::string& text = *rule->style->items.PendingText();
+        for (const std::string& name : names) {
+          if (text.find(name) != std::string::npos) return true;
+        }
+      }
+    } else if (rule->style) {
       for (const DeclarationEntry& entry : rule->style->items) {
         for (const std::string& name : names) {
           if (entry.name == name || entry.value.find(name) != std::string::npos) return true;
@@ -5588,7 +5596,8 @@ void NotePseudoKeysOfRules(const std::vector<CssRule*>& rules, std::unordered_ma
   for (const CssRule* rule : rules) {
     if (rule->selectors) {
       bool declares = !rule->rules.empty() || !rule->style;  // (what is nested may give one)
-      if (rule->style && !rule->style->items.Lazy()) for (const DeclarationEntry& entry : rule->style->items) if (entry.name == "content" || entry.name == "all" || !entry.pendingShorthand.empty()) { declares = true; break; }
+      if (rule->style && rule->style->items.Pending()) declares = declares || (rule->style->items.PendingFlags() & DeclarationItems::kForPseudo);  // (kept as text: see PendingKind)
+      else if (rule->style) for (const DeclarationEntry& entry : rule->style->items) if (entry.name == "content" || entry.name == "all" || !entry.pendingShorthand.empty()) { declares = true; break; }
       NotePseudoKeys(*rule->selectors, out, declares);
     }
     NotePseudoKeysOfRules(rule->rules, out, depth + 1);
@@ -5709,7 +5718,7 @@ void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& v
 namespace {
 
 bool DeclaresAnimationProperty(const CssDeclarations& declarations) {
-  if (declarations.items.Lazy()) return false;  // (a rule that was left as text has nothing about animations in it: see PlainDeclaration)
+  if (declarations.items.Pending()) return declarations.items.PendingFlags() & DeclarationItems::kStartsAnimation;  // (a rule left as text says from its text: see PendingKind)
   for (const DeclarationEntry& entry : declarations.items) {
     // (Only what can start something counts: a name of an animation, a time that is not nothing. A rule that says `none` or 0s starts nothing, and what it
     // overrides is another rule that is looked at.)

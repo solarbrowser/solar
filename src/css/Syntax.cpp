@@ -28,18 +28,37 @@ Token::Type ClosingOf(Token::Type open) {
 }
 
 // The cursor over a token list that every algorithm of the syntax module reads through.
+// Over a list of tokens it reads them where they are (it used to copy them: a sheet's million tokens twice over); over a TokenReader it holds the next token
+// alone, for the readers that never go back (a style sheet's top level: Mark and Reset are not for them).
 class Stream {
  public:
-  explicit Stream(const std::vector<Token>& tokens) : tokens_(tokens) {}
-  explicit Stream(const ComponentValues& values) { Flatten(values, tokens_); tokens_.push_back(Token{}); }
+  explicit Stream(const std::vector<Token>& tokens) : data_(tokens.data()), size_(tokens.size()) {}
+  explicit Stream(std::vector<Token>&& tokens) : own_(std::move(tokens)), data_(own_.data()), size_(own_.size()) {}
+  explicit Stream(const ComponentValues& values) {
+    Flatten(values, own_);
+    own_.push_back(Token{});
+    data_ = own_.data();
+    size_ = own_.size();
+  }
+  explicit Stream(TokenReader& reader) : reader_(&reader), current_(reader.Next()) {}
 
-  const Token& Peek(size_t ahead = 0) const { return pos_ + ahead < tokens_.size() ? tokens_[pos_ + ahead] : eof_; }
-  const Token& Next() { return pos_ < tokens_.size() ? tokens_[pos_++] : eof_; }
+  const Token& Peek() const {
+    if (reader_) return current_;
+    return pos_ < size_ ? data_[pos_] : eof_;
+  }
+  const Token& Next() {
+    if (reader_) {
+      previous_ = std::move(current_);
+      current_ = reader_->Next();
+      return previous_;
+    }
+    return pos_ < size_ ? data_[pos_++] : eof_;
+  }
   bool AtEnd() const { return Peek().type == T::EndOfFile; }
   size_t Mark() const { return pos_; }
   void Reset(size_t mark) { pos_ = mark; }
   void SkipWhitespace() {
-    while (Peek().type == T::Whitespace) ++pos_;
+    while (Peek().type == T::Whitespace) Next();
   }
 
  private:
@@ -73,8 +92,12 @@ class Stream {
     }
   }
 
-  std::vector<Token> tokens_;
+  std::vector<Token> own_;
+  const Token* data_ = nullptr;
+  size_t size_ = 0;
   size_t pos_ = 0;
+  TokenReader* reader_ = nullptr;
+  Token current_, previous_;
   Token eof_;
 };
 
@@ -295,8 +318,8 @@ bool ConsumeQualifiedRule(Stream& in, bool nested, T stop, Rule& out) {
 // ---- Public parsing ----
 
 std::vector<Rule> ParseStylesheetContents(std::string_view text) {
-  const std::vector<Token> tokens = Tokenize(text);
-  Stream in(tokens);
+  TokenReader reader(text);
+  Stream in(reader);
   std::vector<Rule> rules;
   for (;;) {
     const T type = in.Peek().type;
@@ -316,8 +339,8 @@ std::vector<Rule> ParseStylesheetContents(std::string_view text) {
 }
 
 void ParseStylesheetContentsEach(std::string_view text, const std::function<void(const Rule&)>& each) {
-  const std::vector<Token> tokens = Tokenize(text);
-  Stream in(tokens);
+  TokenReader reader(text);
+  Stream in(reader);
   for (;;) {
     const T type = in.Peek().type;
     if (type == T::EndOfFile) break;

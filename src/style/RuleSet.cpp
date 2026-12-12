@@ -335,8 +335,9 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     Index& index = index_[pseudo];
     if (pseudo && rule.style) {
       // (Looked at without the declarations being made: a rule left as text has none of these.)
-      selectors_.back().content = !rule.style->items.Lazy() && std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
       if (rule.style->items.Lazy()) selectors_.back().content = true;
+      else if (rule.style->items.Pending()) selectors_.back().content = rule.style->items.PendingFlags() & css::DeclarationItems::kForPseudo;
+      else selectors_.back().content = std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
     }
     if (!PutByKey(index, selector.compounds.back(), at)) index.any.push_back(at);
   }
