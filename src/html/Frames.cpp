@@ -316,6 +316,8 @@ bool RunScript(Quanta::Embed::Realm& realm, dom::Document* document, dom::Elemen
   // Anything else that has a type is data, which the page reads itself.
   if (kind != "text/javascript") return true;
   std::string code, filename = document->url;
+  std::string_view inlineText;
+  bool useInline = false;
   std::shared_ptr<const std::string> shared;  // a script with an address: the text as it is kept (by the environment, for the next page), not a copy of it
   if (const dom::Attr* source = script->FindAttribute("", "src")) {
     const std::string address = Resolve(source->value, BaseOf(document));
@@ -354,7 +356,14 @@ bool RunScript(Quanta::Embed::Realm& realm, dom::Document* document, dom::Elemen
     }
   } else {
     if (!ScriptAllowed(realm.GetContext(), document, script, nullptr)) return true;
-    code = script->DescendantText();
+    // (A script that is one text, as a parsed one is, is run from that text: a copy of it was as big as the script, on top of the engine's own.)
+    const dom::Node* only = script->firstChild;
+    if (only && !only->nextSibling && only->IsText() && !std::getenv("SOLAR_REPLACE") && !std::getenv("SOLAR_DUMP_SCRIPTS")) {
+      inlineText = static_cast<const dom::CharacterData*>(only)->data;
+      useInline = true;
+    } else {
+      code = script->DescendantText();
+    }
   }
   // SOLAR_REPLACE="old|||new" replaces the first `old` in each script before it runs, for trying a change in what a site sent.
   if (const char* replace = std::getenv("SOLAR_REPLACE")) {
@@ -380,7 +389,7 @@ bool RunScript(Quanta::Embed::Realm& realm, dom::Document* document, dom::Elemen
   // A script that is loaded from an address can be compiled once and run in every realm that has it.
   std::shared_ptr<qe::Script> compiled = script->FindAttribute("", "src") && g_environment ? (shared ? g_environment->CompileScript(filename, shared) : g_environment->CompileScript(filename, code)) : nullptr;
   const auto scriptStart = std::chrono::steady_clock::now();
-  const qe::EvaluateResult result = compiled ? realm.EvaluateScript(*compiled) : realm.Evaluate(shared ? *shared : code, filename);
+  const qe::EvaluateResult result = compiled ? realm.EvaluateScript(*compiled) : realm.Evaluate(shared ? std::string_view(*shared) : useInline ? inlineText : std::string_view(code), filename);
   g_scriptMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scriptStart).count();
   document->currentScript = previous;
   if (g_environment) g_environment->RunJobs();
@@ -617,7 +626,7 @@ void PrepareScript(dom::Element* script) {
   dom::Document* document = script->nodeDocument;
   if (!document || !document->window || !document->realm || !document->context) return;
   const bool hasSource = script->FindAttribute("", "src") != nullptr;
-  if (!hasSource && script->DescendantText().empty()) return;
+  if (!hasSource && !script->HasDescendantText()) return;
   script->MakeX().scriptStarted = true;
   // A classic script with a source that is async (the default for one a page makes) starts to come now and runs, as a task, when it is here: waiting for it where it runs would hold
   // the page, and every script that is waited for in the middle of that wait, until this one and all of those have arrived.

@@ -236,6 +236,7 @@ struct Node : web::JsEventTarget {
   // The next node after this one in tree order, within `root`; null at the end of it.
   Node* NextInTree(const Node* root);
   // The descendant text, concatenated: the textContent of an element or a fragment.
+  bool HasDescendantText() const;  // whether DescendantText() is not empty, without making it
   std::string DescendantText() const;
 };
 

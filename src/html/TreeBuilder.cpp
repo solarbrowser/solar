@@ -1334,6 +1334,13 @@ void TreeBuilder::TextMode(Token& token) {
     Element* current = CurrentNode();
     Pop();
     mode_ = originalMode_;
+    // The text of a script or a style sheet came in pieces, and what it is kept in grew by doubling: what it did not fill (as much as the text, for a script of
+    // megabytes) is given back now that nothing is added to it.
+    for (Node* child = current->firstChild; child; child = child->nextSibling) {
+      if (child->nodeType != dom::NodeType::Text) continue;
+      std::string& data = static_cast<dom::CharacterData*>(child)->data;
+      if (data.capacity() - data.size() > 4096) data.shrink_to_fit();
+    }
     if (IsHtmlElement(current, "style")) dom::NotifyChildrenParsed(current);
     // A script's end tag is where the script runs, and the parser waits for it.
     if (token.name == "script" && scriptHandler_ && IsHtmlElement(current, "script")) {

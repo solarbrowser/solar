@@ -841,6 +841,13 @@ Node* Node::NextInTree(const Node* root) {
   return nullptr;
 }
 
+bool Node::HasDescendantText() const {
+  for (Node* node = firstChild; node; node = node->NextInTree(this)) {
+    if (node->IsText() && !static_cast<CharacterData*>(node)->data.empty()) return true;
+  }
+  return false;
+}
+
 std::string Node::DescendantText() const {
   std::string text;
   for (Node* node = firstChild; node;) {
