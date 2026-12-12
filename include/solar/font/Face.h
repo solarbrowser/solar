@@ -123,6 +123,13 @@ class Face : public std::enable_shared_from_this<Face> {
   struct Impl;
   static std::shared_ptr<Face> Finish(std::shared_ptr<Face> face);
   void ReadMetrics();
+  // A glyph as HarfBuzz gives it, in font units (what Shape keeps of a text, packed, and makes the glyphs again from).
+  struct UnitGlyph {
+    uint32_t id, cluster;
+    int32_t advance, xOffset, yOffset;
+  };
+  void ShapeUnits(std::string_view text, const ShapeOptions& options, std::vector<UnitGlyph>& out) const;
+  std::vector<Glyph> FromUnits(const std::vector<UnitGlyph>& units, const ShapeOptions& options) const;
   std::shared_ptr<const Face> parent_;  // the face a variation is of
   std::vector<Axis> variations_;
   std::string data_;
