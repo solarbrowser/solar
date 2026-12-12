@@ -24,7 +24,7 @@ class WorkerHost {
   virtual ~WorkerHost() = default;
   // A realm for the global scope of a worker whose script is at `scriptUrl`, with the APIs a worker has installed (the ones a window shares:
   // events, URLs, fetch, messaging, console). The program keeps it until ReleaseWorkerRealm.
-  virtual Quanta::Embed::Realm* CreateWorkerRealm(const std::string& scriptUrl) = 0;
+  virtual Quanta::Embed::Realm* CreateWorkerRealm(const std::string& scriptUrl, const std::string& creatorUrl) = 0;  // (creatorUrl: of the document that makes it, empty if none)
   virtual void ReleaseWorkerRealm(Quanta::Embed::Realm* realm) = 0;
   // The text of the script at an address (importScripts waits for it), or nothing if it cannot be had.
   virtual std::optional<std::string> LoadScript(const std::string& url) = 0;

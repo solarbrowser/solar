@@ -15,6 +15,7 @@
 #include <optional>
 #include <vector>
 
+#include "solar/dom/NodeBindingsInternal.h"
 #include "solar/html/Frames.h"
 #include "solar/html/HtmlBindings.h"
 #include "solar/web-api/CacheStore.h"
@@ -135,7 +136,9 @@ std::string Boot(qe::Realm* realm, qe::SerializedData* port, const std::string& 
 Value Create(Context& ctx, Value, qe::Args args, Value) {
   if (!g_host || args.empty()) return qe::FromNumber(-1);
   const std::string url = qe::ToWtf8(ctx, args[0]);
-  qe::Realm* realm = g_host->CreateWorkerRealm(url);
+  // (A worker made of a blob: or data: address asks the network as the document that made it: a frame's is not the page's.)
+  const dom::Document* document = dom::AssociatedDocument(ctx);
+  qe::Realm* realm = g_host->CreateWorkerRealm(url, document ? html::DocumentBaseUrl(document) : std::string());
   if (!realm) return qe::FromNumber(-1);
   const uint32_t id = g_next++;
   Entry entry;
@@ -436,7 +439,7 @@ uint32_t StartStoredServiceWorker(const std::string& origin, const std::string& 
   }
   if (chosen.empty()) return 0;
   const std::string scriptUrl = chosen["scriptURL"];
-  qe::Realm* realm = g_host->CreateWorkerRealm(scriptUrl);
+  qe::Realm* realm = g_host->CreateWorkerRealm(scriptUrl, std::string());
   if (!realm) return 0;
   const uint32_t id = g_next++;
   Entry entry;

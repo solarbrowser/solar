@@ -180,7 +180,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
   ~Browser() override { solar::webapi::SetWorkerHost(nullptr); }
 
   // The workers of the pages: a realm each, with the APIs a worker has, of the same isolate.
-  qe::Realm* CreateWorkerRealm(const std::string& scriptUrl) override {
+  qe::Realm* CreateWorkerRealm(const std::string& scriptUrl, const std::string& creatorUrl) override {
     auto bundle = std::make_unique<RealmBundle>();
     qe::Isolate::RealmOptions options;
     options.installConsole = false;
@@ -194,9 +194,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::web::FetchHost::Config config;
       config.loop = &loop_;
       config.client = &client_;
-      config.pageUrl = *solar::url::Parse(scriptUrl.rfind("blob:", 0) == 0 || scriptUrl.rfind("data:", 0) == 0 || scriptUrl.empty() ? (pageUrl_.empty() ? "about:blank" : pageUrl_) : scriptUrl);
+      const std::string& maker = creatorUrl.rfind("http://", 0) == 0 || creatorUrl.rfind("https://", 0) == 0 ? creatorUrl : pageUrl_;
+      config.pageUrl = *solar::url::Parse(scriptUrl.rfind("blob:", 0) == 0 || scriptUrl.rfind("data:", 0) == 0 || scriptUrl.empty() ? (maker.empty() ? "about:blank" : maker) : scriptUrl);
       config.afterScript = [this] { events_.AfterScript(); };
       bundle->host = std::make_unique<solar::web::FetchHost>(realm.GetContext(), config);
+      // (A frame's worker is still under the page at the top: what cookies are kept and sent goes by that.)
+      if (maker != pageUrl_) {
+        if (const auto top = solar::url::Parse(pageUrl_)) bundle->host->SetTopUrl(*top);
+      }
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
       solar::webapi::InstallCookieNatives(realm);

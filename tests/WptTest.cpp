@@ -301,7 +301,7 @@ class TestEnvironment : public solar::html::FrameEnvironment, public solar::weba
   ~TestEnvironment() override { solar::webapi::SetWorkerHost(nullptr); }
 
   // The workers of the pages: a realm each, of the same isolate, with the APIs a worker has.
-  qe::Realm* CreateWorkerRealm(const std::string& scriptUrl) override {
+  qe::Realm* CreateWorkerRealm(const std::string& scriptUrl, const std::string& /*creatorUrl*/) override {
     auto bundle = std::make_unique<RealmBundle>();
     qe::Isolate::RealmOptions options;
     options.installConsole = false;
