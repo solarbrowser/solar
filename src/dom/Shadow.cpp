@@ -203,9 +203,9 @@ void AssignSlottablesForSlot(Element* slot) {
   std::vector<Node*> slottables = FindSlottables(slot);
   if (slottables != slot->AssignedNodes()) QueueSlotChange(slot);
   for (Node* old : slot->AssignedNodes()) {
-    if (old->assignedSlot == slot && !Contains(slottables, old)) {
+    if (old->AssignedSlot() == slot && !Contains(slottables, old)) {
       MarkPending(old, kPendingShadow);
-      old->assignedSlot = nullptr;
+      old->SetAssignedSlot(nullptr);
       old->NoteWrite();
     }
   }
@@ -213,7 +213,7 @@ void AssignSlottablesForSlot(Element* slot) {
   MarkPending(slot, kPendingShadow);
   for (Node* slottable : slottables) {
     MarkPending(slottable, kPendingShadow);
-    slottable->assignedSlot = slot;
+    slottable->SetAssignedSlot(slot);
     slottable->NoteWrite();
   }
   slot->NoteWrite();
@@ -253,7 +253,7 @@ void ShadowAttributeChanged(Element* element, const std::string& name, const std
   if (!namespaceUri.empty()) return;
   if (name == "slot") {
     if (Equivalent(oldValue, newValue)) return;
-    if (element->assignedSlot) AssignSlottablesForSlot(element->assignedSlot);
+    if (element->AssignedSlot()) AssignSlottablesForSlot(element->AssignedSlot());
     AssignSlot(element);
   } else if (name == "name" && IsSlot(element)) {
     if (Equivalent(oldValue, newValue)) return;
@@ -273,7 +273,7 @@ web::JsEventTarget* GetParent(web::JsEventTarget* self, web::JsEvent* event) {
     if (!event->composed && !event->eventPath.empty() && static_cast<Node*>(event->eventPath[0].invocationTarget)->Root() == shadow) return nullptr;
     return shadow->host;
   }
-  return node->assignedSlot ? static_cast<web::JsEventTarget*>(node->assignedSlot) : static_cast<web::JsEventTarget*>(node->parentNode);
+  return node->AssignedSlot() ? static_cast<web::JsEventTarget*>(node->AssignedSlot()) : static_cast<web::JsEventTarget*>(node->parentNode);
 }
 
 web::JsEventTarget* RetargetOps(web::JsEventTarget* a, web::JsEventTarget* against) {
@@ -291,7 +291,7 @@ bool IsClosedShadowRoot(web::JsEventTarget* a) {
   ShadowRoot* shadow = AsShadowRoot(static_cast<Node*>(a));
   return shadow && shadow->mode == ShadowMode::Closed;
 }
-bool IsAssigned(web::JsEventTarget* a) { return static_cast<Node*>(a)->assignedSlot != nullptr; }
+bool IsAssigned(web::JsEventTarget* a) { return static_cast<Node*>(a)->AssignedSlot() != nullptr; }
 
 const web::EventTargetOps kNodeOps = {GetParent, RetargetOps, RootIncludes, RootIsShadowRoot, RootIsClosedShadowRoot, IsClosedShadowRoot, IsAssigned};
 

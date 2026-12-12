@@ -179,14 +179,15 @@ struct Node : web::JsEventTarget {
   Links* committedLinks = nullptr;
   // The document the node belongs to; null only for a Document itself.
   Document* nodeDocument = nullptr;
-  // Slottables (elements and text) have a slot they are assigned to, and one a script assigned them to by hand.
-  Element* assignedSlot = nullptr;
-  // What only some nodes have: what script got from childNodes and children (the same object each time), and the slot a script assigned it to by hand. Apart, so
-  // that a text node is 200 bytes and not 224, and an element 448 and not 496 (the heap's size classes).
+  // What only some nodes have: what script got from childNodes and children (the same object each time), the slot a slottable (an element or a text) is assigned
+  // to and the one a script assigned it to by hand, and the mutation observers that watch it. Apart, so that a text node is 192 bytes and not 224, and an element
+  // 432 and not 496 (the heap's size classes).
   struct Lists {
     Quanta::Object* childNodesList = nullptr;
     Quanta::Object* childrenList = nullptr;
     Element* manualSlot = nullptr;
+    Element* assignedSlot = nullptr;
+    std::unique_ptr<std::vector<Registration>> registrations;
   };
   std::unique_ptr<Lists> lists;
   Lists& MakeLists() {
@@ -194,8 +195,17 @@ struct Node : web::JsEventTarget {
     return *lists;
   }
   Element* ManualSlot() const { return lists ? lists->manualSlot : nullptr; }
+  Element* AssignedSlot() const { return lists ? lists->assignedSlot : nullptr; }
+  void SetAssignedSlot(Element* slot) {
+    if (slot || lists) MakeLists().assignedSlot = slot;
+  }
   // The mutation observers that watch this node; none for nearly every node.
-  std::unique_ptr<std::vector<Registration>> registrations;
+  std::vector<Registration>* Registrations() const { return lists ? lists->registrations.get() : nullptr; }
+  std::vector<Registration>& MakeRegistrations() {
+    Lists& made = MakeLists();
+    if (!made.registrations) made.registrations = std::make_unique<std::vector<Registration>>();
+    return *made.registrations;
+  }
   // (Last, so that the fields of an element can sit in the room after it.)
   uint8_t pendingMask = 0;  // what of it changed since it was committed (kPending...: it is in the list of CommitPending)
 
@@ -256,7 +266,7 @@ inline Node* FirstChildOf(const Node* n) { return g_committedViewDepth && n->com
 inline Node* LastChildOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->last : n->lastChild; }
 inline Node* PreviousSiblingOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->previous : n->previousSibling; }
 inline Node* NextSiblingOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->next : n->nextSibling; }
-inline Element* AssignedSlotOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->assignedSlot : n->assignedSlot; }
+inline Element* AssignedSlotOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->assignedSlot : n->AssignedSlot(); }
 // The versions of the documents (see DocumentVersion): in a committed view, as they were when it was committed.
 // Takes what script changed into the committed state. Nothing is lost by calling it again; it does nothing when nothing changed.
 void CommitPending();
@@ -504,6 +514,7 @@ struct Element : Node {
 };
 // A page has tens of thousands of these, each in a cell of the script heap, whose size classes go 208, 224, 232, 240, 256 ... 448, 512: a field more can cost a class.
 static_assert(sizeof(Element) <= 448, "Element grew past its size class");
+static_assert(sizeof(CharacterData) <= 192, "A text node grew past its size class");
 static_assert(sizeof(CharacterData) <= 208, "CharacterData grew past its size class");
 static_assert(sizeof(Attr) <= 232, "Attr grew past its size class");
 

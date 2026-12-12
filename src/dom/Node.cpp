@@ -62,17 +62,17 @@ void Node::Visit(Quanta::Visitor& visitor) {
     if (committedLinks->last != lastChild) visitor.Mark(committedLinks->last);
     if (committedLinks->previous != previousSibling) visitor.Mark(committedLinks->previous);
     if (committedLinks->next != nextSibling) visitor.Mark(committedLinks->next);
-    if (committedLinks->assignedSlot != assignedSlot) visitor.Mark(committedLinks->assignedSlot);
+    if (committedLinks->assignedSlot != AssignedSlot()) visitor.Mark(committedLinks->assignedSlot);
   }
   visitor.Mark(nodeDocument);
-  visitor.Mark(assignedSlot);
   if (lists) {
     visitor.Mark(lists->childNodesList);
     visitor.Mark(lists->childrenList);
     visitor.Mark(lists->manualSlot);
-  }
-  if (registrations) {
-    for (const Registration& registration : *registrations) visitor.Mark(registration.observer);
+    visitor.Mark(lists->assignedSlot);
+    if (lists->registrations) {
+      for (const Registration& registration : *lists->registrations) visitor.Mark(registration.observer);
+    }
   }
 }
 
@@ -172,7 +172,7 @@ void MarkPending(Node* node, uint8_t kinds) {
     list.push_back(node);
   }
   if ((kinds & (kPendingLinks | kPendingShadow)) && node->committedOnce && !node->committedLinks) {
-    node->committedLinks = new Node::Links{node->parentNode, node->firstChild, node->lastChild, node->previousSibling, node->nextSibling, node->assignedSlot};
+    node->committedLinks = new Node::Links{node->parentNode, node->firstChild, node->lastChild, node->previousSibling, node->nextSibling, node->AssignedSlot()};
   }
   node->pendingMask |= kinds;
 }
@@ -498,8 +498,6 @@ void DisposeDocument(Document* document) {
     MarkPending(n, kPendingShadow);
     n->parentNode = n->firstChild = n->lastChild = n->previousSibling = n->nextSibling = nullptr;
     n->lists.reset();
-    n->assignedSlot = nullptr;
-    n->registrations.reset();
     n->ClearEvents();
     if (n != document) n->nodeDocument = nullptr;
     if (n->IsElement()) {
@@ -1027,7 +1025,7 @@ void RemoveImpl(Node* node, bool suppress) {
   if (observed) RegisterTransientObservers(node, parent);
   if (HasLiveRanges()) RangesBeforeRemove(node, parent, static_cast<uint32_t>(node->IndexInParent()));
   if (HasNodeIterators()) NodeIteratorsBeforeRemove(node);
-  Element* wasAssignedTo = node->assignedSlot;
+  Element* wasAssignedTo = node->AssignedSlot();
   const bool wasConnected = (HasCustomDefinitions() || g_hooks.afterRemove) && ShadowIncludingRoot(parent)->IsDocument();
   Unlink(node);
   if (g_nodeRemovedHook && !g_moving) g_nodeRemovedHook(node);
