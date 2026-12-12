@@ -95,6 +95,8 @@ struct FontSet {
   std::vector<std::shared_ptr<font::Face>> faces;
   font::Request request;
   std::unordered_map<char32_t, std::shared_ptr<font::Face>> characters;  // which font each character that was asked for is drawn with
+  // The same for the ASCII characters, without the search (the entries of `characters`, which do not move).
+  const std::shared_ptr<font::Face>* ascii[128] = {};
 };
 
 struct FontKey {
@@ -118,6 +120,9 @@ struct FontCache {
   std::map<std::pair<const font::Face*, int>, Metrics> metrics;
   dom::Document* document = nullptr;
   uint64_t version = 0;
+  // The set asked for last: the boxes of a paragraph ask for the same one, over and over (the metrics of each piece of a line ask it).
+  const FontKey* lastKey = nullptr;
+  const std::shared_ptr<FontSet>* lastSet = nullptr;
 };
 
 FontCache& Cache() {
@@ -125,32 +130,54 @@ FontCache& Cache() {
   return cache;
 }
 
-std::shared_ptr<FontSet> FontsOf(LayoutContext& lc, const BoxStyle& style) {
+// (The set is held in the cache until the fonts of the document change, which a font fetched for a character can do: a caller that asks for a face for a
+// character holds the set with a copy.)
+const std::shared_ptr<FontSet>& FontsOf(LayoutContext& lc, const BoxStyle& style) {
   FontCache& cache = Cache();
   dom::Document* document = lc.tree.root ? static_cast<dom::Document*>(lc.tree.root->node) : nullptr;
   const uint64_t version = dom::DocumentVersion();
   if (cache.document != document || cache.version != version || cache.arrivals != solar::css::FontArrivals()) {
     cache.arrivals = solar::css::FontArrivals();
     const uint64_t stamp = document ? solar::css::DocumentFontsStamp(document) : 0;
-    if (cache.document != document || cache.stamp != stamp) cache.sets.clear();
+    if (cache.document != document || cache.stamp != stamp) {
+      cache.sets.clear();
+      cache.lastKey = nullptr;
+      cache.lastSet = nullptr;
+    }
     cache.document = document;
     cache.version = version;
     cache.stamp = stamp;
   }
+  if (const FontKey* last = cache.lastKey; last && last->weight == style.fontWeight && last->italic == style.italic && last->stretch == static_cast<int>(style.fontStretch) &&
+      last->family == style.fontFamily) {
+    return *cache.lastSet;
+  }
   const FontKey key{style.fontFamily, style.fontWeight, style.italic, static_cast<int>(style.fontStretch)};
   auto found = cache.sets.find(key);
-  if (found != cache.sets.end()) return found->second;
+  if (found != cache.sets.end()) {
+    cache.lastKey = &found->first;
+    cache.lastSet = &found->second;
+    return found->second;
+  }
   auto set = std::make_shared<FontSet>();
   set->request = solar::css::MakeFontRequest(style.fontFamily, style.fontWeight, style.fontStretch, style.italic);
   const solar::css::LayoutFontLoads unwaited;
   set->faces = solar::css::FontsForRequest(document, set->request);
-  return cache.sets.emplace(key, std::move(set)).first->second;
+  // (The fonts were looked for with script let run, which may have asked for sets and cleared them: what is put in is found again.)
+  const auto placed = cache.sets.emplace(key, std::move(set)).first;
+  cache.lastKey = &placed->first;
+  cache.lastSet = &placed->second;
+  return placed->second;
 }
 
 // The font a character of text in these is drawn with: one of the families named, else any that has it. (Held by the caller: a font that is fetched for it lets script run,
 // which may ask for fonts again.)
-std::shared_ptr<font::Face> FaceFor(FontSet& set, dom::Document* document, char32_t codePoint) {
-  if (const auto known = set.characters.find(codePoint); known != set.characters.end()) return known->second;
+const std::shared_ptr<font::Face>& FaceFor(FontSet& set, dom::Document* document, char32_t codePoint) {
+  if (codePoint < 128 && set.ascii[codePoint]) return *set.ascii[codePoint];
+  if (const auto known = set.characters.find(codePoint); known != set.characters.end()) {
+    if (codePoint < 128) set.ascii[codePoint] = &known->second;
+    return known->second;
+  }
   const solar::css::LayoutFontLoads unwaited;
   std::shared_ptr<font::Face> face = solar::css::FaceForCharacter(document, set.request, codePoint);
   if (!face) {
@@ -160,8 +187,9 @@ std::shared_ptr<font::Face> FaceFor(FontSet& set, dom::Document* document, char3
   }
   if (!face) face = font::Database::System().Fallback(codePoint, set.request);
   if (!face && !set.faces.empty()) face = set.faces[0];
-  set.characters.emplace(codePoint, face);
-  return face;
+  const auto placed = set.characters.emplace(codePoint, std::move(face)).first;
+  if (codePoint < 128) set.ascii[codePoint] = &placed->second;
+  return placed->second;
 }
 
 // The metrics of the primary font at the style's size, with ascent and descent rounded as the engines that sized the tests do.
@@ -581,14 +609,15 @@ struct Collector {
       const size_t start = i;
       const char32_t cp = DecodeAt(text, i);
       // (A mark or a line's end is drawn with the first font; a mark then with what is before it, below.)
-      std::shared_ptr<font::Face> face = (IsCombining(cp) || cp == '\n') && !set.faces.empty() ? set.faces[0] : FaceFor(*held, document, cp);
+      // (By reference: a face for each character was a count up and down of it.)
+      const std::shared_ptr<font::Face>* face = (IsCombining(cp) || cp == '\n') && !set.faces.empty() ? &set.faces[0] : &FaceFor(*held, document, cp);
       // Combining marks and joiners stay with the face of the character before them.
-      if (IsCombining(cp) && runFace) face = runFace;
+      if (IsCombining(cp) && runFace) face = &runFace;
       const bool rtl = !data.levels.empty() && start < data.levels.size() && (data.levels[start] & 1);
-      if (face != runFace || (runFace && rtl != runRtl)) {
+      if (*face != runFace || (runFace && rtl != runRtl)) {
         flush(start);
         runBegin = start;
-        runFace = face;
+        runFace = *face;
         runRtl = rtl;
       }
     }
@@ -653,8 +682,7 @@ struct Extent {
 };
 
 Metrics BoxMetrics(LayoutContext& lc, const BoxStyle& style, double& lineHeight) {
-  const std::shared_ptr<FontSet> held = FontsOf(lc, style);
-  const FontSet& set = *held;
+  const FontSet& set = *FontsOf(lc, style);
   Metrics m = MetricsFor(set.faces.empty() ? nullptr : set.faces[0].get(), style.fontSize);
   // Vertical text whose glyphs stand up (or are mixed) sits on the central baseline: as much of the em box on either side.
   if ((style.writingMode == WritingMode::VerticalRl || style.writingMode == WritingMode::VerticalLr) && !style.sidewaysText) {
@@ -775,6 +803,47 @@ static void ClearFragments(Box& box) {
     ClearFragments(*child);
   }
 }
+
+namespace {
+// The glyphs of [begin, end) of the text, for the piece of a line that it is: from each run it crosses, with the face of each stretch.
+void TakeGlyphs(TextData& data, TextPiece& tp) {
+  const size_t begin = tp.begin, end = tp.end;
+  const auto range = [&](Run& run, auto&& each) {
+    const int8_t order = run.ClusterOrder();
+    if (order == 1) {
+      // (A run is the paragraph, and a word is a few of its glyphs: found by search, not by going through the others.)
+      auto at = std::lower_bound(run.glyphs.begin(), run.glyphs.end(), begin, [](const font::Glyph& g, size_t v) { return g.cluster < v; });
+      for (; at != run.glyphs.end() && at->cluster < end; ++at) each(*at);
+    } else if (order == 2) {
+      auto at = std::partition_point(run.glyphs.begin(), run.glyphs.end(), [&](const font::Glyph& g) { return g.cluster >= end; });
+      for (; at != run.glyphs.end() && at->cluster >= begin; ++at) each(*at);
+    } else {
+      for (const font::Glyph& g : run.glyphs) {
+        if (g.cluster >= begin && g.cluster < end) each(g);
+      }
+    }
+  };
+  size_t count = 0, crossed = 0;
+  for (Run& run : data.runs) {
+    if (run.end <= begin || run.begin >= end) continue;
+    const size_t before = count;
+    range(run, [&](const font::Glyph&) { ++count; });
+    if (count > before) ++crossed;
+  }
+  tp.glyphs.reserve(count);
+  for (Run& run : data.runs) {
+    if (run.end <= begin || run.begin >= end) continue;
+    const size_t first = tp.glyphs.size();
+    range(run, [&](const font::Glyph& glyph) {
+      font::Glyph g = glyph;
+      g.cluster -= static_cast<uint32_t>(begin);
+      tp.glyphs.push_back(g);
+    });
+    // (A piece of one face, the face of the piece, needs no stretches: the painter takes the face of the piece for all of it.)
+    if (tp.glyphs.size() > first && !(crossed == 1 && run.face == tp.face)) tp.faceRuns.push_back({run.face, first, tp.glyphs.size()});
+  }
+}
+}  // namespace
 
 double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, double& baselineOut) {
   // The height floats resolve their percentages and stretch against: the container's, when it has one.
@@ -1194,6 +1263,8 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
       double shift = 0;  // from the line's baseline, up positive
       bool top = false, bottom = false;
       double relX = 0, relY = 0;  // position: relative on the inline boxes it is in
+      TextData* data = nullptr;   // (text) what its glyphs are taken from, once the line is made
+      uint8_t level = 0;          // (text) its bidi level
     };
     std::vector<Piece> pieces;
     struct BoxExtent {
@@ -1357,53 +1428,53 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
           markUsed();
           Box* parentBox = open.empty() ? &container : open.back().box;
           const double shift = open.empty() ? rootShift : open.back().shift;
-          Piece piece;
-          piece.item.kind = LineItem::Kind::Text;
-          piece.item.box = a.box;
-          TextPiece& tp = piece.item.text;
-          tp.box = a.box;
-          tp.begin = a.begin;
-          tp.end = a.end;
-          tp.x = x;
-          tp.fontSize = a.box->style->fontSize;
-          const std::shared_ptr<FontSet> held = FontsOf(lc, *a.box->style);
-          const FontSet& set = *held;
-          tp.face = a.data->runs.empty() ? (set.faces.empty() ? nullptr : set.faces[0]) : a.data->runs[0].face;
-          for (Run& run : a.data->runs) {
-            if (run.end <= a.begin || run.begin >= a.end) continue;
-            const size_t first = tp.glyphs.size();
-            const auto take = [&](const font::Glyph& glyph) {
-              font::Glyph g = glyph;
-              g.cluster -= static_cast<uint32_t>(a.begin);
-              tp.glyphs.push_back(g);
-            };
-            const int8_t order = run.ClusterOrder();
-            if (order == 1) {
-              // (A run is the paragraph, and a word is a few of its glyphs: found by search, not by going through the others.)
-              auto at = std::lower_bound(run.glyphs.begin(), run.glyphs.end(), a.begin, [](const font::Glyph& g, size_t v) { return g.cluster < v; });
-              for (; at != run.glyphs.end() && at->cluster < a.end; ++at) take(*at);
-            } else if (order == 2) {
-              auto at = std::partition_point(run.glyphs.begin(), run.glyphs.end(), [&](const font::Glyph& g) { return g.cluster >= a.end; });
-              for (; at != run.glyphs.end() && at->cluster >= a.begin; ++at) take(*at);
-            } else {
-              for (const font::Glyph& g : run.glyphs) {
-                if (g.cluster >= a.begin && g.cluster < a.end) take(g);
-              }
-            }
-            if (tp.glyphs.size() > first) tp.faceRuns.push_back({run.face, first, tp.glyphs.size()});
-          }
           double w = p.width;
           if (justifyExtra > 0) {
             int spaces = 0;
             for (size_t k = a.begin; k < a.end; ++k) if (a.box->processed[k] == ' ') ++spaces;
             w += spaces * justifyExtra;
           }
+          double relX = 0, relY = 0;
+          relativeSum(relX, relY);
+          // The words of a text that follow each other on the line, left to right, are one piece: a piece for each word was most of what a page of text kept
+          // in memory after layout (with its glyphs, its fragment and its faces), and drawn and measured one by one.
+          if (justifyExtra == 0 && !(a.level & 1) && !pieces.empty()) {
+            Piece& last = pieces.back();
+            TextPiece& lt = last.item.text;
+            if (last.item.kind == LineItem::Kind::Text && last.data == a.data && lt.end == a.begin && last.level == a.level && last.inlineParent == parentBox && last.shift == shift &&
+                last.relX == relX && last.relY == relY && lt.x + lt.width == x) {
+              lt.end = a.end;
+              lt.width = x + w - lt.x;
+              last.item.rect.width = lt.width;
+              touch(x, x + w);
+              x += w;
+              break;
+            }
+          }
+          Piece piece;
+          piece.item.kind = LineItem::Kind::Text;
+          piece.item.box = a.box;
+          piece.data = a.data;
+          piece.level = a.level;
+          TextPiece& tp = piece.item.text;
+          tp.box = a.box;
+          tp.begin = a.begin;
+          tp.end = a.end;
+          tp.x = x;
+          tp.fontSize = a.box->style->fontSize;
+          if (a.data->runs.empty()) {
+            const std::shared_ptr<FontSet> held = FontsOf(lc, *a.box->style);
+            if (!held->faces.empty()) tp.face = held->faces[0];
+          } else {
+            tp.face = a.data->runs[0].face;
+          }
           tp.width = w;
           touch(x, x + w);
           piece.item.rect = {x, 0, w, 0};
           piece.inlineParent = parentBox;
           piece.shift = shift;
-          relativeSum(piece.relX, piece.relY);
+          piece.relX = relX;
+          piece.relY = relY;
           double lh = 0;
           const Metrics m = metricsOfBox(parentBox, lh);
           const double half = (lh - (m.ascent + m.descent)) / 2;
@@ -1552,6 +1623,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
     for (Piece& p : pieces) {
       LineItem item = std::move(p.item);
       if (item.kind == LineItem::Kind::Text) {
+        TakeGlyphs(*p.data, item.text);
         double lh = 0;
         const Metrics m = metricsOfBox(p.inlineParent, lh);
         double top;
