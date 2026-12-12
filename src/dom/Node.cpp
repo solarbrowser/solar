@@ -213,15 +213,6 @@ std::unordered_set<const Node*>& InNameIndex() {
   static auto* nodes = new std::unordered_set<const Node*>;
   return *nodes;
 }
-bool IsNameCandidate(const Element* element) {
-  bool hasId = false;
-  for (const Attr* attribute : element->attributes) {
-    if (!attribute->namespaceUri.empty()) continue;
-    if (attribute->localName == "name") return true;
-    if (attribute->localName == "id") hasId = true;
-  }
-  return hasId && element->IsHtml("object");
-}
 Document* DocumentOfTree(const Node* node) {
   while (node->parentNode) node = node->parentNode;
   return node->IsDocument() ? const_cast<Document*>(static_cast<const Document*>(node)) : nullptr;
@@ -271,10 +262,20 @@ void NoteNamedSubtree(Node* root, Document* document, bool add) {
     if (!n->IsElement()) continue;
     Element* element = static_cast<Element*>(n);
     if (add) {
-      index.dirty.insert(element);
-      InNameIndex().insert(element);
-      if (IsNameCandidate(element)) index.nameCandidates.insert(element);
-      if (element->IsHtml("iframe")) index.iframes.insert(element);
+      // (Only an element with an id is looked at by SyncIds, and only one that is in some index is in InNameIndex: most elements have neither an id nor a name,
+      // and two sets with an entry for each element of a page, and a look at each again, were for nothing.)
+      bool hasId = false, hasName = false;
+      for (const Attr* attribute : element->attributes) {
+        if (!attribute->namespaceUri.empty()) continue;
+        if (attribute->localName == "id") hasId = true;
+        else if (attribute->localName == "name") hasName = true;
+      }
+      const bool candidate = hasName || (hasId && element->IsHtml("object"));
+      const bool iframe = element->IsHtml("iframe");
+      if (hasId) index.dirty.insert(element);
+      if (candidate) index.nameCandidates.insert(element);
+      if (iframe) index.iframes.insert(element);
+      if (hasId || candidate || iframe) InNameIndex().insert(element);
     } else {
       InNameIndex().erase(element);
       index.dirty.erase(element);
