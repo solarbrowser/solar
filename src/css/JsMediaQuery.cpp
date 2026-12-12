@@ -125,6 +125,9 @@ Value NoScroll(Context&, Value, qe::Args, Value) { return qe::Undefined(); }
 // environment describes, and a screen the size of it, scrolled to the origin.
 Value InnerWidth(Context& ctx, Value, qe::Args, Value) { return qe::FromNumber(WindowEnvironment(ctx).width); }
 Value InnerHeight(Context& ctx, Value, qe::Args, Value) { return qe::FromNumber(WindowEnvironment(ctx).height); }
+// The window the browser has, which a frame is only a part of.
+Value OuterWidth(Context&, Value, qe::Args, Value) { return qe::FromNumber(CurrentMediaEnvironment().width); }
+Value OuterHeight(Context&, Value, qe::Args, Value) { return qe::FromNumber(CurrentMediaEnvironment().height); }
 Value PixelRatio(Context& ctx, Value, qe::Args, Value) { return qe::FromNumber(WindowEnvironment(ctx).resolution); }
 Value IgnoreSet(Context&, Value, qe::Args, Value) { return qe::Undefined(); }
 
@@ -135,8 +138,8 @@ void DefineViewport(Context& ctx) {
   const auto number = [&](Value target, const char* name, double value) { qe::Set(ctx, target, name, qe::FromNumber(value)); };
   qe::DefineAccessor(global, "innerWidth", InnerWidth, IgnoreSet);
   qe::DefineAccessor(global, "innerHeight", InnerHeight, IgnoreSet);
-  qe::DefineAccessor(global, "outerWidth", InnerWidth, IgnoreSet);
-  qe::DefineAccessor(global, "outerHeight", InnerHeight, IgnoreSet);
+  qe::DefineAccessor(global, "outerWidth", OuterWidth, IgnoreSet);
+  qe::DefineAccessor(global, "outerHeight", OuterHeight, IgnoreSet);
   qe::DefineAccessor(global, "devicePixelRatio", PixelRatio, IgnoreSet);
   for (const char* name : {"screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset"}) number(globalValue, name, 0);
   Value screen = qe::NewObject(ctx);

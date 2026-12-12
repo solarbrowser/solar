@@ -554,6 +554,7 @@ struct Document : Node {
   // window's are, which is as custom elements if they are defined.
   bool customElementsEnabled = false;
   Element* frameElement = nullptr;
+  std::string referrer;  // document.referrer: what the request for it said it came from
   // The room its frame had when it was last laid out (less than 0: it has not been): what its media queries and innerWidth are of.
   double frameViewportWidth = -1, frameViewportHeight = -1;
   uint32_t historyMover = 0;  // the number of a frame's document among those that made entries of the window's history (0: none)

@@ -896,12 +896,17 @@ void RunFrameLoad(dom::Element* iframe, uint64_t load) {
   std::string markup, blobType;
   std::string address = "about:blank";
   bool navigate = false;
+  std::string referrerSource = DocumentBaseUrl(parent), referrerPolicy;
+  if (const dom::Attr* own = iframe->FindAttribute("", "referrerpolicy")) referrerPolicy = LowerEarly(own->value);
+  if (referrerPolicy.empty()) referrerPolicy = DocumentReferrerPolicy(parent);
   const auto pendingNav = PendingFrameNavigations().find(iframe);
   if (pendingNav != PendingFrameNavigations().end()) {
     // A script sent the frame's document elsewhere (its location, a form): the address, and the request that goes with it.
     FrameEnvironment::NavigationRequest request = std::move(pendingNav->second);
     PendingFrameNavigations().erase(pendingNav);
     address = request.url;
+    referrerSource = request.referrer;
+    referrerPolicy = request.referrerPolicy;
     navigate = true;
     if (address.starts_with("about:")) {
       markup = "";
@@ -945,6 +950,11 @@ void RunFrameLoad(dom::Element* iframe, uint64_t load) {
   if (!context) {
     FrameFinished(iframe, true);
     return;
+  }
+  if (address.starts_with("about:")) {
+    context->document->referrer = referrerSource;
+  } else if (const std::optional<url::Url> from = url::Parse(referrerSource), to = url::Parse(address); from && to) {
+    context->document->referrer = net::RefererFor(referrerPolicy, *from, *to).value_or(std::string());
   }
   Adopt(iframe, *context);
   LoadPage(*context->realm, context->document, markup,
@@ -1372,6 +1382,8 @@ Value FrameElement(Context& ctx, Value, qe::Args, Value) {
   dom::Document* document = DocumentOfRealm(ctx);
   dom::Element* iframe = document ? document->frameElement : nullptr;
   if (!iframe || iframe->contentDocument != document) return qe::Null();
+  // (Only the same origin is given the element: it is a way into the parent's document.)
+  if (!iframe->nodeDocument || OriginOfDocument(iframe->nodeDocument) != OriginOfDocument(document)) return qe::Null();
   return qe::FromObject(iframe);
 }
 

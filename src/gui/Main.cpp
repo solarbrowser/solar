@@ -1844,6 +1844,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   int pressButton = 0;
   const bool timing_log = std::getenv("SOLAR_GUI_TIMES") != nullptr;
   // `stream`: the page is parsed as it comes from this fetch (`markup` is what came first), not once all of it is here.
+  std::string committingReferrer;
   uint32_t committingNavigation = 0;  // (the navigation the browser has for what is being committed)
   const auto commit = [&](const std::string& where, std::string markup, std::string type, const Clock::time_point& started, Collector* stream = nullptr) {
     // (SOLAR_INJECT_HEAD=file: the text of the file is put right after <head> of each page that comes, for looking into what a page's scripts do.)
@@ -1919,6 +1920,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     solar::html::RunInRealm(*realm, [&] {
       document = solar::dom::NewDocument(realm->GetContext(), true);
       document->url = address;
+      document->referrer = committingReferrer;
       solar::html::InstallWindow(*realm, document);
     });
     const auto loadStart = Clock::now();
@@ -1988,6 +1990,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     uint32_t id = 0;  // (what the browser knows it by)
     Collector collector;
     Clock::time_point started = Clock::now();
+    std::string referrer;
   };
   std::vector<std::unique_ptr<Navigation>> navigations;  // (a fetch cannot be taken back: the ones that were left are kept until they end)
   Navigation* current = nullptr;
@@ -2000,6 +2003,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     }
     auto navigation = std::make_unique<Navigation>();
     navigation->where = where;
+    navigation->referrer = referrer;
     solar::net::FetchOptions options;
     if (method == "POST") {
       options.method = "POST";
@@ -2050,6 +2054,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     if (!current->collector.done && !streamable(current->collector)) return;
     Navigation* arrived = current;
     current = nullptr;
+    committingReferrer = arrived->referrer;
     Collector& collector = arrived->collector;
     if (collector.failed) {
       if (collector.error != solar::gui::RemoteNavigation::kTransferred) std::fprintf(stderr, "fetch failed: %s\n", collector.error.c_str());
