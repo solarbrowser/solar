@@ -444,12 +444,21 @@ void MarkControlDirty(Element* control) {
   DirtyControls().push_back(control);
 }
 
-std::vector<Element*> TakeDirtyControls() {
-  std::vector<Element*> taken;
-  taken.swap(DirtyControls());
-  for (Element* e : taken) e->controlDirty = false;
-  return taken;
+Element* TakeDirtyControl(const Document* document) {
+  std::vector<Element*>& controls = DirtyControls();
+  for (size_t i = 0; i < controls.size();) {
+    Element* control = controls[i];
+    if (control->nodeDocument && control->nodeDocument != document) {
+      ++i;
+      continue;
+    }
+    controls.erase(controls.begin() + static_cast<ptrdiff_t>(i));
+    control->controlDirty = false;
+    if (control->nodeDocument) return control;
+  }
+  return nullptr;
 }
+size_t DirtyControlCount() { return DirtyControls().size(); }
 
 CommittedViewScope::CommittedViewScope() {
   if (g_committedViewDepth == 0) CommitPending();

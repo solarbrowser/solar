@@ -133,11 +133,10 @@ bool ValidityQuery(const dom::Element* element, int which) {
 void RefreshControls(dom::Document* document) {
   if (!document || !document->context) return;
   Context& ctx = *document->context;
-  for (dom::Element* element : dom::TakeDirtyControls()) {
-    if (element->nodeDocument != document) {
-      if (element->nodeDocument) dom::MarkControlDirty(element);
-      continue;
-    }
+  // (As many as there were: one the script makes dirty again while it is asked waits for the next time.)
+  for (size_t left = dom::DirtyControlCount(); left > 0; --left) {
+    dom::Element* element = dom::TakeDirtyControl(document);
+    if (!element) break;
     Value arguments[] = {qe::FromObject(element)};
     const Value meta = CallHelper(document, "formMeta", arguments, 1);
     if (!qe::IsObject(meta)) {

@@ -272,7 +272,11 @@ inline Element* AssignedSlotOf(const Node* n) { return g_committedViewDepth && n
 void CommitPending();
 // The form controls that may show something else than they did: taken (and forgotten) by whoever asks the script of the window for their state.
 void MarkControlDirty(Element* control);
-std::vector<Element*> TakeDirtyControls();
+// One of the controls of the document that is dirty, taken from the list (and those that left every document dropped), or null when none is left. One at a time,
+// because asking the script runs it, and a collection can run with it: a control still waiting is in the list, which a control that dies leaves, and not in a
+// copy that nothing marks (where it was freed, and given to the script all the same).
+Element* TakeDirtyControl(const Document* document);
+size_t DirtyControlCount();
 // Begins a frame's work on the committed state (and commits what is pending, if this is the outermost one). Where script runs in the middle of
 // it, CommittedViewSuspend puts the pending state back for as long as it lives.
 struct CommittedViewScope {
