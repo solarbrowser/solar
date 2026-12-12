@@ -35,8 +35,13 @@
     method(SVGSVGElement.prototype, 'createSVGMatrix', function createSVGMatrix() { return new DOMMatrix(); });
   }
 
+  // (By what the object is, not by its prototype chain: an element of another frame's document is an element too.)
+  const nodeTypeOf = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
+  const nativeCall = Function.prototype.call.bind(Function.prototype.call);
   const element = (value, name) => {
-    if (!(value instanceof Element)) throw new TypeError('Illegal invocation');
+    let type = 0;
+    try { type = nativeCall(nodeTypeOf, value); } catch (e) {}
+    if (type !== 1) throw new TypeError('Illegal invocation');
     return value;
   };
 
