@@ -39,13 +39,24 @@ Value CallHelper(dom::Document* document, const char* name, Value* arguments, si
   return result;
 }
 
+double g_screenX = 0, g_screenY = 0, g_movementX = 0, g_movementY = 0;
+
 }  // namespace
+
+void SetPointerScreenPosition(double x, double y) {
+  static bool seen = false;
+  g_movementX = seen ? x - g_screenX : 0;
+  g_movementY = seen ? y - g_screenY : 0;
+  g_screenX = x;
+  g_screenY = y;
+  seen = true;
+}
 
 bool DispatchPointer(dom::Document* document, dom::Element* target, const char* type, double x, double y, int button, int buttons) {
   if (!document || !document->context || !target) return true;
   Context& ctx = *document->context;
-  Value arguments[] = {qe::FromObject(target), qe::FromUtf8(ctx, type), qe::FromNumber(x), qe::FromNumber(y), qe::FromNumber(button), qe::FromNumber(buttons)};
-  const Value result = CallHelper(document, "pointer", arguments, 6);
+  Value arguments[] = {qe::FromObject(target), qe::FromUtf8(ctx, type), qe::FromNumber(x), qe::FromNumber(y), qe::FromNumber(button), qe::FromNumber(buttons), qe::FromNumber(g_screenX), qe::FromNumber(g_screenY), qe::FromNumber(g_movementX), qe::FromNumber(g_movementY)};
+  const Value result = CallHelper(document, "pointer", arguments, 10);
   return qe::IsUndefined(result) ? true : qe::ToBoolean(result);
 }
 
@@ -67,14 +78,14 @@ bool DispatchKey(dom::Document* document, dom::Element* target, const char* type
 
 void DispatchHover(dom::Document* document, dom::Element* from, dom::Element* to, double x, double y) {
   if (!document || !document->context) return;
-  Value arguments[] = {from ? qe::FromObject(from) : qe::Null(), to ? qe::FromObject(to) : qe::Null(), qe::FromNumber(x), qe::FromNumber(y)};
-  CallHelper(document, "hover", arguments, 4);
+  Value arguments[] = {from ? qe::FromObject(from) : qe::Null(), to ? qe::FromObject(to) : qe::Null(), qe::FromNumber(x), qe::FromNumber(y), qe::FromNumber(g_screenX), qe::FromNumber(g_screenY), qe::FromNumber(g_movementX), qe::FromNumber(g_movementY)};
+  CallHelper(document, "hover", arguments, 8);
 }
 
 bool DispatchClick(dom::Document* document, dom::Element* target, double x, double y, int button) {
   if (!document || !document->context || !target) return true;
-  Value arguments[] = {qe::FromObject(target), qe::FromNumber(x), qe::FromNumber(y), qe::FromNumber(button)};
-  const Value result = CallHelper(document, "click", arguments, 4);
+  Value arguments[] = {qe::FromObject(target), qe::FromNumber(x), qe::FromNumber(y), qe::FromNumber(button), qe::FromNumber(g_screenX), qe::FromNumber(g_screenY)};
+  const Value result = CallHelper(document, "click", arguments, 6);
   return qe::IsUndefined(result) ? true : qe::ToBoolean(result);
 }
 

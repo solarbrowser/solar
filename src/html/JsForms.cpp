@@ -516,7 +516,7 @@ const char* const kFormScript = R"JS(
     }
   };
   // The click of the program: the event, and then what the target does when no script stopped it. The pointer is where it was.
-  const clickEvent = (x, y, button, detail = 1) => new (typeof PointerEvent === "function" ? PointerEvent : MouseEvent)("click", { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, button, detail, pointerId: -1 });
+  const clickEvent = (x, y, button, detail = 1, more = null) => new (typeof PointerEvent === "function" ? PointerEvent : MouseEvent)("click", { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, button, detail, pointerId: -1, ...more });
   // What the user does is an activation (the Pointer Lock API asks for one): its time is kept for a while.
   const activate = () => { try { const key = Symbol.for("solar.activation"), prev = document[key]; let now = performance.now(); if (typeof prev === "number" && now <= prev) now = prev + 0.001; document[key] = now; } catch (e) {} };
   // A click event that a script dispatches on a check box or a radio button does what a click does (the legacy-pre-activation behaviour): the one the program or click() makes does it itself.
@@ -529,12 +529,13 @@ const char* const kFormScript = R"JS(
     postActivate(this, event, before);
     return proceed;
   });
-  setHelper("click", (target, x, y, button) => {
+  setHelper("click", (target, x, y, button, screenX = 0, screenY = 0) => {
     activate();
     if (disabledNow(target) && target instanceof HTMLInputElement) return false;
     const t = activationTarget(target);
     const before = t ? preActivate(t) : null;
-    const ev = trusted(clickEvent(x, y, button));
+    // (A click of the keyboard or of the program has no pointer: at the origin, pointerId -1.)
+    const ev = trusted(x || y ? clickEvent(x, y, button, 1, { pointerId: 1, pointerType: "mouse", screenX, screenY }) : clickEvent(x, y, button));
     const outer = ownClick;
     ownClick = ev;
     let proceed;
@@ -578,9 +579,11 @@ const char* const kFormScript = R"JS(
   });
   // The pointer events of the mouse: they come before the mouse events of the same thing (Pointer Events), and when a script cancels the pointerdown the
   // mouse events of that press (down, move, up) are not sent.
+  let onScreen = { screenX: 0, screenY: 0, movementX: 0, movementY: 0 };
+  const placed = (moving) => (moving ? onScreen : { screenX: onScreen.screenX, screenY: onScreen.screenY });
   const pointerEvent = (type, x, y, button, buttons, related, bubbles = true) => new (typeof PointerEvent === "function" ? PointerEvent : MouseEvent)(type, {
     bubbles, cancelable: bubbles, composed: true, view: globalThis, clientX: x, clientY: y, button: type === "pointermove" || type.startsWith("pointerover") || type === "pointerout" || type === "pointerenter" || type === "pointerleave" ? -1 : button, buttons,
-    relatedTarget: related || null, pointerId: 1, width: 1, height: 1, pressure: buttons ? 0.5 : 0, pointerType: "mouse", isPrimary: true });
+    relatedTarget: related || null, pointerId: 1, width: 1, height: 1, pressure: buttons ? 0.5 : 0, pointerType: "mouse", isPrimary: true, ...placed(type === "pointermove") });
   let mouseSuppressed = false;
   // Pointer capture (https://w3c.github.io/pointerevents/#pointer-capture): while the mouse's button is down, its events go to the element that asked for them. What was asked
   // takes effect before the next event, with lostpointercapture and gotpointercapture, and ends with the release of the button.
@@ -604,7 +607,8 @@ const char* const kFormScript = R"JS(
     if (before) (before.isConnected ? before : document).dispatchEvent(trusted(pointerEvent("lostpointercapture", x, y, button, buttons, null, true)));
     if (captured) captured.dispatchEvent(trusted(pointerEvent("gotpointercapture", x, y, button, buttons)));
   };
-  setHelper("pointer", (target, type, x, y, button, buttons) => {
+  setHelper("pointer", (target, type, x, y, button, buttons, screenX = 0, screenY = 0, movementX = 0, movementY = 0) => {
+    onScreen = { screenX, screenY, movementX, movementY };
     pressed = type === "mouseup" ? 0 : type === "mousedown" ? 1 : buttons;
     applyCapture(x, y, button, buttons);
     if (captured) target = captured;
@@ -615,7 +619,7 @@ const char* const kFormScript = R"JS(
     const skipMouse = mouseSuppressed;
     if (pointerType === "pointerup") mouseSuppressed = false;
     const releases = type === "mouseup";
-    const proceed = skipMouse ? true : target.dispatchEvent(trusted(new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, button, buttons, detail: type === "mousemove" ? 0 : 1 })));
+    const proceed = skipMouse ? true : target.dispatchEvent(trusted(new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, button, buttons, detail: type === "mousemove" ? 0 : 1, ...placed(type === "mousemove") })));
     // A press gives the focus to the nearest thing that can take it, or takes it from what has it.
     if (type === "mousedown" && proceed && button === 0) {
       const before = document.activeElement;
@@ -637,20 +641,21 @@ const char* const kFormScript = R"JS(
     return target.dispatchEvent(ev);
   });
   // The pointer moved from one element to another: out and leave for the ones it left, over and enter for the ones it came into.
-  setHelper("hover", (from, to, x, y) => {
+  setHelper("hover", (from, to, x, y, screenX = 0, screenY = 0, movementX = 0, movementY = 0) => {
+    onScreen = { screenX, screenY, movementX, movementY };
     // (A captured pointer is over the capturing element, as far as the boundary events say.)
     if (captured) return;
     const chain = (e) => { const list = []; for (let p = e; p; p = p.parentNode instanceof Element ? p.parentNode : (p.parentNode && p.parentNode.host) || null) list.push(p); return list; };
     const before = chain(from), after = chain(to);
-    const init = (related, bubbles) => ({ bubbles, cancelable: bubbles, composed: true, view: globalThis, clientX: x, clientY: y, relatedTarget: related });
+    const init = (related, bubbles) => ({ bubbles, cancelable: bubbles, composed: true, view: globalThis, clientX: x, clientY: y, relatedTarget: related, ...placed(false) });
     if (from) from.dispatchEvent(trusted(pointerEvent("pointerout", x, y, 0, 0, to)));
     for (const e of before) if (!after.includes(e)) e.dispatchEvent(trusted(pointerEvent("pointerleave", x, y, 0, 0, to, false)));
     if (to) to.dispatchEvent(trusted(pointerEvent("pointerover", x, y, 0, 0, from)));
     for (const e of after.slice().reverse()) if (!before.includes(e)) e.dispatchEvent(trusted(pointerEvent("pointerenter", x, y, 0, 0, from, false)));
-    if (from) from.dispatchEvent(new MouseEvent("mouseout", init(to, true)));
-    for (const e of before) if (!after.includes(e)) e.dispatchEvent(new MouseEvent("mouseleave", init(to, false)));
-    if (to) to.dispatchEvent(new MouseEvent("mouseover", init(from, true)));
-    for (const e of after.slice().reverse()) if (!before.includes(e)) e.dispatchEvent(new MouseEvent("mouseenter", init(from, false)));
+    if (from) from.dispatchEvent(trusted(new MouseEvent("mouseout", init(to, true))));
+    for (const e of before) if (!after.includes(e)) e.dispatchEvent(trusted(new MouseEvent("mouseleave", init(to, false))));
+    if (to) to.dispatchEvent(trusted(new MouseEvent("mouseover", init(from, true))));
+    for (const e of after.slice().reverse()) if (!before.includes(e)) e.dispatchEvent(trusted(new MouseEvent("mouseenter", init(from, false))));
   });
   // What the user typed is committed with a change event, at Enter or when the control loses the focus (https://html.spec.whatwg.org/multipage/input.html#common-event-behaviors).
   const commitChange = (e) => {

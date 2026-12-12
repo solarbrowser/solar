@@ -131,6 +131,8 @@ void RunInRealm(Quanta::Embed::Realm& realm, const std::function<void()>& work);
 // mouse event at `target` (a press also moves the focus); DispatchClick fires a click and does what the target does for it (toggles,
 // submits, follows a label). Both say whether no script stopped the event. TypeInto types `text` into a text control, or edits it
 // (kind: "text", "backspace", "delete", "left", "right", "home", "end"); it says whether the control was one that took it.
+// Where the pointer is in the window's own viewport (not the frame's): what screenX, screenY and the movement of the mouse events that follow come from.
+void SetPointerScreenPosition(double x, double y);
 bool DispatchPointer(dom::Document* document, dom::Element* target, const char* type, double x, double y, int button, int buttons);
 // With the pointer locked (the Pointer Lock API) the mouse events go to the locked element, with how far the pointer moved.
 bool DispatchLocked(dom::Document* document, const char* type, double x, double y, int button, int buttons, double movementX, double movementY);

@@ -1556,7 +1556,7 @@ const char* const kStubScript = R"JS(
         values.persistentDeviceId = init.persistentDeviceId === undefined ? 0 : init.persistentDeviceId;
         kept.set(this, values);
       }
-      getCoalescedEvents() { return []; }
+      getCoalescedEvents() { return this.isTrusted && this.type === "pointermove" ? [this] : []; }
       getPredictedEvents() { return []; }
     }
     for (const key of [...Object.keys(defaults), "altitudeAngle", "azimuthAngle", "persistentDeviceId"]) Object.defineProperty(PointerEvent.prototype, key, { get() { return kept.get(this)[key]; }, enumerable: true, configurable: true });

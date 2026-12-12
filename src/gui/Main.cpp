@@ -3409,6 +3409,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           break;
         }
         case SDL_EVENT_MOUSE_MOTION: {
+          solar::html::SetPointerScreenPosition(event.motion.x, event.motion.y);
           if (!g_pointerLocked.load() && !popupSelect && !dragging && !dragField && !pageSelecting && !dragRange && !pressTarget) lookForPip(event.motion.x, event.motion.y);
           if (g_pointerLocked.load()) {
             // Locked: the page hears how far the pointer went, and the pointer stays where it was.
@@ -3484,6 +3485,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           dirty = true;
           break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+          solar::html::SetPointerScreenPosition(event.button.x, event.button.y);
           if (g_pointerLocked.load()) {
             const int b = event.button.button == SDL_BUTTON_LEFT ? 0 : event.button.button == SDL_BUTTON_MIDDLE ? 1 : 2;
             lockButtons |= 1 << b;
@@ -3675,6 +3677,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           break;
         }
         case SDL_EVENT_MOUSE_BUTTON_UP: {
+          solar::html::SetPointerScreenPosition(event.button.x, event.button.y);
           if (g_pointerLocked.load()) {
             const int b = event.button.button == SDL_BUTTON_LEFT ? 0 : event.button.button == SDL_BUTTON_MIDDLE ? 1 : 2;
             lockButtons &= ~(1 << b);
