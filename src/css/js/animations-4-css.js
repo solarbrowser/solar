@@ -9,6 +9,7 @@
   'use strict';
   const S = globalThis.__solarAnim;
   const N = S.natives;
+  const setTimeout = globalThis.setTimeout;  // (the one there was before the page's scripts: its own wrapper is not to see the looking below)
   const slots = S.animationSlots;
 
   // ---- Events ----

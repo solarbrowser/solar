@@ -118,7 +118,7 @@
     #check(name) { if (this.#closed) throw new DOMException("Failed to execute '" + name + "' on 'RTCPeerConnection': The RTCPeerConnection's signalingState is 'closed'.", "InvalidStateError"); }
     getConfiguration() { return { ...this.#config }; }
     setConfiguration(configuration = {}) { this.#check("setConfiguration"); this.#config = { ...this.#config, ...configuration }; }
-    async createOffer() { this.#check("createOffer"); return new RTCSessionDescription({ type: "offer", sdp: SDP("offer") }); }
+    async createOffer() { this.#check("createOffer"); await new Promise((resolve) => setTimeout(resolve, 0)); return new RTCSessionDescription({ type: "offer", sdp: SDP("offer") }); }
     async createAnswer() {
       this.#check("createAnswer");
       if (this.#signaling !== "have-remote-offer" && this.#signaling !== "have-local-pranswer") throw new DOMException("Failed to execute 'createAnswer' on 'RTCPeerConnection': PeerConnection cannot create an answer in a state other than have-remote-offer or have-local-pranswer.", "InvalidStateError");

@@ -967,7 +967,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     return result.script;
   }
 
-  void RunJobs() override { isolate_.PerformMicrotaskCheckpoint(); }
+  void RunJobs() override { if (isolate_.JsStackEmpty()) isolate_.PerformMicrotaskCheckpoint(); }  // (a script that a script inserted leaves them to the outer one)
   void ScriptFailed(const std::string& message) override { std::fprintf(stderr, "  script error: %s\n", message.c_str()); }
 
   void SetPageUrl(const std::string& url) { pageUrl_ = url; }

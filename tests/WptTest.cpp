@@ -777,7 +777,7 @@ class TestEnvironment : public solar::html::FrameEnvironment, public solar::weba
     return result.script;
   }
 
-  void RunJobs() override { isolate_.PerformMicrotaskCheckpoint(); }
+  void RunJobs() override { if (isolate_.JsStackEmpty()) isolate_.PerformMicrotaskCheckpoint(); }  // (a script that a script inserted leaves them to the outer one)
 
   // (A script that Opaque Response Blocking refused gets an error event, which is what the tests look for, and is no failure of the run.)
   void ScriptFailed(const std::string& message) override { if (!blockedLoad_) std::printf("  FAIL script error: %s\n", message.c_str()); }

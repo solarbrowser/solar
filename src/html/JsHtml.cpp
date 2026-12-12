@@ -965,6 +965,8 @@ const char* const kPlatformScript = R"JS(
 
 const char* const kWindowScript = R"JS(
 (function () {
+  const ownTimeout = globalThis.setTimeout;  // (a page wraps it to see who sets timers: the program's own frames are not for it)
+  let ownFrame;  // (requestAnimationFrame as it is made here, whatever a page puts in its place)
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
   const target = new EventTarget();
@@ -1259,6 +1261,8 @@ const char* const kWindowScript = R"JS(
       }
       try { globalThis.addEventListener("load", () => { complete(); stamp("loadEventStart"); setTimeout(() => stamp("loadEventEnd"), 0); }, true); } catch (e) {}
     }
+    // The timeline opens with the document's own entry and how it was shown when it began.
+    entries.push(navigationEntry, Object.assign(new PerformanceEntry("visible", "visibility-state", 0, 0)));
     const timeFor = (value) => {
       if (value === undefined) return now();
       if (typeof value === "number") return value;
@@ -1286,13 +1290,19 @@ const char* const kWindowScript = R"JS(
     {
       // Paint Timing and Largest Contentful Paint: there is a frame once the document has been parsed, and its first content paints when there is some (text, a picture, a canvas...).
       const doc = getDocument();
+      // (The page wraps these to see who calls them, and this looking is the browser's own: the ones there were before the page's scripts are used.)
+      // (They are taken when every script of the program is in place, which is after this one.)
+      let findOne, findAll, makeWalker, step, boxOf;
+      Object.defineProperty(globalThis, "__solarTakePaintTools", { value: () => {
+        findOne = Element.prototype.querySelector; findAll = Element.prototype.querySelectorAll; makeWalker = Document.prototype.createTreeWalker; step = TreeWalker.prototype.nextNode; boxOf = Element.prototype.getBoundingClientRect;
+      }, configurable: true });
       const hasContent = () => {
         const body = doc.body;
         if (!body) return false;
-        if (body.querySelector("img, svg, canvas, video, picture, input, button, iframe")) return true;
+        if (findOne.call(body, "img, svg, canvas, video, picture, input, button, iframe")) return true;
         try {
-          const walker = doc.createTreeWalker(body, 4);
-          for (let node, seen = 0; (node = walker.nextNode()) && seen < 4000; seen++) {
+          const walker = makeWalker.call(doc, body, 4);
+          for (let node, seen = 0; (node = step.call(walker)) && seen < 4000; seen++) {
             const parent = node.parentElement;
             if (parent && /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(parent.tagName)) continue;
             if (node.data.trim()) return true;
@@ -1304,10 +1314,10 @@ const char* const kWindowScript = R"JS(
         let best = null, area = 0;
         const body = doc.body;
         if (!body) return null;
-        for (const element of body.querySelectorAll("img, video, svg, canvas, h1, h2, h3, p, a, li, td, span, div")) {
+        for (const element of findAll.call(body, "img, video, svg, canvas, h1, h2, h3, p, a, li, td, span, div")) {
           if (element.children.length && !/^(IMG|VIDEO|SVG|CANVAS)$/i.test(element.tagName)) continue;
           if (!/^(IMG|VIDEO|SVG|CANVAS)$/i.test(element.tagName) && !element.textContent.trim()) continue;
-          const box = element.getBoundingClientRect();
+          const box = boxOf.call(element);
           const visible = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0)) * Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0));
           if (visible > area) { area = visible; best = element; }
         }
@@ -1335,9 +1345,9 @@ const char* const kWindowScript = R"JS(
             note(lcp);
           }
         }
-        if (!contentful && ++frames < 300) requestAnimationFrame(frame);
+        if (!contentful && ++frames < 300) ownFrame(frame);
       };
-      const start = () => requestAnimationFrame(frame);
+      const start = () => ownFrame(frame);
       if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true }); else queueMicrotask(start);
       // The first input: the first press of a key or a button of the pointer, as the page was told of it.
       let firstInput = false;
@@ -1378,7 +1388,7 @@ const char* const kWindowScript = R"JS(
         return measure;
       }
       getEntries() { return entries.slice(); }
-      getEntriesByType(type) { return type === "navigation" ? [navigationEntry] : entries.filter((e) => e.entryType === type); }
+      getEntriesByType(type) { return entries.filter((e) => e.entryType === type); }
       getEntriesByName(name, type) { return entries.filter((e) => e.name === name && (type === undefined || e.entryType === type)); }
       clearMarks(name) { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === "mark" && (name === undefined || entries[i].name === name)) entries.splice(i, 1); }
       clearMeasures(name) { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === "measure" && (name === undefined || entries[i].name === name)) entries.splice(i, 1); }
@@ -1394,7 +1404,6 @@ const char* const kWindowScript = R"JS(
         observers.add(this);
         if (options.buffered) {
           for (const entry of entries) if (this.types.has(entry.entryType)) this.queue.push(entry);
-          if (this.types.has("navigation")) this.queue.push(navigationEntry);
         }
         if (this.queue.length) queueMicrotask(() => this.flush());
       }
@@ -1419,9 +1428,9 @@ const char* const kWindowScript = R"JS(
   // What the animations do on a frame, before the callbacks run: update, finish the frame, and whether another is wanted.
   const animationFrame = { run: null, end: null, wants: null };
   const scheduleFrame = () => {
-    if (frameTimer === null && !frameBusy) frameTimer = setTimeout(runFrame, 16);
+    if (frameTimer === null && !frameBusy) frameTimer = ownTimeout(runFrame, 16);
   };
-  const reportLater = (error) => setTimeout(() => { throw error; }, 0);
+  const reportLater = (error) => ownTimeout(() => { throw error; }, 0);
   let frameBusy = false;
   // Other steps of "update the rendering" (layout's: the events of content-visibility: auto), which run before the animations.
   const frameSteps = [];
@@ -1433,7 +1442,7 @@ const char* const kWindowScript = R"JS(
     for (const step of frameSteps) { try { step(now); } catch (error) { reportLater(error); } }
     if (animationFrame.run) { try { animationFrame.run(now); } catch (error) { reportLater(error); } }
     // The promise jobs and the events of the animations have their turn before the callbacks do.
-    setTimeout(() => runCallbacks(now), 0);
+    ownTimeout(() => runCallbacks(now), 0);
   }
   function runCallbacks(now) {
     const callbacks = [...frames.values()];
@@ -1478,7 +1487,7 @@ const char* const kWindowScript = R"JS(
     animationFrame.run = run; animationFrame.end = end; animationFrame.wants = wants;
     return scheduleFrame;
   }, configurable: true });
-  Object.defineProperty(globalThis, "requestAnimationFrame", { value: function requestAnimationFrame(callback) {
+  Object.defineProperty(globalThis, "requestAnimationFrame", { value: ownFrame = function requestAnimationFrame(callback) {
     if (typeof callback !== "function") throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': The callback provided as parameter 1 is not a function.");
     const handle = nextFrame++;
     frames.set(handle, callback);
@@ -2184,7 +2193,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);  // (for these too: forms.js took it away)
   const auto webApiResult = host.Evaluate(webapi::Script(), "web-api.js");
   if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
-  host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper;", "web-api.js");  // (each of the program's scripts has taken it by now)
+  host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper; globalThis.__solarTakePaintTools?.(); delete globalThis.__solarTakePaintTools;", "web-api.js");  // (each of the program's scripts has taken it by now)
   host.Evaluate(kHideEngineGlobalsScript, "web-api.js");
 }
 
