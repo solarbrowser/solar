@@ -113,7 +113,7 @@ std::optional<DomError> AttachShadow(Quanta::Context& ctx, Element* element, Sha
   if (!IsValidCustomElementName(element->localName) && std::find(std::begin(kHosts), std::end(kHosts), element->localName) == std::end(kHosts)) {
     return DomError{"NotSupportedError", "This element does not support attachShadow"};
   }
-  if (ShadowRoot* existing = element->shadowRoot) {
+  if (ShadowRoot* existing = element->Shadow()) {
     if (!existing->declarative) return DomError{"NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree."};
     // A declarative shadow root is one a script may take over, if it has the mode the parser gave it: its children go and its other settings stay.
     if (existing->mode != mode) {
@@ -136,7 +136,7 @@ std::optional<DomError> AttachShadow(Quanta::Context& ctx, Element* element, Sha
   shadow->delegatesFocus = delegatesFocus;
   shadow->clonable = clonable;
   shadow->serializable = serializable;
-  element->shadowRoot = shadow;
+  element->SetShadow(shadow);
   MarkPending(element, kPendingShadow);
   element->NoteWrite();
   ++g_shadowRoots;
@@ -161,7 +161,7 @@ std::string SlotName(const Element* slot) {
 Element* FindSlot(Node* slottable, bool open) {
   Element* parent = AsElement(slottable->parentNode);
   if (!parent) return nullptr;
-  ShadowRoot* shadow = parent->shadowRoot;
+  ShadowRoot* shadow = parent->Shadow();
   if (!shadow) return nullptr;
   if (open && shadow->mode != ShadowMode::Open) return nullptr;
   if (shadow->slotAssignment == SlotAssignment::Manual) {
@@ -232,7 +232,7 @@ bool HasShadowTrees() { return g_shadowRoots > 0; }
 
 void ShadowAfterInsert(Node* node, Node* parent) {
   Element* host = AsElement(parent);
-  if (host && host->shadowRoot && IsSlottable(node)) AssignSlot(node);
+  if (host && host->Shadow() && IsSlottable(node)) AssignSlot(node);
   if (AsShadowRoot(parent->Root()) && IsSlot(parent) && static_cast<Element*>(parent)->AssignedNodes().empty()) QueueSlotChange(static_cast<Element*>(parent));
   AssignSlottablesForTree(node->Root());
 }

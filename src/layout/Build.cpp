@@ -865,7 +865,7 @@ class Builder {
     const dom::Node* parent = dom::ParentOf(element);
     const dom::Element* parentElement = parent && parent->IsElement() ? static_cast<const dom::Element*>(parent) : nullptr;
     dom::Element::LayoutStamp want;
-    want.author = css::LayoutSheetsVersion();
+    want.author = static_cast<uint32_t>(css::LayoutSheetsVersion());
     want.environment = environmentKey_;
     want.parent = parent;
     const dom::Element::Versions ev = element->VersionsInView();
@@ -875,8 +875,8 @@ class Builder {
     want.children = reuse_.structural ? ev.children : 0;
     want.parentChildren = reuse_.structural && parentElement ? pv.children : 0;
     want.parentChildAttr = reuse_.sibling && parentElement ? pv.childAttr : 0;
-    want.epoch = reuse_.allowed ? css::StyleEpochOf(element) : 0;
-    want.structEpoch = reuse_.allowed ? css::StructEpochOf(element) : 0;
+    want.epoch = reuse_.allowed ? static_cast<uint32_t>(css::StyleEpochOf(element)) : 0;
+    want.structEpoch = reuse_.allowed ? static_cast<uint32_t>(css::StructEpochOf(element)) : 0;
     const dom::Element::LayoutStamp& have = element->layoutStamp;
     if (attrChanged) {
       // (What is read of the style of what is under the element is the language it is in: other attributes than lang change nothing of it.)

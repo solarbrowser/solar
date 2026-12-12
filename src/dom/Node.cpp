@@ -125,11 +125,13 @@ void Element::Visit(Quanta::Visitor& visitor) {
     visitor.Mark(extras->templateContents);
   }
   for (Attr* attribute : attributes) visitor.Mark(attribute);
-  if (committedAttributes_ && *committedAttributes_ != attributes) {
-    for (Attr* attribute : *committedAttributes_) visitor.Mark(attribute);
+  if (lists) {
+    if (lists->committedAttributes && *lists->committedAttributes != attributes) {
+      for (Attr* attribute : *lists->committedAttributes) visitor.Mark(attribute);
+    }
+    visitor.Mark(lists->committedShadowRoot);
+    visitor.Mark(lists->shadowRoot);
   }
-  if (committedShadowRoot != shadowRoot) visitor.Mark(committedShadowRoot);
-  visitor.Mark(shadowRoot);
   if (rare) {
     for (Node* node : rare->committedAssignedNodes) visitor.Mark(node);
     for (Node* node : rare->assignedNodes) visitor.Mark(node);
@@ -161,7 +163,7 @@ void Attr::KeepCommitted() {
   if (!committedValue_ && ownerElement && ownerElement->committedOnce) committedValue_ = std::make_unique<std::string>(value);
 }
 void Element::KeepCommittedAttributes() {
-  if (!committedAttributes_ && committedOnce) committedAttributes_ = std::make_unique<std::vector<Attr*>>(attributes);
+  if (!CommittedAttributes() && committedOnce) MakeLists().committedAttributes = std::make_unique<std::vector<Attr*>>(attributes);
 }
 
 void MarkPending(Node* node, uint8_t kinds) {
@@ -387,9 +389,9 @@ void CommitPending() {
     if ((mask & kPendingAttributes) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
       // (What the element kept of its attributes and of their values is what they are from here.)
-      if (element->committedAttributes_) {
-        for (Attr* attribute : *element->committedAttributes_) attribute->committedValue_.reset();
-        element->committedAttributes_.reset();
+      if (std::vector<Attr*>* committed = element->CommittedAttributes()) {
+        for (Attr* attribute : *committed) attribute->committedValue_.reset();
+        element->lists->committedAttributes.reset();
       }
       for (Attr* attribute : element->attributes) attribute->committedValue_.reset();
     }
@@ -400,7 +402,7 @@ void CommitPending() {
     if (mask & kPendingShadow) {
       if (node->IsElement()) {
         Element* element = static_cast<Element*>(node);
-        element->committedShadowRoot = element->shadowRoot;
+        if (element->lists) element->lists->committedShadowRoot = element->lists->shadowRoot;
         if (element->rare) element->rare->committedAssignedNodes = element->rare->assignedNodes;
       }
     }
@@ -497,7 +499,7 @@ void DisposeDocument(Document* document) {
       all.push_back(n);
       if (n->IsElement()) {
         Element* e = static_cast<Element*>(n);
-        if (e->shadowRoot) pending.push_back(e->shadowRoot);
+        if (e->Shadow()) pending.push_back(e->Shadow());
         if (e->X().templateContents) pending.push_back(e->X().templateContents);
       }
     }
@@ -506,7 +508,17 @@ void DisposeDocument(Document* document) {
     MarkLinks(n);
     MarkPending(n, kPendingShadow);
     n->parentNode = n->firstChild = n->lastChild = n->previousSibling = n->nextSibling = nullptr;
-    n->lists.reset();
+    if (n->lists) {
+      // (What style and layout see of it stays until the commit: its shadow root and attributes as they were.)
+      ShadowRoot* const committedShadow = n->lists->committedShadowRoot;
+      std::unique_ptr<std::vector<Attr*>> committedAttributes = std::move(n->lists->committedAttributes);
+      n->lists.reset();
+      if (committedShadow || committedAttributes) {
+        Node::Lists& kept = n->MakeLists();
+        kept.committedShadowRoot = committedShadow;
+        kept.committedAttributes = std::move(committedAttributes);
+      }
+    }
     n->ClearEvents();
     if (n != document) n->nodeDocument = nullptr;
     if (n->IsElement()) {
@@ -515,7 +527,6 @@ void DisposeDocument(Document* document) {
       if (e->X().styleSheet) NoteSheetOwnersChanged();
       if (e->extras) e->extras->attributeMap = e->extras->tokenList = e->extras->styleSheet = e->extras->inlineStyle = e->extras->dataset = nullptr;
       if (e->extras) e->extras->templateContents = nullptr;
-      e->shadowRoot = nullptr;
       e->rare.reset();
       if (e->extras) e->extras->contentDocument = nullptr;
       if (e->extras) e->extras->contentWindow = nullptr;
@@ -1459,9 +1470,9 @@ Node* CloneNode(Context& ctx, Node* node, bool deep, Document* into) {
       }
       clone->MakeX().scriptStarted = original->X().scriptStarted;
       clone->NoteWrite();
-      if (original->shadowRoot && original->shadowRoot->clonable) {
+      if (original->Shadow() && original->Shadow()->clonable) {
         ShadowRoot* shadow = nullptr;
-        const ShadowRoot* source = original->shadowRoot;
+        const ShadowRoot* source = original->Shadow();
         if (!AttachShadow(ctx, clone, source->mode, source->slotAssignment, source->delegatesFocus, source->clonable, source->serializable, shadow) && shadow) {
           shadow->declarative = source->declarative;
           for (Node* child = source->firstChild; child; child = child->nextSibling) InsertUnchecked(CloneNode(ctx, child, true), shadow, nullptr);

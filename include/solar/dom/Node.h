@@ -71,6 +71,8 @@ struct Registration {
 struct Node;
 struct Document;
 struct Element;
+struct ShadowRoot;
+struct Attr;
 struct CustomDefinition;
 class DamageTracker;
 }  // namespace solar::dom
@@ -188,6 +190,10 @@ struct Node : web::JsEventTarget {
     Element* manualSlot = nullptr;
     Element* assignedSlot = nullptr;
     std::unique_ptr<std::vector<Registration>> registrations;
+    // An element's: its shadow root, and as style and layout see it (see CommitPending); its attributes as they see them, when they are not the element's own.
+    ShadowRoot* shadowRoot = nullptr;
+    ShadowRoot* committedShadowRoot = nullptr;
+    std::unique_ptr<std::vector<Attr*>> committedAttributes;
   };
   std::unique_ptr<Lists> lists;
   Lists& MakeLists() {
@@ -376,13 +382,18 @@ struct Element : Node {
   bool scrollbarSeen[2] = {false, false};  // the scrollbars the last layout gave it: kept while container queries are settled, so they do not flicker
   bool layoutMemoStrictFresh = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
   bool layoutMemoStrict = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
-  uint64_t serial = NextElementSerial();
   Name namespaceUri;  // empty: none
   Name prefix;        // empty: none
   Name localName;
   std::vector<Attr*> attributes;
-  std::unique_ptr<std::vector<Attr*>> committedAttributes_;  // the attributes as style and layout see them, when they are not `attributes` (see CharacterData::committedData_)
-  const std::vector<Attr*>& AttributesInView() const { return g_committedViewDepth && committedAttributes_ ? *committedAttributes_ : attributes; }
+  // The attributes as style and layout see them, when they are not `attributes` (see CharacterData::committedData_): with the node's rare lists.
+  std::vector<Attr*>* CommittedAttributes() const { return lists ? lists->committedAttributes.get() : nullptr; }
+  const std::vector<Attr*>& AttributesInView() const {
+    if (g_committedViewDepth) {
+      if (const std::vector<Attr*>* committed = CommittedAttributes()) return *committed;
+    }
+    return attributes;
+  }
   void KeepCommittedAttributes();  // before an attribute is added or taken off
   // What only some elements have (a script asked for their attributes, classList, style or dataset; a style, link, template, iframe or script element; a size container):
   // kept apart, so that an element is 496 bytes and not 616 (the heap's size classes go 512, 640), on pages of tens of thousands of them. Read through X(), which
@@ -422,9 +433,12 @@ struct Element : Node {
     if (!extras) extras = std::make_unique<Extras>();
     return *extras;
   }
-  ShadowRoot* shadowRoot = nullptr;
-  ShadowRoot* committedShadowRoot = nullptr;  // what style and layout read of the two above and below (see CommitPending)
-  ShadowRoot* ShadowRootInView() const { return g_committedViewDepth ? committedShadowRoot : shadowRoot; }
+  // Its shadow root (kept with the node's rare lists: few elements have one).
+  ShadowRoot* Shadow() const { return lists ? lists->shadowRoot : nullptr; }
+  void SetShadow(ShadowRoot* shadow) {
+    if (shadow || lists) MakeLists().shadowRoot = shadow;
+  }
+  ShadowRoot* ShadowRootInView() const { return g_committedViewDepth ? (lists ? lists->committedShadowRoot : nullptr) : Shadow(); }
   // What changed in and around the element, counted: what layout keeps of its style is good while the counts are what they were.
   uint32_t attrVersion = 0;       // an attribute of it changed
   // Which attribute it was, and what it was and is, for the last few changes (each has the number attrVersion got with it): style looks at them to tell what the elements under
@@ -479,6 +493,7 @@ struct Element : Node {
   uint32_t subtreeVersion = 0;    // anything in it, or it, changed (counted on it and on every element above)
   uint32_t subtreeSelectorVersion = 0;  // the same, but not for what animations give: what a selector (:has()) can see of the tree
   uint32_t subtreeBuilt = UINT32_MAX;  // the count when layout last built its box (of the committed ones)
+  uint32_t serial = static_cast<uint32_t>(NextElementSerial());  // (32 bits: billions of elements apart)
   // The counts above as they were committed (see CommitPending): what style and layout compare their stamps with.
   struct Versions {
     uint32_t attr = 0, state = 0, children = 0, childAttr = 0, anim = 0, animInherit = 0, subtree = 0, selectorSubtree = 0;
@@ -497,12 +512,14 @@ struct Element : Node {
   // What the style it is made from was (the token of the styles that share what was worked out, and the language): a style made from the same is the same one, not another that is equal.
   std::shared_ptr<void> layoutToken;
   Name layoutLang;
+  // (The counts are kept in 32 bits, the low ones of what they count: equal is what is asked of them, and a count that went round to the same is billions of changes away.)
   struct LayoutStamp {
-    uint64_t author = 0, environment = 0;
     const Node* parent = nullptr;
+    uint64_t environment = 0;
+    uint32_t author = 0;
     uint32_t attr = 0, anim = 0, children = 0, parentChildren = 0, parentChildAttr = 0;
-    uint64_t epoch = 0;  // of the style it was made from (see css::StyleEpochOf)
-    uint64_t structEpoch = 0;  // (see css::StructEpochOf)
+    uint32_t epoch = 0;  // of the style it was made from (see css::StyleEpochOf)
+    uint32_t structEpoch = 0;  // (see css::StructEpochOf)
   } layoutStamp;
 
   std::string QualifiedName() const { return prefix.empty() ? localName : prefix + ":" + localName; }
@@ -516,8 +533,8 @@ struct Element : Node {
   bool IsHtml(std::string_view local) const { return IsHtml() && localName == local; }
   void Visit(Quanta::Visitor& visitor);
 };
-// A page has tens of thousands of these, each in a cell of the script heap, whose size classes go 208, 224, 232, 240, 256 ... 448, 512: a field more can cost a class.
-static_assert(sizeof(Element) <= 448, "Element grew past its size class");
+// A page has tens of thousands of these, each in a cell of the script heap, whose size classes go 192, 208, 224, 232, 240, 256, 320, 384, 448, 512: a field more can cost a class.
+static_assert(sizeof(Element) <= 384, "Element grew past its size class");
 static_assert(sizeof(CharacterData) <= 192, "A text node grew past its size class");
 static_assert(sizeof(CharacterData) <= 208, "CharacterData grew past its size class");
 static_assert(sizeof(Attr) <= 232, "Attr grew past its size class");

@@ -917,7 +917,7 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
     }
     ApplyHas(element, true);
     // (Which slot a child is assigned to, and what a slot's name gives it, may be another.)
-    if (element->shadowRoot || element->IsHtml("slot")) Apply(element, subtree);
+    if (element->Shadow() || element->IsHtml("slot")) Apply(element, subtree);
   }
   bool has = false;
   const auto apply = [&](const Invalidation::Effect* effect) {

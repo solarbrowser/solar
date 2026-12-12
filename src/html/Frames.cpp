@@ -1246,8 +1246,8 @@ void OpenDocument(dom::Document* document) {
   // The listeners and handlers of the document, of what is in it and of its window are erased.
   for (dom::Node* node = document; node; node = node->NextInTree(document)) {
     node->ClearEvents();
-    if (dom::Element* element = dom::AsElement(node); element && element->shadowRoot) {
-      for (dom::Node* inner = element->shadowRoot; inner; inner = inner->NextInTree(element->shadowRoot)) {
+    if (dom::Element* element = dom::AsElement(node); element && element->Shadow()) {
+      for (dom::Node* inner = element->Shadow(); inner; inner = inner->NextInTree(element->Shadow())) {
         inner->ClearEvents();
       }
     }

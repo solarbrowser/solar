@@ -805,7 +805,7 @@ void TreeBuilder::InHead(Token& token) {
     Element* templateElement = InsertForeignElement(token, kHtml, true);
     const std::string* slotAssignment = token.Attribute("shadowrootslotassignment");
     const bool manual = slotAssignment && LowerAscii(*slotAssignment) == "manual";
-    if (host->shadowRoot) {
+    if (host->Shadow()) {
       InsertElementAt(templateElement, location);
       return;
     }

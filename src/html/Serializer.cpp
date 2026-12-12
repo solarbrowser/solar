@@ -112,7 +112,7 @@ void SerializeInto(const Node* node, const Options& options, std::string& out) {
   if (const Element* element = dom::AsElement(node)) {
     if (IsVoid(element)) return;
     if (element->namespaceUri == dom::kHtmlNamespace && element->localName == "template" && element->X().templateContents) node = element->X().templateContents;
-    if (const dom::ShadowRoot* shadow = element->shadowRoot) {
+    if (const dom::ShadowRoot* shadow = element->Shadow()) {
       const bool listed = options.shadowRoots && std::find(options.shadowRoots->begin(), options.shadowRoots->end(), shadow) != options.shadowRoots->end();
       if ((options.serializableShadowRoots && shadow->serializable) || listed) {
         out += std::string("<template shadowrootmode=\"") + (shadow->mode == dom::ShadowMode::Open ? "open" : "closed") + "\"";
