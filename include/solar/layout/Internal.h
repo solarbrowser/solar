@@ -61,6 +61,8 @@ struct LayoutContext {
 // `previous` is the tree before, whose boxes are taken over where nothing changed; true if some may have been (it is then not whole any more).
 bool BuildTree(LayoutContext& lc, dom::Document* document, Tree* previous = nullptr);
 std::shared_ptr<const BoxStyle> AnonymousStyle(const BoxStyle& parent, Display display);
+// The same, made once for a style and a display and given again to every anonymous box of it (a page has thousands, each a copy of its parent's style).
+std::shared_ptr<const BoxStyle> AnonymousStyle(const std::shared_ptr<const BoxStyle>& parent, Display display);
 
 // Block.cpp: block layout.
 void LayoutRoot(LayoutContext& lc);

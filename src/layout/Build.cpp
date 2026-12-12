@@ -1,3 +1,4 @@
+#include <unordered_map>
 #include <cstring>
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public
@@ -49,6 +50,33 @@ std::shared_ptr<const BoxStyle> AnonymousStyle(const BoxStyle& parent, Display d
   s.verticalAlign = VerticalAlign::Baseline;
   s.backgroundColor = "rgba(0, 0, 0, 0)";
   s.zIndex = "auto";
+  return style;
+}
+
+std::shared_ptr<const BoxStyle> AnonymousStyle(const std::shared_ptr<const BoxStyle>& parent, Display display) {
+  if (!parent) return AnonymousStyle(BoxStyle(), display);
+  // (By the parent's style itself, not its address: the weak pointer is to the same object only while that object is alive.)
+  struct Made {
+    std::weak_ptr<const BoxStyle> parent;
+    Display display;
+    std::shared_ptr<const BoxStyle> style;
+  };
+  static thread_local std::unordered_map<const BoxStyle*, std::vector<Made>> made;
+  std::vector<Made>& list = made[parent.get()];
+  for (auto it = list.begin(); it != list.end();) {
+    const bool same = !it->parent.owner_before(parent) && !parent.owner_before(it->parent) && !it->parent.expired();
+    if (!same) { it = list.erase(it); continue; }
+    if (it->display == display) return it->style;
+    ++it;
+  }
+  if (made.size() > 4096) {
+    made.clear();
+    std::shared_ptr<const BoxStyle> style = AnonymousStyle(*parent, display);
+    made[parent.get()].push_back({parent, display, style});
+    return style;
+  }
+  std::shared_ptr<const BoxStyle> style = AnonymousStyle(*parent, display);
+  list.push_back({parent, display, style});
   return style;
 }
 
@@ -950,7 +978,7 @@ class Builder {
       auto t = std::make_unique<Box>();
       t->kind = Box::Kind::Text;
       t->inlineLevel = true;
-      t->style = AnonymousStyle(*style, Display::Inline);
+      t->style = AnonymousStyle(style, Display::Inline);
       t->text = text;
       raw->AddChild(std::move(t));
     }
@@ -1264,7 +1292,7 @@ class Builder {
         auto base = std::make_unique<Box>();
         base->kind = Box::Kind::Block;
         base->anonymous = true;
-        base->style = AnonymousStyle(*ruby.style, Display::Block);
+        base->style = AnonymousStyle(ruby.style, Display::Block);
         if (!ruby.style->rubyStart) {
           auto centered = std::make_shared<BoxStyle>(*base->style);
           centered->textAlign = TextAlign::Center;
@@ -1281,7 +1309,7 @@ class Builder {
         auto base = std::make_unique<Box>();
         base->kind = Box::Kind::Block;
         base->anonymous = true;
-        base->style = AnonymousStyle(*ruby.style, Display::Block);
+        base->style = AnonymousStyle(ruby.style, Display::Block);
         base->W().rubyRole = 1;
         columns.push_back({std::move(base), {}});
       }
@@ -1348,7 +1376,7 @@ class Builder {
         anonymous->kind = Box::Kind::Block;
         anonymous->anonymous = true;
         anonymous->forceBfc = true;
-        anonymous->style = AnonymousStyle(*container.style, Display::Block);
+        anonymous->style = AnonymousStyle(container.style, Display::Block);
         anonymous->hasInlineContent = true;
         for (auto& r : run) anonymous->AddChild(std::move(r));
         container.AddChild(std::move(anonymous));
@@ -1400,7 +1428,7 @@ class Builder {
     auto textBox = std::make_unique<Box>();
     textBox->kind = Box::Kind::Text;
     textBox->inlineLevel = true;
-    textBox->style = AnonymousStyle(*markerStyle, Display::Inline);
+    textBox->style = AnonymousStyle(markerStyle, Display::Inline);
     textBox->text = text;
     textBox->pseudo = "marker";
     if (box.style->listStyleInside) {
@@ -1412,7 +1440,7 @@ class Builder {
         anonymous->kind = Box::Kind::Block;
         anonymous->anonymous = true;
         anonymous->hasInlineContent = true;
-        anonymous->style = AnonymousStyle(*box.style, Display::Block);
+        anonymous->style = AnonymousStyle(box.style, Display::Block);
         target = anonymous.get();
         anonymous->parent = &box;
         box.children.insert(box.children.begin(), std::move(anonymous));
@@ -1427,7 +1455,7 @@ class Builder {
       marker->outsideMarker = true;
       marker->forceBfc = true;
       marker->hasInlineContent = true;
-      marker->style = AnonymousStyle(*markerStyle, Display::Block);
+      marker->style = AnonymousStyle(markerStyle, Display::Block);
       marker->AddChild(std::move(textBox));
       box.AddChild(std::move(marker));
     }
@@ -1441,7 +1469,7 @@ class Builder {
     auto box = std::make_unique<Box>();
     box->kind = Box::Kind::Block;
     box->anonymous = true;
-    box->style = AnonymousStyle(*parent.style, display);
+    box->style = AnonymousStyle(parent.style, display);
     if (display == Display::TableCell) box->forceBfc = true;
     return box;
   }
@@ -1612,7 +1640,7 @@ class Builder {
         auto anonymous = std::make_unique<Box>();
         anonymous->kind = Box::Kind::Block;
         anonymous->anonymous = true;
-        anonymous->style = AnonymousStyle(*container.style, Display::Block);
+        anonymous->style = AnonymousStyle(container.style, Display::Block);
         anonymous->hasInlineContent = true;
         for (auto& r : run) anonymous->AddChild(std::move(r));
         output.push_back(std::move(anonymous));
