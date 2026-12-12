@@ -78,8 +78,8 @@ Value Metrics(Context& ctx, Value, qe::Args args, Value) {
   const Rect abs = AbsoluteBorderBox(*box);
   const bool isRoot = ViewportElement(element->nodeDocument) == element;
   const bool inlineBox = box->kind != Box::Kind::Block;
-  double clientWidth = inlineBox ? 0 : box->width - box->border.Horizontal() - box->scrollbar.Horizontal();
-  double clientHeight = inlineBox ? 0 : box->height - box->border.Vertical() - box->scrollbar.Vertical();
+  double clientWidth = inlineBox ? 0 : box->width - box->border.Horizontal() - box->Scrollbar().Horizontal();
+  double clientHeight = inlineBox ? 0 : box->height - box->border.Vertical() - box->Scrollbar().Vertical();
   if (isRoot) {
     clientWidth = tree->viewportWidth;
     clientHeight = tree->viewportHeight;
@@ -94,8 +94,8 @@ Value Metrics(Context& ctx, Value, qe::Args args, Value) {
     scrollWidth = std::max(clientWidth, overflow.width);
     scrollHeight = std::max(clientHeight, overflow.height);
   }
-  push(inlineBox ? 0 : box->border.top + box->scrollbar.top);
-  push(inlineBox ? 0 : box->border.left + box->scrollbar.left);
+  push(inlineBox ? 0 : box->border.top + box->Scrollbar().top);
+  push(inlineBox ? 0 : box->border.left + box->Scrollbar().left);
   push(clientWidth);
   push(clientHeight);
   push(inlineBox ? 0 : scrollWidth);
@@ -390,12 +390,12 @@ class Clippers {
           width = tree.viewportWidth;
           height = tree.viewportHeight;
         } else if (box->kind == Box::Kind::Block) {
-          width = box->width - box->border.Horizontal() - box->scrollbar.Horizontal();
-          height = box->height - box->border.Vertical() - box->scrollbar.Vertical();
+          width = box->width - box->border.Horizontal() - box->Scrollbar().Horizontal();
+          height = box->height - box->border.Vertical() - box->Scrollbar().Vertical();
         }
         if (box->kind == Box::Kind::Block) {
-          left = box->border.left + box->scrollbar.left;
-          top = box->border.top + box->scrollbar.top;
+          left = box->border.left + box->Scrollbar().left;
+          top = box->border.top + box->Scrollbar().top;
         }
       }
       at->second.left = r.left + std::round(left);

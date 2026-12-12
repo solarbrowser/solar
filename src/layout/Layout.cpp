@@ -118,7 +118,7 @@ namespace {
 
 // (Debugging) The tree made from what the tree before had is the tree made from nothing.
 bool SameBoxes(const Box& a, const Box& b, std::string& where) {
-  const auto name = [](const Box& x) { return x.element() ? x.element()->localName : std::string(x.anonymous ? "(anonymous)" : x.pseudo.empty() ? "(text)" : x.pseudo); };
+  const auto name = [](const Box& x) { return x.element() ? x.element()->localName : std::string(x.anonymous ? "(anonymous)" : x.pseudo.empty() ? "(text)" : x.pseudo.str()); };
   const auto differ = [&](const char* what) {
     if (getenv("SOLAR_VERIFY_DUMP")) {
       for (const Box* x : {&a, &b}) {
@@ -163,11 +163,11 @@ bool SameBoxes(const Box& a, const Box& b, std::string& where) {
       if (!close(p.x, q.x) || !close(p.y, q.y) || !close(p.width, q.width) || !close(p.height, q.height)) return differ("line item");
     }
   }
-  if (!close(a.scrollableOverflow.width, b.scrollableOverflow.width) || !close(a.scrollableOverflow.height, b.scrollableOverflow.height) || !close(a.baseline, b.baseline)) return differ("overflow/baseline");
-  if (!close(a.firstBaseline, b.firstBaseline) || !close(a.staticX, b.staticX) || !close(a.staticY, b.staticY) || !close(a.scrollbar.top, b.scrollbar.top) || !close(a.scrollbar.left, b.scrollbar.left) || !close(a.scrollbar.right, b.scrollbar.right) || !close(a.scrollbar.bottom, b.scrollbar.bottom)) return differ("baseline/static/scrollbar");
+  if (!close(a.baseline, b.baseline)) return differ("baseline");
+  if (!close(a.firstBaseline, b.firstBaseline) || !close(a.staticX, b.staticX) || !close(a.staticY, b.staticY) || !close(a.Scrollbar().top, b.Scrollbar().top) || !close(a.Scrollbar().left, b.Scrollbar().left) || !close(a.Scrollbar().right, b.Scrollbar().right) || !close(a.Scrollbar().bottom, b.Scrollbar().bottom)) return differ("baseline/static/scrollbar");
   if (a.style != b.style && (a.style->display != b.style->display)) return differ("display");
   if (a.style && b.style && a.style != b.style && (a.style->color != b.style->color || a.style->backgroundColor != b.style->backgroundColor)) return differ("color");
-  if (!close(a.stickyX, b.stickyX) || !close(a.stickyY, b.stickyY) || !close(a.shiftX, b.shiftX) || !close(a.shiftY, b.shiftY)) return differ("shift");
+  if (!close(a.StickyX(), b.StickyX()) || !close(a.StickyY(), b.StickyY()) || !close(a.shiftX, b.shiftX) || !close(a.shiftY, b.shiftY)) return differ("shift");
   if (a.children.size() != b.children.size()) return differ("children");
   for (size_t i = 0; i < a.children.size(); ++i) {
     if (!SameBoxes(*a.children[i], *b.children[i], where)) return false;
@@ -738,7 +738,7 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
     }
     if (property == "padding-" + side) {
       // (The room of a scrollbar is in the padding of the box, and not in the padding that was asked for.)
-      const double v = i == 0 ? box->padding.top - box->scrollbar.top : i == 1 ? box->padding.right - box->scrollbar.right : i == 2 ? box->padding.bottom - box->scrollbar.bottom : box->padding.left - box->scrollbar.left;
+      const double v = i == 0 ? box->padding.top - box->Scrollbar().top : i == 1 ? box->padding.right - box->Scrollbar().right : i == 2 ? box->padding.bottom - box->Scrollbar().bottom : box->padding.left - box->Scrollbar().left;
       out = Px(v);
       return true;
     }
@@ -838,11 +838,11 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
   }
   if (isInline) return false;
   if (property == "width") {
-    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->width : box->ContentWidth() + box->scrollbar.Horizontal());
+    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->width : box->ContentWidth() + box->Scrollbar().Horizontal());
     return true;
   }
   if (property == "height") {
-    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->height : box->ContentHeight() + box->scrollbar.Vertical());
+    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->height : box->ContentHeight() + box->Scrollbar().Vertical());
     return true;
   }
   return false;
@@ -1249,8 +1249,8 @@ void ScrollBounds(Tree& tree, dom::Element* element, double& minX, double& minY,
     if (!scrolls(p.overflowX) && !scrolls(p.overflowY)) return;
   }
   const Rect overflow = ScrollableOverflow(tree, *scroller, scroller == tree.root.get() ? document->DocumentElement() : nullptr);
-  const double clientW = scroller == tree.root.get() ? tree.viewportWidth : scroller->width - scroller->border.Horizontal() - scroller->scrollbar.Horizontal();
-  const double clientH = scroller == tree.root.get() ? tree.viewportHeight : scroller->height - scroller->border.Vertical() - scroller->scrollbar.Vertical();
+  const double clientW = scroller == tree.root.get() ? tree.viewportWidth : scroller->width - scroller->border.Horizontal() - scroller->Scrollbar().Horizontal();
+  const double clientH = scroller == tree.root.get() ? tree.viewportHeight : scroller->height - scroller->border.Vertical() - scroller->Scrollbar().Vertical();
   minX = std::min(0.0, overflow.x);
   minY = std::min(0.0, overflow.y);
   maxX = std::max(0.0, overflow.Right() - clientW);

@@ -332,7 +332,7 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     double extras = ExtrasHorizontal(*child) + MarginOf(cs, 1, 0) + MarginOf(cs, 3, 0);
     double mn = child->minContent, mx = child->maxContent;
     // (The natural width of a text area has the room of a scrollbar in it, which is not there twice when it has one.)
-    if (child->formControl && child->scrollbar.Horizontal() > 0) { mn = std::max(0.0, mn - child->scrollbar.Horizontal()); mx = std::max(0.0, mx - child->scrollbar.Horizontal()); }
+    if (child->formControl && child->Scrollbar().Horizontal() > 0) { mn = std::max(0.0, mn - child->Scrollbar().Horizontal()); mx = std::max(0.0, mx - child->Scrollbar().Horizontal()); }
     const double fixed = ResolveSize(cs.width, kNaN);
     if (Known(fixed)) {
       const double w = cs.boxSizing == BoxSizing::BorderBox ? std::max(0.0, fixed - ExtrasHorizontal(*child)) : fixed;
@@ -560,7 +560,7 @@ namespace {
 
 // The room the scrollbars and gutters of a box take, on the sides they are on: part of its padding (https://www.w3.org/TR/css-overflow-4/#scrollbar-gutter-property).
 void ReserveScrollbars(Box& box) {
-  box.scrollbar = Edges();
+  box.SetScrollbar(Edges());
   if (box.replaced || box.kind != Box::Kind::Block) return;
   const BoxStyle& p = box.style->Physical();
   const auto scrollable = [](Overflow o) { return o != Overflow::Visible && o != Overflow::Clip; };
@@ -590,7 +590,7 @@ void ReserveScrollbars(Box& box) {
   logical[LogicalSideOf(mode, 1)] += right;
   logical[LogicalSideOf(mode, 2)] += bottom;
   logical[LogicalSideOf(mode, 3)] += left;
-  box.scrollbar = {logical[0], logical[1], logical[2], logical[3]};
+  box.SetScrollbar({logical[0], logical[1], logical[2], logical[3]});
   box.padding.top += logical[0];
   box.padding.right += logical[1];
   box.padding.bottom += logical[2];
@@ -741,7 +741,7 @@ bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, doub
 
 void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
   box.x = memo.x; box.y = memo.y; box.width = memo.width; box.height = memo.height; box.ownWidth = memo.ownWidth; box.ownHeight = memo.ownHeight;
-  box.margin = memo.margin; box.border = memo.border; box.padding = memo.padding; box.scrollbar = memo.scrollbar;
+  box.margin = memo.margin; box.border = memo.border; box.padding = memo.padding; box.SetScrollbar(memo.scrollbar);
   box.scrollbarForce[0] = memo.scrollbarForce[0]; box.scrollbarForce[1] = memo.scrollbarForce[1];
   box.topPositive = memo.topPositive; box.topNegative = memo.topNegative; box.bottomPositive = memo.bottomPositive; box.bottomNegative = memo.bottomNegative;
   box.collapsedThrough = memo.collapsedThrough;
@@ -754,7 +754,7 @@ void StoreInMemo(LayoutMemo& memo, const LayoutMemo& key, const Box& box) {
   memo = key;
   memo.valid = true;
   memo.x = box.x; memo.y = box.y; memo.width = box.width; memo.height = box.height; memo.ownWidth = box.ownWidth; memo.ownHeight = box.ownHeight;
-  memo.margin = box.margin; memo.border = box.border; memo.padding = box.padding; memo.scrollbar = box.scrollbar;
+  memo.margin = box.margin; memo.border = box.border; memo.padding = box.padding; memo.scrollbar = box.Scrollbar();
   memo.scrollbarForce[0] = box.scrollbarForce[0]; memo.scrollbarForce[1] = box.scrollbarForce[1];
   memo.topPositive = box.topPositive; memo.topNegative = box.topNegative; memo.bottomPositive = box.bottomPositive; memo.bottomNegative = box.bottomNegative;
   memo.collapsedThrough = box.collapsedThrough;
@@ -793,8 +793,8 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     } else {
       box.memoInconsistent = false;
     }
-    box.stickyX = box.stickyY = 0;
-    box.hitSerial = lc.tree.serial;
+    box.SetSticky(0, 0);
+    box.hitSerial = static_cast<uint32_t>(lc.tree.serial);
     // (What a layout takes from the context for the box laid out is used up.)
     lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
     lc.keepOwnFrame = false;
@@ -818,7 +818,6 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
       for (int j = 0; j < Box::kMemoSlots; ++j) if (j != slot && oneSlot) box.Memo(j).valid = false;
       StoreInMemo(box.Memo(slot), key, box);
       box.memoDesc = static_cast<int8_t>(slot);
-      box.memoDescSerial = lc.tree.serial;
     } else {
       box.InvalidateMemos();
       box.memoDesc = -1;
@@ -834,7 +833,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
 void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
   const BoxStyle& s = *box.style;
   // (Where the box is is worked out again, without what sticky positioning did to it.)
-  box.stickyX = box.stickyY = 0;
+  box.SetSticky(0, 0);
   double forceWidth = lc.forceWidth, forceHeight = lc.forceHeight, availOverride = lc.availOverride;
   lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
   const bool keepOwnFrame = lc.keepOwnFrame;
@@ -859,7 +858,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
 
   ResolveEdges(box, cbWidth);
   ReserveScrollbars(box);
-  const double extrasH = ExtrasHorizontal(box), sbH = box.scrollbar.Horizontal(), sbV = box.scrollbar.Vertical();
+  const double extrasH = ExtrasHorizontal(box), sbH = box.Scrollbar().Horizontal(), sbV = box.Scrollbar().Vertical();
   const double extrasV = ExtrasVertical(box);
   const bool borderBox = s.boxSizing == BoxSizing::BorderBox;
   const bool autoLeft = s.margin[3].IsAuto(), autoRight = s.margin[1].IsAuto();

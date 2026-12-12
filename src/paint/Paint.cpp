@@ -2072,7 +2072,7 @@ class Painter {
     if (box.style->position == layout::Position::Sticky && !transformed && !fixedUndo) {
       paint::StickyInfo sticky;
       if (layout::StickyInfoOf(tree_, box, sticky)) {
-        PushTransformOf(-box.stickyX, -box.stickyY);  // (the box is where it is held now: it is put where it is without that, and moved as the scroll asks)
+        PushTransformOf(-box.StickyX(), -box.StickyY());  // (the box is where it is held now: it is put where it is without that, and moved as the scroll asks)
         std::get<PushTransform>(list_->items.back()).sticky = sticky;
         stickyUndo = true;
       }

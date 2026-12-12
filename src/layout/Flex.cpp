@@ -101,8 +101,8 @@ struct Flex {
     b.border = {s.border[0], s.border[1], s.border[2], s.border[3]};
     b.padding = {std::max(0.0, s.padding[0].Resolve(cb)), std::max(0.0, s.padding[1].Resolve(cb)), std::max(0.0, s.padding[2].Resolve(cb)), std::max(0.0, s.padding[3].Resolve(cb))};
     ReserveScrollbarsFor(b);
-    it.scrollbarMain = row ? b.scrollbar.Horizontal() : b.scrollbar.Vertical();
-    it.scrollbarCross = row ? b.scrollbar.Vertical() : b.scrollbar.Horizontal();
+    it.scrollbarMain = row ? b.Scrollbar().Horizontal() : b.Scrollbar().Vertical();
+    it.scrollbarCross = row ? b.Scrollbar().Vertical() : b.Scrollbar().Horizontal();
     const auto margin = [&](int side, bool& isAuto) {
       isAuto = s.margin[side].IsAuto();
       return isAuto ? 0.0 : s.margin[side].Resolve(cb);
@@ -161,7 +161,7 @@ struct Flex {
       lc.cbX = 0;
       lc.boxY = 0;
       LayoutBlockLevel(lc, b, containerWidth, containerHeight, true);
-      const double sbMain = row ? b.scrollbar.Horizontal() : b.scrollbar.Vertical(), sbCross = row ? b.scrollbar.Vertical() : b.scrollbar.Horizontal();
+      const double sbMain = row ? b.Scrollbar().Horizontal() : b.Scrollbar().Vertical(), sbCross = row ? b.Scrollbar().Vertical() : b.Scrollbar().Horizontal();
       const double dMain = sbMain - it.scrollbarMain, dCross = sbCross - it.scrollbarCross;
       it.scrollbarMain = sbMain;
       it.scrollbarCross = sbCross;

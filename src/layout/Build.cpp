@@ -721,7 +721,7 @@ class Builder {
   // (The registry of boxes is made from the final tree.)
   void Register(Box*) {}
 
-  bool Reused(const Box& box) const { return box.reusedIn == serial_; }
+  bool Reused(const Box& box) const { return box.reusedIn == static_cast<uint32_t>(serial_); }
 
   // The box of an element from the tree before, taken out of it, when it is good as it was: its style and everything in it unchanged.
   std::unique_ptr<Box> TakeOld(const Box& parent, dom::Element* element) {
@@ -748,7 +748,7 @@ class Builder {
     }
     if (slot == slots_.end() || !*slot->second) return nullptr;
     std::unique_ptr<Box> taken = std::move(*slot->second);
-    taken->reusedIn = serial_;
+    taken->reusedIn = static_cast<uint32_t>(serial_);
     return taken;
   }
 
@@ -1066,7 +1066,7 @@ class Builder {
       }
       box->style = changed;
     }
-    box->W().listValue = listValue;
+    if (listValue != 0) box->W().listValue = listValue;  // (most boxes have no counter: no rare block for them)
     const BoxStyle& s = *box->style;
     box->inlineLevel = !s.IsBlockLevel() && !s.IsOutOfFlow() && !s.IsFloating() &&
                        (s.display == Display::Inline || s.display == Display::InlineBlock || s.display == Display::InlineFlex || s.display == Display::InlineGrid ||
@@ -1650,7 +1650,7 @@ class Builder {
 
 // The boxes of the final tree, but those taken over whole from the tree before (the registry has them).
 void Collect(Tree& tree, Box& box, uint64_t serial) {
-  if (box.reusedIn == serial) return;
+  if (box.reusedIn == static_cast<uint32_t>(serial)) return;
   if (box.node && box.parent) tree.boxesOf[box.node].push_back(&box);
   for (auto& c : box.children) Collect(tree, *c, serial);
 }
@@ -1681,7 +1681,7 @@ class Grafting {
     size_t from = 0;
     for (std::unique_ptr<Box>& slot : fresh.children) {
       Box& made = *slot;
-      if (made.reusedIn == serial_) continue;
+      if (made.reusedIn == static_cast<uint32_t>(serial_)) continue;
       size_t at = from;
       while (at < old.children.size() && !(old.children[at] && Counterparts(made, *old.children[at]))) ++at;
       if (at == old.children.size()) continue;
@@ -1690,7 +1690,7 @@ class Grafting {
       if (MayStandAlone(fresh, made, before) && Same(made, before)) {
         Dress(before, made);
         before.parent = &fresh;
-        before.reusedIn = serial_;
+        before.reusedIn = static_cast<uint32_t>(serial_);
         slot = std::move(old.children[at]);
         ++kept;
       } else if (made.style && before.style && SameStyle(*made.style, *before.style)) {
@@ -1717,7 +1717,7 @@ class Grafting {
   }
 
   bool Same(const Box& made, const Box& before) {
-    if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == serial_) return false;
+    if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == static_cast<uint32_t>(serial_)) return false;
     // (A box that depends on more than its nodes — a counter, what a replaced element holds — is compared like any other: the one that was made anew was made with those there are now.)
     if (made.R().firstLineStyle || before.R().firstLineStyle || !before.R().firstLineEdits.empty() || before.R().anchoredStyle) return false;
     if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole ||

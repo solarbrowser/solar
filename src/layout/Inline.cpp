@@ -378,8 +378,8 @@ struct Collector {
     }
     source.push_back(static_cast<uint32_t>(in.size()));
     // (The bytes it came from only go up: as many as there were is each byte from itself.)
-    if (source.size() == in.size() + 1 && out.size() == in.size()) std::vector<uint32_t>().swap(text.processedSource);
-    else text.processedSource.assign(source.begin(), source.end());
+    if (source.size() == in.size() + 1 && out.size() == in.size()) text.processedSource.reset();
+    else text.processedSource = std::make_unique<std::vector<uint32_t>>(source.begin(), source.end());
     return out;
   }
   std::vector<uint32_t> sourceScratch;
