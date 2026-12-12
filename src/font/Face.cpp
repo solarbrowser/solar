@@ -326,8 +326,8 @@ std::vector<Glyph> Face::ShapeUncached(std::string_view text, const ShapeOptions
     g.id = infos[i].codepoint;
     g.cluster = infos[i].cluster;
     g.advance = positions[i].x_advance / upem + options.letterSpacing;
-    g.xOffset = positions[i].x_offset / upem;
-    g.yOffset = positions[i].y_offset / upem;
+    g.xOffset = static_cast<float>(positions[i].x_offset / upem);
+    g.yOffset = static_cast<float>(positions[i].y_offset / upem);
     glyphs.push_back(g);
   }
   hb_buffer_destroy(buffer);

@@ -62,13 +62,16 @@ struct ShapeOptions {
   double letterSpacing = 0;  // added after each glyph, in em
 };
 
+// (24 bytes: the glyphs of every line are kept with the layout, a million on a long page. The offsets are only drawn, and drawn in floats; the advance, which
+// layout adds up, stays a double.)
 struct Glyph {
   uint32_t id = 0;
-  double advance = 0;  // along the line, in em
-  double xOffset = 0;
-  double yOffset = 0;
   uint32_t cluster = 0;  // byte offset in the text of the first character it stands for
+  double advance = 0;  // along the line, in em
+  float xOffset = 0;
+  float yOffset = 0;
 };
+static_assert(sizeof(Glyph) == 24);
 
 class Face : public std::enable_shared_from_this<Face> {
  public:
