@@ -61,6 +61,8 @@ struct LayoutContext {
 // `previous` is the tree before, whose boxes are taken over where nothing changed; true if some may have been (it is then not whole any more).
 bool BuildTree(LayoutContext& lc, dom::Document* document, Tree* previous = nullptr);
 std::shared_ptr<const BoxStyle> AnonymousStyle(const BoxStyle& parent, Display display);
+// The same, made once for a style and a display and given again to every anonymous box of it (a page has thousands, each a copy of its parent's style).
+std::shared_ptr<const BoxStyle> AnonymousStyle(const std::shared_ptr<const BoxStyle>& parent, Display display);
 
 // Block.cpp: block layout.
 void LayoutRoot(LayoutContext& lc);
@@ -182,6 +184,10 @@ Length ParseLengthText(const std::string& text);
 // Anchor.cpp: anchor positioning (css-anchor-position).
 // Whether the style of a positioned box has anything that is known only once its anchors are (anchor(), anchor-size(), an area, anchor-center).
 bool NeedsAnchors(const BoxStyle& style);
+// Whether the box, or one under it, has an overflow of auto (see Block.cpp).
+bool SubtreeHasAutoOverflow(const Box& box);
+// Whether a box taken out of the flow is placed from what it is placed by alone (see PlacedMemo).
+bool PlacedFromInputsAlone(const Box& box);
 struct AnchorResult {
   std::shared_ptr<const BoxStyle> style;  // the style with what depends on the anchors worked out
   bool area = false;                      // a position-area applies: the containing block is the rectangle areaX, areaY, areaWidth, areaHeight (in the page)

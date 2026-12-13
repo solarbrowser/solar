@@ -424,7 +424,7 @@ const std::vector<CssStyleSheet*>& StyleSheetList::Sheets() const {
   if (!document) return kept;
   for (dom::Node* node = document; node; node = node->NextInTree(document)) {
     dom::Element* element = dom::AsElement(node);
-    if (element && element->styleSheet) kept.push_back(static_cast<CssStyleSheet*>(element->styleSheet));
+    if (element && element->X().styleSheet) kept.push_back(static_cast<CssStyleSheet*>(element->X().styleSheet));
   }
   return kept;
 }
@@ -1039,16 +1039,16 @@ Value ConstructSheet(Context& ctx, Value, qe::Args args, Value newTarget) {
 // ---- Style and link elements ----
 
 void UpdateStyleElement(Context& ctx, dom::Element* element) {
-  const bool wasLinked = element->styleSheet != nullptr;
+  const bool wasLinked = element->X().styleSheet != nullptr;
   // (A sheet that goes: what it gave is not given; one that comes is told of when it has come. When the element has left the document and is not to have a sheet again, only what the rules of the
   // sheet were for is made again.)
   if (wasLinked) {
     dom::Node* top = dom::ShadowIncludingRoot(element);
     if (top && top->IsDocument()) NoteStyleChange();
-    else NoteSheetRemoved(static_cast<CssStyleSheet*>(element->styleSheet));
+    else NoteSheetRemoved(static_cast<CssStyleSheet*>(element->X().styleSheet));
   }
-  if (element->styleSheet) static_cast<CssStyleSheet*>(element->styleSheet)->ownerNode = nullptr;
-  element->styleSheet = nullptr;
+  if (element->X().styleSheet) static_cast<CssStyleSheet*>(element->X().styleSheet)->ownerNode = nullptr;
+  if (element->extras) element->extras->styleSheet = nullptr;
   dom::NoteSheetOwnersChanged();
   if (!element->IsHtml("style")) return;
   dom::Node* root = dom::ShadowIncludingRoot(element);
@@ -1078,20 +1078,20 @@ void UpdateStyleElement(Context& ctx, dom::Element* element) {
       document->preferredSheetSet = sheet->title;
     }
   }
-  element->styleSheet = sheet;
+  element->MakeX().styleSheet = sheet;
   dom::NoteSheetOwnersChanged();
   element->NoteWrite();
   NoteSheetAttached(sheet);
 }
 
-CssStyleSheet* StyleSheetOfElement(Context&, dom::Element* element) { return static_cast<CssStyleSheet*>(element->styleSheet); }
+CssStyleSheet* StyleSheetOfElement(Context&, dom::Element* element) { return static_cast<CssStyleSheet*>(element->X().styleSheet); }
 
 namespace {
 
 Value ElementSheet(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = dom::ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  return self->styleSheet ? qe::FromObject(self->styleSheet) : qe::Null();
+  return self->X().styleSheet ? qe::FromObject(self->X().styleSheet) : qe::Null();
 }
 
 Value DocumentStyleSheets(Context& ctx, Value t, qe::Args, Value) {
@@ -1121,16 +1121,16 @@ Value DocumentStyleSheets(Context& ctx, Value t, qe::Args, Value) {
 Value ElementStyle(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = dom::ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->inlineStyle) {
+  if (!self->X().inlineStyle) {
     CssDeclarations* declarations = NewDeclarations(ctx);
     declarations->ownerElement = self;
     declarations->updatingAttribute = true;
     if (const dom::Attr* style = self->FindAttribute("", "style")) declarations->SetText(ctx, style->value);
     declarations->updatingAttribute = false;
-    self->inlineStyle = declarations;
+    self->MakeX().inlineStyle = declarations;
     self->NoteWrite();
   }
-  return qe::FromObject(self->inlineStyle);
+  return qe::FromObject(self->X().inlineStyle);
 }
 
 Value ElementSetStyle(Context& ctx, Value t, qe::Args args, Value) {
@@ -1167,7 +1167,7 @@ void Constant(Context& ctx, Object* object, const char* name, uint32_t value) {
 }  // namespace
 
 void StyleAttributeChanged(dom::Element* element) {
-  CssDeclarations* declarations = static_cast<CssDeclarations*>(element->inlineStyle);
+  CssDeclarations* declarations = static_cast<CssDeclarations*>(element->X().inlineStyle);
   if (!declarations || declarations->updatingAttribute) return;
   Context* ctx = element->nodeDocument ? element->nodeDocument->context : nullptr;
   if (!ctx) return;

@@ -37,6 +37,17 @@ namespace {
 void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& dx, double& dy);
 
 // The content boxes of the containers, for the container queries. True if one is not what style was made with.
+// The boxes a damaged tree still holds, and what was worked out of them: what is kept is what is not of its boxes (how far things are scrolled, the room of the scrollbars).
+void DropBoxes(Tree& tree) {
+  tree.root.reset();
+  tree.paintCache.reset();
+  tree.hitCache.reset();
+  std::vector<Box*>().swap(tree.memoInconsistent);
+  std::vector<std::unique_ptr<Box>>().swap(tree.detached);
+  tree.overflowCached = false;
+  tree.overflowFor = nullptr;
+}
+
 bool UpdateContainerSizes(Tree& tree, std::vector<dom::Element*>& changedContainers) {
   bool changed = false;
   const auto walk = [&](auto&& self, const Box& box) -> void {
@@ -46,10 +57,10 @@ bool UpdateContainerSizes(Tree& tree, std::vector<dom::Element*>& changedContain
       const double h = std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical());
       // (A container of inline-size is asked of in the inline axis only: for the other the queries have nothing, and the layout is not made again for it.)
       const bool vertical = box.style->writingMode != WritingMode::HorizontalTb;
-      const bool wDiffers = std::fabs(element->containerWidth - w) > 0.005, hDiffers = std::fabs(element->containerHeight - h) > 0.005;
+      const bool wDiffers = std::fabs(element->X().containerWidth - w) > 0.005, hDiffers = std::fabs(element->X().containerHeight - h) > 0.005;
       if (wDiffers || hDiffers) {
-        element->containerWidth = w;
-        element->containerHeight = h;
+        element->MakeX().containerWidth = w;
+        element->MakeX().containerHeight = h;
         if (box.style->sizeContainerBothAxes || (vertical ? hDiffers : wDiffers)) {
           changedContainers.push_back(element);
           changed = true;
@@ -107,7 +118,7 @@ namespace {
 
 // (Debugging) The tree made from what the tree before had is the tree made from nothing.
 bool SameBoxes(const Box& a, const Box& b, std::string& where) {
-  const auto name = [](const Box& x) { return x.element() ? x.element()->localName : std::string(x.anonymous ? "(anonymous)" : x.pseudo.empty() ? "(text)" : x.pseudo); };
+  const auto name = [](const Box& x) { return x.element() ? x.element()->localName : std::string(x.anonymous ? "(anonymous)" : x.pseudo.empty() ? "(text)" : x.pseudo.str()); };
   const auto differ = [&](const char* what) {
     if (getenv("SOLAR_VERIFY_DUMP")) {
       for (const Box* x : {&a, &b}) {
@@ -137,7 +148,7 @@ bool SameBoxes(const Box& a, const Box& b, std::string& where) {
     if (!close(ea[i].top, eb[i].top) || !close(ea[i].right, eb[i].right) || !close(ea[i].bottom, eb[i].bottom) || !close(ea[i].left, eb[i].left)) return differ("edges");
   }
   if (!close(a.topPositive, b.topPositive) || !close(a.topNegative, b.topNegative) || !close(a.bottomPositive, b.bottomPositive) || !close(a.bottomNegative, b.bottomNegative) || a.collapsedThrough != b.collapsedThrough) return differ("margins");
-  if (!close(a.ownWidth, b.ownWidth) || !close(a.ownHeight, b.ownHeight) || !close(a.rubyOver, b.rubyOver) || !close(a.rubyUnder, b.rubyUnder)) return differ("own/ruby");
+  if (!close(a.ownWidth, b.ownWidth) || !close(a.ownHeight, b.ownHeight) || !close(a.R().rubyOver, b.R().rubyOver) || !close(a.R().rubyUnder, b.R().rubyUnder)) return differ("own/ruby");
   if (a.fragments.size() != b.fragments.size()) return differ("fragments");
   for (size_t i = 0; i < a.fragments.size(); ++i) {
     if (!close(a.fragments[i].x, b.fragments[i].x) || !close(a.fragments[i].y, b.fragments[i].y) || !close(a.fragments[i].width, b.fragments[i].width) || !close(a.fragments[i].height, b.fragments[i].height)) return differ("fragment");
@@ -152,11 +163,11 @@ bool SameBoxes(const Box& a, const Box& b, std::string& where) {
       if (!close(p.x, q.x) || !close(p.y, q.y) || !close(p.width, q.width) || !close(p.height, q.height)) return differ("line item");
     }
   }
-  if (!close(a.scrollableOverflow.width, b.scrollableOverflow.width) || !close(a.scrollableOverflow.height, b.scrollableOverflow.height) || !close(a.baseline, b.baseline)) return differ("overflow/baseline");
-  if (!close(a.firstBaseline, b.firstBaseline) || !close(a.staticX, b.staticX) || !close(a.staticY, b.staticY) || !close(a.scrollbar.top, b.scrollbar.top) || !close(a.scrollbar.left, b.scrollbar.left) || !close(a.scrollbar.right, b.scrollbar.right) || !close(a.scrollbar.bottom, b.scrollbar.bottom)) return differ("baseline/static/scrollbar");
+  if (!close(a.baseline, b.baseline)) return differ("baseline");
+  if (!close(a.firstBaseline, b.firstBaseline) || !close(a.staticX, b.staticX) || !close(a.staticY, b.staticY) || !close(a.Scrollbar().top, b.Scrollbar().top) || !close(a.Scrollbar().left, b.Scrollbar().left) || !close(a.Scrollbar().right, b.Scrollbar().right) || !close(a.Scrollbar().bottom, b.Scrollbar().bottom)) return differ("baseline/static/scrollbar");
   if (a.style != b.style && (a.style->display != b.style->display)) return differ("display");
   if (a.style && b.style && a.style != b.style && (a.style->color != b.style->color || a.style->backgroundColor != b.style->backgroundColor)) return differ("color");
-  if (!close(a.stickyX, b.stickyX) || !close(a.stickyY, b.stickyY) || !close(a.shiftX, b.shiftX) || !close(a.shiftY, b.shiftY)) return differ("shift");
+  if (!close(a.StickyX(), b.StickyX()) || !close(a.StickyY(), b.StickyY()) || !close(a.shiftX, b.shiftX) || !close(a.shiftY, b.shiftY)) return differ("shift");
   if (a.children.size() != b.children.size()) return differ("children");
   for (size_t i = 0; i < a.children.size(); ++i) {
     if (!SameBoxes(*a.children[i], *b.children[i], where)) return false;
@@ -358,7 +369,11 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
       tree->viewportHeight = environment.height - barHeight - extraHeight;
       LayoutContext lc{ctx, *tree, tree->viewportWidth, tree->viewportHeight};
       const auto t0 = std::chrono::steady_clock::now();
-      BuildTree(lc, document, attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() : nullptr));
+      Tree* const reuseFrom = attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() : nullptr);
+      BuildTree(lc, document, reuseFrom);
+      // What is left of a tree whose boxes were taken over is nobody's: nothing reads a damaged tree, and its boxes (with their lines and glyphs) were held
+      // through the whole layout of the new one, two trees of a page at once where every style changed (a font size: 352 MB at the peak of a long article).
+      if (reuseFrom && reuseFrom->damaged) DropBoxes(*reuseFrom);
       const auto t1 = std::chrono::steady_clock::now();
       LayoutRoot(lc);
       // A box that was given back its size from one way it was laid out, and was left with what is under it as another way left it, and was not asked in that other way after: it
@@ -700,9 +715,9 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
   const bool isInline = box->kind != Box::Kind::Block;  // a non-replaced inline: width and height are not used values
   static const char* const sides[4] = {"top", "right", "bottom", "left"};
   // A min or max size that was an anchor-size() with no anchor is the size it falls back to, or the initial one.
-  if (box->anchoredStyle && (property == "min-width" || property == "min-height" || property == "max-width" || property == "max-height")) {
+  if (box->R().anchoredStyle && (property == "min-width" || property == "min-height" || property == "max-width" || property == "max-height")) {
     const BoxStyle& given = box->style->Physical();
-    const BoxStyle& resolved = box->anchoredStyle->Physical();
+    const BoxStyle& resolved = box->R().anchoredStyle->Physical();
     const Length& was = property == "min-width" ? given.minWidth : property == "min-height" ? given.minHeight : property == "max-width" ? given.maxWidth : given.maxHeight;
     const Length& now = property == "min-width" ? resolved.minWidth : property == "min-height" ? resolved.minHeight : property == "max-width" ? resolved.maxWidth : resolved.maxHeight;
     if (was.IsAnchor()) {
@@ -723,7 +738,7 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
     }
     if (property == "padding-" + side) {
       // (The room of a scrollbar is in the padding of the box, and not in the padding that was asked for.)
-      const double v = i == 0 ? box->padding.top - box->scrollbar.top : i == 1 ? box->padding.right - box->scrollbar.right : i == 2 ? box->padding.bottom - box->scrollbar.bottom : box->padding.left - box->scrollbar.left;
+      const double v = i == 0 ? box->padding.top - box->Scrollbar().top : i == 1 ? box->padding.right - box->Scrollbar().right : i == 2 ? box->padding.bottom - box->Scrollbar().bottom : box->padding.left - box->Scrollbar().left;
       out = Px(v);
       return true;
     }
@@ -753,10 +768,10 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
       return true;
     }
   }
-  if ((property == "grid-template-columns" || property == "grid-template-rows") && box->gridLines) {
+  if ((property == "grid-template-columns" || property == "grid-template-rows") && box->R().gridLines) {
     // The used tracks of a grid container, with the names of the lines.
     const int axis = property == "grid-template-columns" ? 1 : 0;
-    const GridLines& g = *box->gridLines;
+    const GridLines& g = *box->R().gridLines;
     // A subgrid has the lines of the grid above: its used value is subgrid, and the names of each line it spans.
     if (box->SubgridRead(axis).active) {
       std::string text = "subgrid";
@@ -823,11 +838,11 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
   }
   if (isInline) return false;
   if (property == "width") {
-    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->width : box->ContentWidth() + box->scrollbar.Horizontal());
+    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->width : box->ContentWidth() + box->Scrollbar().Horizontal());
     return true;
   }
   if (property == "height") {
-    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->height : box->ContentHeight() + box->scrollbar.Vertical());
+    out = Px(box->style->boxSizing == BoxSizing::BorderBox ? box->height : box->ContentHeight() + box->Scrollbar().Vertical());
     return true;
   }
   return false;
@@ -947,7 +962,7 @@ void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& d
     if (found != tree.scroll.end()) { dx += found->second.first; dy += found->second.second; }
   };
   // (A fixed box that is anchored to an element is put where the anchor is in the page, and the page scrolling moves it with the anchor.)
-  const auto isFixed = [](const Box* q) { return q->kind == Box::Kind::Block && q->style && q->style->position == Position::Fixed && !q->anchoredStyle; };
+  const auto isFixed = [](const Box* q) { return q->kind == Box::Kind::Block && q->style && q->style->position == Position::Fixed && !q->R().anchoredStyle; };
   for (const Box* p = start; p; p = p->parent) {
     // (What a box scrolls moves what it holds, a fixed box too: it is what is above it that does not move it.)
     if (p != start || includeStart) addScroll(p);
@@ -1234,8 +1249,8 @@ void ScrollBounds(Tree& tree, dom::Element* element, double& minX, double& minY,
     if (!scrolls(p.overflowX) && !scrolls(p.overflowY)) return;
   }
   const Rect overflow = ScrollableOverflow(tree, *scroller, scroller == tree.root.get() ? document->DocumentElement() : nullptr);
-  const double clientW = scroller == tree.root.get() ? tree.viewportWidth : scroller->width - scroller->border.Horizontal() - scroller->scrollbar.Horizontal();
-  const double clientH = scroller == tree.root.get() ? tree.viewportHeight : scroller->height - scroller->border.Vertical() - scroller->scrollbar.Vertical();
+  const double clientW = scroller == tree.root.get() ? tree.viewportWidth : scroller->width - scroller->border.Horizontal() - scroller->Scrollbar().Horizontal();
+  const double clientH = scroller == tree.root.get() ? tree.viewportHeight : scroller->height - scroller->border.Vertical() - scroller->Scrollbar().Vertical();
   minX = std::min(0.0, overflow.x);
   minY = std::min(0.0, overflow.y);
   maxX = std::max(0.0, overflow.Right() - clientW);

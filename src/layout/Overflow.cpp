@@ -25,6 +25,7 @@ uint8_t Box::FeaturesBelow() const {
     }
     if (style->position == Position::Sticky) found |= kSticky;
     if (style->IsOutOfFlow()) found |= kOutOfFlow;
+    if (p.writingMode != WritingMode::HorizontalTb) found |= kVertical;
   }
   for (const auto& child : children) {
     if (child) found |= child->FeaturesBelow() & ~kKnown;
@@ -190,8 +191,8 @@ struct Collector {
           trailingPositive = trailingNegative = 0;
           pending.has = true;
           pending.flow = AbsoluteBorderBox(c);
-          pending.flow.x -= c.shiftX + c.stickyX;
-          pending.flow.y -= c.shiftY + c.stickyY;
+          pending.flow.x -= c.shiftX + c.StickyX();
+          pending.flow.y -= c.shiftY + c.StickyY();
           pending.leftMargin = c.margin.left;
           pending.rightMargin = c.margin.right;
           const bool collapsed = c.topPositive != 0 || c.topNegative != 0 || c.bottomPositive != 0 || c.bottomNegative != 0;
@@ -231,16 +232,16 @@ static Rect ScrollableOverflowUncached(Tree& tree, const Box& scroller, dom::Ele
   if (viewport) {
     padding = {0, 0, tree.viewportWidth, tree.viewportHeight};
   } else {
-    padding = {abs.x + scroller.border.left + scroller.scrollbar.left, abs.y + scroller.border.top + scroller.scrollbar.top, scroller.width - scroller.border.Horizontal() - scroller.scrollbar.Horizontal(), scroller.height - scroller.border.Vertical() - scroller.scrollbar.Vertical()};
+    padding = {abs.x + scroller.border.left + scroller.Scrollbar().left, abs.y + scroller.border.top + scroller.Scrollbar().top, scroller.width - scroller.border.Horizontal() - scroller.Scrollbar().Horizontal(), scroller.height - scroller.border.Vertical() - scroller.Scrollbar().Vertical()};
   }
   // The direction the scrolling starts from is that of the box (of the root element, for the viewport).
   const BoxStyle* styleBox = &scroller.style->Physical();
   Edges padEdges = viewport ? Edges() : scroller.padding;
   if (!viewport) {
-    padEdges.top -= scroller.scrollbar.top;
-    padEdges.right -= scroller.scrollbar.right;
-    padEdges.bottom -= scroller.scrollbar.bottom;
-    padEdges.left -= scroller.scrollbar.left;
+    padEdges.top -= scroller.Scrollbar().top;
+    padEdges.right -= scroller.Scrollbar().right;
+    padEdges.bottom -= scroller.Scrollbar().bottom;
+    padEdges.left -= scroller.Scrollbar().left;
   }
   if (viewport && rootElement) {
     for (const Box* b : BoxesOf(tree, rootElement)) {

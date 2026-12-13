@@ -1278,8 +1278,8 @@ class Painter {
   void PaintFrameOf(const Box& box, const RectF& borderBox, const PaintProps& props) {
     if (!box.replaced || box.kind != Box::Kind::Block) return;
     dom::Element* element = box.element();
-    if (!element || !element->IsHtml("iframe") || !element->contentDocument) return;
-    dom::Document* inner = element->contentDocument;
+    if (!element || !element->IsHtml("iframe") || !element->X().contentDocument) return;
+    dom::Document* inner = element->X().contentDocument;
     if (!inner->context || inner->frameElement != element) return;
     static int depth = 0;
     if (depth >= 4) return;
@@ -1321,7 +1321,7 @@ class Painter {
     if (!element || !element->IsHtml("video")) return;
     DrawVideo item;
     item.player = media::SourceOf(element);
-    if (!box.imageUrl.empty()) item.poster = ImageFor(box.imageUrl);  // (the poster attribute, made absolute by layout)
+    if (!box.R().imageUrl.empty()) item.poster = ImageFor(box.R().imageUrl);  // (the poster attribute, made absolute by layout)
     if (!item.player && !item.poster && media::CaptionsOf(element).empty()) return;
     item.controls = element->FindAttribute("controls") != nullptr;
     item.captions = media::CaptionsOf(element);
@@ -1599,11 +1599,11 @@ class Painter {
 
   // The picture of an img (and the like): in its content box.
   void PaintImageOf(const Box& box, const RectF& borderBox, const PaintProps& props) {
-    if (PaintDebug() && box.element() && box.element()->IsHtml("img")) std::fprintf(stderr, "paint img box replaced=%d kind=%d url=[%s] size %gx%g\n", box.replaced, (int)box.kind, box.imageUrl.c_str(), box.width, box.height);
+    if (PaintDebug() && box.element() && box.element()->IsHtml("img")) std::fprintf(stderr, "paint img box replaced=%d kind=%d url=[%s] size %gx%g\n", box.replaced, (int)box.kind, box.R().imageUrl.c_str(), box.width, box.height);
     if (!box.replaced || box.kind != Box::Kind::Block) return;
     if (box.element() && box.element()->IsHtml("video")) return;  // (a video has its own, below)
     ImageRef image;
-    if (box.imageUrl.empty()) {
+    if (box.R().imageUrl.empty()) {
       // An svg in the markup is drawn as the picture of its own source (with the color it is given, for currentColor).
       dom::Element* svg = box.element();
       if (!svg || svg->namespaceUri != dom::kSvgNamespace || svg->localName != "svg") return;
@@ -1627,9 +1627,9 @@ class Painter {
       source->insert(4, " color=\"" + (ink.a == 255 ? "rgb(" + plain + ")" : "rgba(" + plain + ", " + std::to_string(ink.a / 255.0) + ")") + "\"");
       image = KeptImage("inline-svg:" + std::to_string(std::hash<std::string>{}(*source)), std::make_shared<const std::string>(std::move(*source)));
     } else {
-      image = ImageFor(box.imageUrl);
+      image = ImageFor(box.R().imageUrl);
     }
-    if (PaintDebug()) std::fprintf(stderr, "img %s -> %s\n", box.imageUrl.c_str(), image ? "bytes" : "none");
+    if (PaintDebug()) std::fprintf(stderr, "img %s -> %s\n", box.R().imageUrl.c_str(), image ? "bytes" : "none");
     if (!image) return;
     layout::Edges insets;
     insets.top = box.border.top + box.padding.top;
@@ -1654,7 +1654,7 @@ class Painter {
       item.pixelated = rendering == "pixelated" || rendering == "crisp-edges";
     }
     list_->items.push_back(std::move(item));
-    if (box.imageUrl.empty()) PaintSvgText(box.element(), box.element(), content, 0);
+    if (box.R().imageUrl.empty()) PaintSvgText(box.element(), box.element(), content, 0);
   }
 
   // ---- Text ----
@@ -1717,8 +1717,8 @@ class Painter {
     const size_t loByte = layout::BytesBeforeUnit(data, static_cast<size_t>(lo)), hiByte = layout::BytesBeforeUnit(data, static_cast<size_t>(std::max<int64_t>(hi, 0)));
     // Where the piece's processed text has those bytes of the data: the first processed byte that comes from at or after each.
     const auto processedAt = [&](size_t dataByte) {
-      for (size_t p = piece.begin; p < piece.end && p < box.processedSource.size(); ++p) {
-        if (box.textOffset + box.processedSource[p] >= dataByte) return p;
+      for (size_t p = piece.begin; p < piece.end && p < box.SourceCount(); ++p) {
+        if (box.textOffset + box.SourceByte(p) >= dataByte) return p;
       }
       return piece.end;
     };
@@ -2072,7 +2072,7 @@ class Painter {
     if (box.style->position == layout::Position::Sticky && !transformed && !fixedUndo) {
       paint::StickyInfo sticky;
       if (layout::StickyInfoOf(tree_, box, sticky)) {
-        PushTransformOf(-box.stickyX, -box.stickyY);  // (the box is where it is held now: it is put where it is without that, and moved as the scroll asks)
+        PushTransformOf(-box.StickyX(), -box.StickyY());  // (the box is where it is held now: it is put where it is without that, and moved as the scroll asks)
         std::get<PushTransform>(list_->items.back()).sticky = sticky;
         stickyUndo = true;
       }
@@ -2173,8 +2173,8 @@ namespace {
 void CollectFrames(const layout::Box& box, std::vector<dom::Document*>& frames) {
   if (box.replaced && box.kind == layout::Box::Kind::Block) {
     dom::Element* element = box.element();
-    if (element && element->IsHtml("iframe") && element->contentDocument && element->contentDocument->context && element->contentDocument->frameElement == element) {
-      frames.push_back(element->contentDocument);
+    if (element && element->IsHtml("iframe") && element->X().contentDocument && element->X().contentDocument->context && element->X().contentDocument->frameElement == element) {
+      frames.push_back(element->X().contentDocument);
     }
   }
   for (const auto& child : box.children) {
@@ -2266,7 +2266,7 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
   }
   // The processed byte back to the node's data, and that to UTF-16 units.
   size_t dataByte = text.textOffset + text.text.size();
-  if (at < text.processedSource.size()) dataByte = text.textOffset + text.processedSource[at];
+  if (at < text.SourceCount()) dataByte = text.textOffset + text.SourceByte(at);
   const std::string& data = static_cast<const dom::CharacterData*>(text.node)->Data();
   node = text.node;
   offset = static_cast<uint32_t>(layout::UnitsBeforeByte(data, std::min(dataByte, data.size())));

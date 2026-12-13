@@ -71,6 +71,41 @@ bool ElementsWithId(dom::Node* self, const std::string& id, bool quirks, std::ve
   return true;
 }
 
+// The subtrees a selector with an id to the left of its subject can find its subject in: "#comments .author", "ytd-comment #author-text span". Its subject is
+// below an element with the id (each combinator from there on is a descendant or a child), and the elements with an id are known: the subtrees of those under
+// `self` are walked and not the whole of it, and each element in them is still matched by the whole selector. False where the whole of `self` is walked: a
+// list of more than one selector, no such id, quirks, a tree that is not the document's, or an element with the id that `self` is in (what is above `self` is
+// matched too, so then any element of it may be one).
+bool IdScopedRoots(dom::Node* self, const SelectorList& list, bool quirks, std::vector<dom::Element*>& roots) {
+  if (quirks || list.size() != 1) return false;
+  const ComplexSelector& selector = list.front();
+  if (selector.relative || selector.implicitNesting || selector.hideNesting || selector.compounds.size() < 2 || selector.combinators.size() + 1 != selector.compounds.size()) return false;
+  const std::string* id = nullptr;
+  for (size_t k = selector.compounds.size() - 1; k-- > 0 && !id;) {
+    const Combinator after = selector.combinators[k];
+    if (after != Combinator::Descendant && after != Combinator::Child) return false;
+    for (const SimpleSelector& simple : selector.compounds[k].simples) {
+      if (simple.kind == SimpleSelector::Kind::Id) {
+        id = &simple.name.str();
+        break;
+      }
+    }
+  }
+  if (!id) return false;
+  dom::Node* top = self;
+  while (top->parentNode) top = top->parentNode;
+  if (!top->IsDocument()) return false;
+  const std::vector<dom::Element*>* found = dom::ElementsById(static_cast<dom::Document*>(top), *id);
+  if (!found) return true;  // (none: nothing matches)
+  for (dom::Element* element : *found) {
+    if (element == self || element->Contains(self)) return false;
+    if (self != top && !self->Contains(element)) continue;
+    if (!roots.empty() && roots.back()->Contains(element)) continue;  // (an element with the id in another: its subtree is walked with that one's)
+    roots.push_back(element);
+  }
+  return true;
+}
+
 MatchContext ContextFor(const dom::Node* node, const dom::Element* scope) {
   MatchContext context;
   context.scope = scope;
@@ -88,6 +123,16 @@ Value QuerySelector(Context& ctx, Value t, qe::Args args, Value) {
   if (const std::string* id = OnlyId(*list)) {
     std::vector<dom::Element*> found;
     if (ElementsWithId(self, *id, context.quirks, found)) return found.empty() ? qe::Null() : qe::FromObject(found.front());
+  }
+  std::vector<dom::Element*> roots;
+  if (IdScopedRoots(self, *list, context.quirks, roots)) {
+    for (dom::Element* root : roots) {
+      for (dom::Node* node = root->NextInTree(root); node; node = node->NextInTree(root)) {
+        dom::Element* element = dom::AsElement(node);
+        if (element && MatchesAny(*list, element, context)) return qe::FromObject(element);
+      }
+    }
+    return qe::Null();
   }
   for (dom::Node* node = self->NextInTree(self); node; node = node->NextInTree(self)) {
     dom::Element* element = dom::AsElement(node);
@@ -109,6 +154,16 @@ Value QuerySelectorAll(Context& ctx, Value t, qe::Args args, Value) {
       found.assign(elements.begin(), elements.end());
       return qe::FromObject(dom::NewStaticNodeList(ctx, std::move(found)));
     }
+  }
+  std::vector<dom::Element*> roots;
+  if (IdScopedRoots(self, *list, context.quirks, roots)) {
+    for (dom::Element* root : roots) {
+      for (dom::Node* node = root->NextInTree(root); node; node = node->NextInTree(root)) {
+        dom::Element* element = dom::AsElement(node);
+        if (element && MatchesAny(*list, element, context)) found.push_back(element);
+      }
+    }
+    return qe::FromObject(dom::NewStaticNodeList(ctx, std::move(found)));
   }
   for (dom::Node* node = self->NextInTree(self); node; node = node->NextInTree(self)) {
     dom::Element* element = dom::AsElement(node);

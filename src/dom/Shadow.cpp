@@ -113,7 +113,7 @@ std::optional<DomError> AttachShadow(Quanta::Context& ctx, Element* element, Sha
   if (!IsValidCustomElementName(element->localName) && std::find(std::begin(kHosts), std::end(kHosts), element->localName) == std::end(kHosts)) {
     return DomError{"NotSupportedError", "This element does not support attachShadow"};
   }
-  if (ShadowRoot* existing = element->shadowRoot) {
+  if (ShadowRoot* existing = element->Shadow()) {
     if (!existing->declarative) return DomError{"NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree."};
     // A declarative shadow root is one a script may take over, if it has the mode the parser gave it: its children go and its other settings stay.
     if (existing->mode != mode) {
@@ -136,7 +136,7 @@ std::optional<DomError> AttachShadow(Quanta::Context& ctx, Element* element, Sha
   shadow->delegatesFocus = delegatesFocus;
   shadow->clonable = clonable;
   shadow->serializable = serializable;
-  element->shadowRoot = shadow;
+  element->SetShadow(shadow);
   MarkPending(element, kPendingShadow);
   element->NoteWrite();
   ++g_shadowRoots;
@@ -161,7 +161,7 @@ std::string SlotName(const Element* slot) {
 Element* FindSlot(Node* slottable, bool open) {
   Element* parent = AsElement(slottable->parentNode);
   if (!parent) return nullptr;
-  ShadowRoot* shadow = parent->shadowRoot;
+  ShadowRoot* shadow = parent->Shadow();
   if (!shadow) return nullptr;
   if (open && shadow->mode != ShadowMode::Open) return nullptr;
   if (shadow->slotAssignment == SlotAssignment::Manual) {
@@ -203,9 +203,9 @@ void AssignSlottablesForSlot(Element* slot) {
   std::vector<Node*> slottables = FindSlottables(slot);
   if (slottables != slot->AssignedNodes()) QueueSlotChange(slot);
   for (Node* old : slot->AssignedNodes()) {
-    if (old->assignedSlot == slot && !Contains(slottables, old)) {
+    if (old->AssignedSlot() == slot && !Contains(slottables, old)) {
       MarkPending(old, kPendingShadow);
-      old->assignedSlot = nullptr;
+      old->SetAssignedSlot(nullptr);
       old->NoteWrite();
     }
   }
@@ -213,7 +213,7 @@ void AssignSlottablesForSlot(Element* slot) {
   MarkPending(slot, kPendingShadow);
   for (Node* slottable : slottables) {
     MarkPending(slottable, kPendingShadow);
-    slottable->assignedSlot = slot;
+    slottable->SetAssignedSlot(slot);
     slottable->NoteWrite();
   }
   slot->NoteWrite();
@@ -232,7 +232,7 @@ bool HasShadowTrees() { return g_shadowRoots > 0; }
 
 void ShadowAfterInsert(Node* node, Node* parent) {
   Element* host = AsElement(parent);
-  if (host && host->shadowRoot && IsSlottable(node)) AssignSlot(node);
+  if (host && host->Shadow() && IsSlottable(node)) AssignSlot(node);
   if (AsShadowRoot(parent->Root()) && IsSlot(parent) && static_cast<Element*>(parent)->AssignedNodes().empty()) QueueSlotChange(static_cast<Element*>(parent));
   AssignSlottablesForTree(node->Root());
 }
@@ -253,7 +253,7 @@ void ShadowAttributeChanged(Element* element, const std::string& name, const std
   if (!namespaceUri.empty()) return;
   if (name == "slot") {
     if (Equivalent(oldValue, newValue)) return;
-    if (element->assignedSlot) AssignSlottablesForSlot(element->assignedSlot);
+    if (element->AssignedSlot()) AssignSlottablesForSlot(element->AssignedSlot());
     AssignSlot(element);
   } else if (name == "name" && IsSlot(element)) {
     if (Equivalent(oldValue, newValue)) return;
@@ -273,7 +273,7 @@ web::JsEventTarget* GetParent(web::JsEventTarget* self, web::JsEvent* event) {
     if (!event->composed && !event->eventPath.empty() && static_cast<Node*>(event->eventPath[0].invocationTarget)->Root() == shadow) return nullptr;
     return shadow->host;
   }
-  return node->assignedSlot ? static_cast<web::JsEventTarget*>(node->assignedSlot) : static_cast<web::JsEventTarget*>(node->parentNode);
+  return node->AssignedSlot() ? static_cast<web::JsEventTarget*>(node->AssignedSlot()) : static_cast<web::JsEventTarget*>(node->parentNode);
 }
 
 web::JsEventTarget* RetargetOps(web::JsEventTarget* a, web::JsEventTarget* against) {
@@ -291,7 +291,7 @@ bool IsClosedShadowRoot(web::JsEventTarget* a) {
   ShadowRoot* shadow = AsShadowRoot(static_cast<Node*>(a));
   return shadow && shadow->mode == ShadowMode::Closed;
 }
-bool IsAssigned(web::JsEventTarget* a) { return static_cast<Node*>(a)->assignedSlot != nullptr; }
+bool IsAssigned(web::JsEventTarget* a) { return static_cast<Node*>(a)->AssignedSlot() != nullptr; }
 
 const web::EventTargetOps kNodeOps = {GetParent, RetargetOps, RootIncludes, RootIsShadowRoot, RootIsClosedShadowRoot, IsClosedShadowRoot, IsAssigned};
 

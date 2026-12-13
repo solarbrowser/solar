@@ -39,6 +39,30 @@ bool EqualsIgnoreCase(std::string_view a, std::string_view b) {
          });
 }
 
+// The names of the attributes asked for most, kept: an attribute is then found by comparing pointers.
+const dom::Name& NoNamespace() {
+  static const dom::Name name{std::string_view()};
+  return name;
+}
+const dom::Name& IdName() {
+  static const dom::Name name{std::string_view("id")};
+  return name;
+}
+const dom::Name& ClassName() {
+  static const dom::Name name{std::string_view("class")};
+  return name;
+}
+
+// `name` lowered is `lowered` (without making the lowered copy: a tag name of a custom element is past what a string keeps in itself).
+bool LowersTo(std::string_view name, std::string_view lowered) {
+  if (name.size() != lowered.size()) return false;
+  for (size_t i = 0; i < name.size(); ++i) {
+    const char c = name[i];
+    if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c + 0x20) : c) != lowered[i]) return false;
+  }
+  return true;
+}
+
 // An HTML element of an HTML document: where names compare without regard to case.
 bool InHtmlDocument(const Element* element) { return element->IsHtml() && element->nodeDocument && element->nodeDocument->isHtml; }
 
@@ -69,7 +93,7 @@ const Element* NextElement(const Element* element) {
 bool IsSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'; }
 
 bool HasClass(const Element* element, const std::string& name, bool quirks) {
-  const dom::Attr* attribute = element->FindAttribute("", "class");
+  const dom::Attr* attribute = element->FindAttributeNamed(NoNamespace(), ClassName());
   if (!attribute) return false;
   const std::string& value = attribute->Value();
   for (size_t i = 0; i < value.size();) {
@@ -103,10 +127,11 @@ const dom::Attr* StateAttribute(const Element* element, std::string_view name) {
 
 bool MatchesAttribute(const SimpleSelector& selector, const Element* element) {
   const bool html = InHtmlDocument(element);
-  const std::string name = html ? LowerAscii(selector.name) : selector.name;
   bool matched = false;
   for (const dom::Attr* attribute : element->AttributesInView()) {
-    if (attribute->localName != name) continue;
+    // (In HTML the name of the selector is lowered: the attribute's is then that name, without the lowered copy made for each element.)
+    if (html ? !LowersTo(selector.name, attribute->localName.str()) : !(attribute->localName == selector.name)) continue;
+    const std::string& name = attribute->localName.str();
     if (selector.namespaceUri) {
       if (attribute->namespaceUri != *selector.namespaceUri) continue;
     } else if (!selector.namespaceName) {
@@ -438,12 +463,12 @@ bool MatchesSimple(const SimpleSelector& selector, const Element* element, const
     case SimpleSelector::Kind::Type: {
       if (selector.namespaceUri && element->namespaceUri != *selector.namespaceUri) return false;
       if (selector.namespaceName && *selector.namespaceName == "" && !element->namespaceUri.empty()) return false;
-      if (InHtmlDocument(element)) return LowerAscii(selector.name) == element->localName;
+      if (InHtmlDocument(element)) return LowersTo(selector.name, element->localName.str());
       return selector.name == element->localName;
     }
     case SimpleSelector::Kind::Class: return HasClass(element, selector.name, context.quirks);
     case SimpleSelector::Kind::Id: {
-      const dom::Attr* id = element->FindAttribute("", "id");
+      const dom::Attr* id = element->FindAttributeNamed(NoNamespace(), IdName());
       return id && (context.quirks ? EqualsIgnoreCase(id->Value(), selector.name) : id->Value() == selector.name);
     }
     case SimpleSelector::Kind::Attribute: return MatchesAttribute(selector, element);

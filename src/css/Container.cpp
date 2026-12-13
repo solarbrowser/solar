@@ -571,8 +571,8 @@ bool ContainerRuleMatches(Quanta::Context& ctx, dom::Element* element, bool pseu
     q.sizeContainer = facts.size || facts.inlineSize;
     q.inlineOnly = facts.inlineSize && !facts.size;
     q.vertical = facts.vertical;
-    q.width = candidate->containerWidth;
-    q.height = candidate->containerHeight;
+    q.width = candidate->X().containerWidth;
+    q.height = candidate->X().containerHeight;
     if (query.empty()) return true;
     if (EvalQuery(q, query) == Truth::True) return true;
   }
@@ -585,9 +585,9 @@ bool NearestContainerSize(Quanta::Context& ctx, dom::Element* element, bool pseu
     const ContainerFacts facts = FactsOf(ctx, candidate);
     if (!facts.size && !facts.inlineSize) continue;
     if (!facts.eligible) return false;
-    if (candidate->containerWidth < 0 || candidate->containerHeight < 0) return false;
-    width = candidate->containerWidth;
-    height = candidate->containerHeight;
+    if (candidate->X().containerWidth < 0 || candidate->X().containerHeight < 0) return false;
+    width = candidate->X().containerWidth;
+    height = candidate->X().containerHeight;
     const std::string mode = ComputedValue(ctx, candidate, "writing-mode");
     vertical = mode.rfind("vertical", 0) == 0 || mode.rfind("sideways", 0) == 0;
     return true;

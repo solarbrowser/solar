@@ -23,9 +23,12 @@ struct ElementStyleSlot;
 
 struct ElementAtoms {
   uint32_t version = 0;
+  uint32_t idLength = 0;
   bool hasId = false;
-  std::string id, classes;
-  struct Class {
+  std::string text;  // the id, then the class attribute (one string, not two: a page has one of these for each element it styles)
+  std::string_view Id() const { return std::string_view(text).substr(0, idLength); }
+  std::string_view Classes() const { return std::string_view(text).substr(idLength); }
+  struct Class {  // (start is in Classes())
     uint32_t hash, start, length;
   };
   std::vector<Class> list;

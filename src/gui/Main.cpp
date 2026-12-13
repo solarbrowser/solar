@@ -1909,7 +1909,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
         for (size_t at = 0; at < pending.size() && at < 64; ++at) {
           for (solar::dom::Node* n = pending[at]; n; n = n->NextInTree(pending[at])) {
             if (!n->IsElement()) continue;
-            solar::dom::Document* inner = static_cast<solar::dom::Element*>(n)->contentDocument;
+            solar::dom::Document* inner = static_cast<solar::dom::Element*>(n)->X().contentDocument;
             if (!inner) continue;
             if (inner->realm) frameRealms.push_back(inner->realm);
             pending.push_back(inner);
@@ -2126,7 +2126,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     std::function<void(solar::layout::Tree&, const solar::layout::Box&, double, double, bool, int)> walk;
     walk = [&](solar::layout::Tree& tree, const solar::layout::Box& box, double originX, double originY, bool fixedAbove, int depth) {
       if (box.replaced && box.kind == solar::layout::Box::Kind::Block && box.element() && box.element()->IsHtml("iframe")) {
-        solar::dom::Document* inner = box.element()->contentDocument;
+        solar::dom::Document* inner = box.element()->X().contentDocument;
         if (inner && inner->frameElement == box.element() && inner->layoutTree && inner->layoutTree->root && depth < 3) {
           solar::layout::Rect rect = solar::layout::AbsoluteBorderBox(box);
           bool fixed = fixedAbove || box.style->position == solar::layout::Position::Fixed;
@@ -2795,8 +2795,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
       const std::vector<solar::dom::Element*> elements = solar::layout::ElementsAtPoint(*tree, x, y);
       if (elements.empty()) break;
       solar::dom::Element* frame = elements.front();
-      if (!frame->IsHtml("iframe") || !frame->contentDocument || !frame->contentDocument->realm || frame->contentDocument->frameElement != frame) break;
-      solar::dom::Document* inner = frame->contentDocument;
+      if (!frame->IsHtml("iframe") || !frame->X().contentDocument || !frame->X().contentDocument->realm || frame->X().contentDocument->frameElement != frame) break;
+      solar::dom::Document* inner = frame->X().contentDocument;
       solar::layout::Tree* innerTree = inner->layoutTree.get();
       if (!innerTree || !innerTree->root) break;
       const solar::layout::Box* box = nullptr;
@@ -2842,7 +2842,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
       if (doc == wanted) return its;
       if (depth < 4) {
         for (solar::dom::Element* frame : *solar::dom::IframeElementsOf(doc)) {
-          solar::dom::Document* inner = frame->contentDocument;
+          solar::dom::Document* inner = frame->X().contentDocument;
           if (!inner || inner->frameElement != frame || !inner->realm) continue;
           if (qe::Realm* found = find(inner, inner->realm, depth + 1)) return found;
         }
@@ -2993,8 +2993,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
     solar::dom::Document* doc = document;
     for (int depth = 0; depth < 4 && doc; ++depth) {
       solar::dom::Element* focused = doc->focusedElement;
-      if (!focused || !focused->IsHtml("iframe") || !focused->contentDocument || !focused->contentDocument->realm) break;
-      doc = focused->contentDocument;
+      if (!focused || !focused->IsHtml("iframe") || !focused->X().contentDocument || !focused->X().contentDocument->realm) break;
+      doc = focused->X().contentDocument;
     }
     return doc;
   };
@@ -3963,7 +3963,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
           while (!stack.empty()) {
             const solar::layout::Box* box = stack.back();
             stack.pop_back();
-            if (!box->imageUrl.empty() && browser.arrivedUrls_.count(box->imageUrl) && box->element()) {
+            if (!box->R().imageUrl.empty() && browser.arrivedUrls_.count(box->R().imageUrl) && box->element()) {
               solar::dom::NoteDamage(box->element(), solar::dom::kDamageAttributes);
               found = true;
             }

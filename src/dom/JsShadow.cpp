@@ -72,7 +72,7 @@ Value SetOnSlotChange(Context& ctx, Value t, qe::Args args, Value) {
 Value GetShadowRoot(Context& ctx, Value t, qe::Args, Value) {
   Element* self = ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  return self->shadowRoot && self->shadowRoot->mode == ShadowMode::Open ? qe::FromObject(self->shadowRoot) : qe::Null();
+  return self->Shadow() && self->Shadow()->mode == ShadowMode::Open ? qe::FromObject(self->Shadow()) : qe::Null();
 }
 
 // A member of the ShadowRootInit dictionary that is an enumeration.

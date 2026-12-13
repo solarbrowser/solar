@@ -84,9 +84,16 @@ class DeclarationItems {
  public:
   using Vec = std::vector<DeclarationEntry>;
   explicit DeclarationItems(CssDeclarations* owner) : owner_(owner) {}
+  // What a block kept as text holds that the whole of the rules is looked at for (see PendingKind in Cssom.cpp).
+  enum : uint8_t { kNotPlain = 1, kAnimation = 2, kForPseudo = 4, kStartsAnimation = 8 };
   // Whether the declarations are still the text they were given as, which looking at them would make.
-  bool Lazy() const { return pending_ != nullptr; }
-  void SetPending(std::string text) { Forget(); pending_ = std::make_unique<std::string>(std::move(text)); }
+  bool Pending() const { return pending_ != nullptr; }
+  // Kept as text, and plain: nothing in it is anything the whole of the rules is looked at for (no custom property, var(), animation or content).
+  bool Lazy() const { return pending_ != nullptr && !(flags_ & kNotPlain); }
+  uint8_t PendingFlags() const { return pending_ ? flags_ : 0; }
+  // The text of a block that is kept as text: records of a letter for the priority, the name, \x1f, the value, apart by \x1e.
+  const std::string* PendingText() const { return pending_.get(); }
+  void SetPending(std::string text, uint8_t flags = 0) { Forget(); pending_ = std::make_unique<std::string>(std::move(text)); flags_ = flags; }
   // The block as the style engine takes it, made when first asked for; let go when the declarations change (see CssDeclarations::Changed).
   const style::Block& Compiled() const;
   void Forget() {
@@ -100,7 +107,7 @@ class DeclarationItems {
   operator Vec&() { return vec(); }
   operator const Vec&() const { return vec(); }
   size_t size() const { return vec().size(); }
-  bool empty() const { return !Lazy() && items_.empty(); }
+  bool empty() const { return !pending_ && items_.empty(); }
   DeclarationEntry& operator[](size_t i) { return vec()[i]; }
   const DeclarationEntry& operator[](size_t i) const { return vec()[i]; }
   Vec::iterator begin() { return vec().begin(); }
@@ -112,9 +119,9 @@ class DeclarationItems {
   Vec::iterator erase(Vec::iterator at) { Forget(); return vec().erase(at); }
   Vec::iterator erase(Vec::iterator from, Vec::iterator to) { Forget(); return vec().erase(from, to); }
   template <class... A> Vec::iterator insert(A&&... a) { Forget(); return vec().insert(std::forward<A>(a)...); }
-  void clear() { Forget(); pending_.reset(); items_.clear(); }
+  void clear() { Forget(); pending_.reset(); flags_ = 0; items_.clear(); }
   void shrink_to_fit() { items_.shrink_to_fit(); }
-  DeclarationItems& operator=(Vec other) { Forget(); pending_.reset(); items_ = std::move(other); return *this; }
+  DeclarationItems& operator=(Vec other) { Forget(); pending_.reset(); flags_ = 0; items_ = std::move(other); return *this; }
 
  private:
   void Force() const;
@@ -123,6 +130,7 @@ class DeclarationItems {
   mutable Vec items_;
   mutable std::shared_ptr<const style::Block> compiled_;
   uint32_t generation_ = 0;
+  uint8_t flags_ = 0;
 };
 
 // A CSSStyleDeclaration: the declarations of a style rule, a style attribute, or the computed style of an element.

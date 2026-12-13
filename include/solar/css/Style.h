@@ -42,6 +42,8 @@ StyleReuse StyleReuseFor(dom::Document* document);
 uint64_t StyleEpochOf(dom::Element* element);
 // A number that changes when what the boxes of what is under the element are made from does (not for its padding, its size, its background: see StructureDiffers).
 uint64_t StructEpochOf(dom::Element* element);
+// Both of the above, for what asks for both: the style is found once.
+uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch);
 // Changes when a style sheet or what the cascade depends on besides the elements does.
 uint64_t SheetsVersion();
 // The same, but a sheet that was added and told which elements it is for does not change it (what layout made of the styles of the others stays good).

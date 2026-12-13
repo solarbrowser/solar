@@ -102,7 +102,7 @@ std::vector<Node*> ShadowIncludingInclusiveDescendants(Node* root) {
     std::vector<Node*> children;
     for (Node* child = node->firstChild; child; child = child->nextSibling) children.push_back(child);
     for (auto it = children.rbegin(); it != children.rend(); ++it) stack.push_back(*it);
-    if (Element* element = AsElement(node); element && element->shadowRoot) stack.push_back(element->shadowRoot);
+    if (Element* element = AsElement(node); element && element->Shadow()) stack.push_back(element->Shadow());
   }
   return out;
 }
@@ -235,7 +235,7 @@ void Upgrade(Context& ctx, Element* element, CustomDefinition* definition) {
   definition->NoteWrite();
   CeState* state = StateOf(ctx);
   bool succeeded = false;
-  if (definition->disableShadow && element->shadowRoot) {
+  if (definition->disableShadow && element->Shadow()) {
     Throw(ctx, {"NotSupportedError", "The element has a shadow root, which this definition does not allow."});
   } else {
     element->customState = CustomState::Precustomized;

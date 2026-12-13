@@ -23,7 +23,7 @@ struct Column {
 std::vector<Column> ColumnsOf(Box& ruby) {
   std::vector<Column> columns;
   for (auto& c : ruby.children) {
-    if (c->rubyRole == 1 || columns.empty()) columns.emplace_back();
+    if (c->R().rubyRole == 1 || columns.empty()) columns.emplace_back();
     columns.back().members.push_back(c.get());
   }
   return columns;
@@ -85,8 +85,8 @@ void LayoutRuby(LayoutContext& lc, Box& box, double contentWidth, double& conten
       LayoutBlockLevel(lc, *b, column.width, std::numeric_limits<double>::quiet_NaN(), true);
       const double outer = b->margin.top + b->height + b->margin.bottom;
       (void)s;
-      if (b->rubyRole == 2) over += outer;
-      else if (b->rubyRole == 3) under += outer;
+      if (b->R().rubyRole == 2) over += outer;
+      else if (b->R().rubyRole == 3) under += outer;
       else {
         const double baseline = b->baseline >= 0 ? b->baseline : b->height;
         maxAscent = std::max(maxAscent, b->margin.top + baseline);
@@ -106,11 +106,11 @@ void LayoutRuby(LayoutContext& lc, Box& box, double contentWidth, double& conten
       b->margin.left = OuterExtras(*b) > 0 && !b->style->margin[3].IsAuto() ? b->style->margin[3].Resolve(0) : 0;
       b->margin.right = !b->style->margin[1].IsAuto() ? b->style->margin[1].Resolve(0) : 0;
       b->x = left + x + b->margin.left;
-      if (b->rubyRole == 2) {
+      if (b->R().rubyRole == 2) {
         const double outer = b->margin.top + b->height + b->margin.bottom;
         overY -= outer;
         b->y = top + overY + b->margin.top;
-      } else if (b->rubyRole == 3) {
+      } else if (b->R().rubyRole == 3) {
         b->y = top + underY + b->margin.top;
         underY += b->margin.top + b->height + b->margin.bottom;
       } else {
@@ -140,8 +140,8 @@ void LayoutRuby(LayoutContext& lc, Box& box, double contentWidth, double& conten
     leadingUnder = std::max(leadingUnder, half);
     break;
   }
-  box.rubyOver = std::max(0.0, maxOver - leadingOver);
-  box.rubyUnder = std::max(0.0, maxUnder - leadingUnder);
+  box.W().rubyOver = std::max(0.0, maxOver - leadingOver);
+  box.W().rubyUnder = std::max(0.0, maxUnder - leadingUnder);
   box.baseline = top + maxAscent;
   box.firstBaseline = box.baseline;
 }

@@ -49,8 +49,8 @@ bool InfoOf(const Tree& tree, const Box& box, paint::StickyInfo& info, double& s
   info.portHeight = tree.viewportHeight;
   // Where the box is without the shift it had.
   const Rect abs = AbsoluteBorderBox(box);
-  info.x = abs.x - box.stickyX;
-  info.y = abs.y - box.stickyY;
+  info.x = abs.x - box.StickyX();
+  info.y = abs.y - box.StickyY();
   info.width = abs.width;
   info.height = abs.height;
   info.marginTop = box.margin.top;
@@ -64,8 +64,8 @@ bool InfoOf(const Tree& tree, const Box& box, paint::StickyInfo& info, double& s
     content.x += container->border.left + container->padding.left;
     content.y += container->border.top + container->padding.top;
     // A scrollbar takes no room from the block a sticky box is held in.
-    content.width = container->ContentWidth() + container->scrollbar.Horizontal();
-    content.height = container->ContentHeight() + container->scrollbar.Vertical();
+    content.width = container->ContentWidth() + container->Scrollbar().Horizontal();
+    content.height = container->ContentHeight() + container->Scrollbar().Vertical();
   }
   info.containerX = content.x;
   info.containerY = content.y;
@@ -113,13 +113,13 @@ void Apply(Tree& tree, Box& box) {
         }
         paint::StickyInfo own;
         own.valid = true;
-        const double portX = scrollerBox.x + scroller->border.left + scroller->scrollbar.left;
-        const double portY = scrollerBox.y + scroller->border.top + scroller->scrollbar.top;
-        own.portWidth = scroller->width - scroller->border.Horizontal() - scroller->scrollbar.Horizontal();
-        own.portHeight = scroller->height - scroller->border.Vertical() - scroller->scrollbar.Vertical();
+        const double portX = scrollerBox.x + scroller->border.left + scroller->Scrollbar().left;
+        const double portY = scrollerBox.y + scroller->border.top + scroller->Scrollbar().top;
+        own.portWidth = scroller->width - scroller->border.Horizontal() - scroller->Scrollbar().Horizontal();
+        own.portHeight = scroller->height - scroller->border.Vertical() - scroller->Scrollbar().Vertical();
         Rect abs = AbsoluteBorderBox(box);
-        own.x = abs.x - box.stickyX;
-        own.y = abs.y - box.stickyY;
+        own.x = abs.x - box.StickyX();
+        own.y = abs.y - box.StickyY();
         own.width = abs.width;
         own.height = abs.height;
         own.marginTop = box.margin.top;
@@ -131,8 +131,8 @@ void Apply(Tree& tree, Box& box) {
         if (container) {
           content.x += container->border.left + container->padding.left;
           content.y += container->border.top + container->padding.top;
-          content.width = container->ContentWidth() + container->scrollbar.Horizontal();
-          content.height = container->ContentHeight() + container->scrollbar.Vertical();
+          content.width = container->ContentWidth() + container->Scrollbar().Horizontal();
+          content.height = container->ContentHeight() + container->Scrollbar().Vertical();
         }
         own.containerX = content.x;
         own.containerY = content.y;
@@ -158,10 +158,9 @@ void Apply(Tree& tree, Box& box) {
         paint::ComputeSticky(moved, scrollX, scrollY, dx, dy);
       }
     }
-    box.x += dx - box.stickyX;
-    box.y += dy - box.stickyY;
-    box.stickyX = dx;
-    box.stickyY = dy;
+    box.x += dx - box.StickyX();
+    box.y += dy - box.StickyY();
+    box.SetSticky(dx, dy);
   }
   for (auto& child : box.children) {
     if (child->FeaturesBelow() & Box::kSticky) Apply(tree, *child);  // (only where something sticks)

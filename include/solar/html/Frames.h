@@ -111,6 +111,8 @@ class FrameEnvironment {
 };
 
 void SetFrameEnvironment(FrameEnvironment* environment);
+// The one that is set, or null.
+FrameEnvironment* CurrentFrameEnvironment();
 // What the page's script asks for with location and forms: it goes to the environment.
 // The referrer policy of the link or form that is about to navigate (its rel=noreferrer, its referrerpolicy), for the navigation that follows; it is used once.
 void SetNextNavigationPolicy(const std::string& policy);

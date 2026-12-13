@@ -62,15 +62,17 @@ void Node::Visit(Quanta::Visitor& visitor) {
     if (committedLinks->last != lastChild) visitor.Mark(committedLinks->last);
     if (committedLinks->previous != previousSibling) visitor.Mark(committedLinks->previous);
     if (committedLinks->next != nextSibling) visitor.Mark(committedLinks->next);
-    if (committedLinks->assignedSlot != assignedSlot) visitor.Mark(committedLinks->assignedSlot);
+    if (committedLinks->assignedSlot != AssignedSlot()) visitor.Mark(committedLinks->assignedSlot);
   }
   visitor.Mark(nodeDocument);
-  visitor.Mark(childNodesList);
-  visitor.Mark(childrenList);
-  visitor.Mark(assignedSlot);
-  visitor.Mark(manualSlot);
-  if (registrations) {
-    for (const Registration& registration : *registrations) visitor.Mark(registration.observer);
+  if (lists) {
+    visitor.Mark(lists->childNodesList);
+    visitor.Mark(lists->childrenList);
+    visitor.Mark(lists->manualSlot);
+    visitor.Mark(lists->assignedSlot);
+    if (lists->registrations) {
+      for (const Registration& registration : *lists->registrations) visitor.Mark(registration.observer);
+    }
   }
 }
 
@@ -112,20 +114,24 @@ void Attr::Visit(Quanta::Visitor& visitor) {
 
 void Element::Visit(Quanta::Visitor& visitor) {
   Node::Visit(visitor);
-  visitor.Mark(contentDocument);
-  visitor.Mark(contentWindow);
-  for (Attr* attribute : attributes) visitor.Mark(attribute);
-  if (committedAttributes_ && *committedAttributes_ != attributes) {
-    for (Attr* attribute : *committedAttributes_) visitor.Mark(attribute);
+  if (extras) {
+    visitor.Mark(extras->contentDocument);
+    visitor.Mark(extras->contentWindow);
+    visitor.Mark(extras->attributeMap);
+    visitor.Mark(extras->tokenList);
+    visitor.Mark(extras->styleSheet);
+    visitor.Mark(extras->inlineStyle);
+    visitor.Mark(extras->dataset);
+    visitor.Mark(extras->templateContents);
   }
-  if (committedShadowRoot != shadowRoot) visitor.Mark(committedShadowRoot);
-  visitor.Mark(attributeMap);
-  visitor.Mark(tokenList);
-  visitor.Mark(styleSheet);
-  visitor.Mark(inlineStyle);
-  visitor.Mark(dataset);
-  visitor.Mark(templateContents);
-  visitor.Mark(shadowRoot);
+  for (Attr* attribute : attributes) visitor.Mark(attribute);
+  if (lists) {
+    if (lists->committedAttributes && *lists->committedAttributes != attributes) {
+      for (Attr* attribute : *lists->committedAttributes) visitor.Mark(attribute);
+    }
+    visitor.Mark(lists->committedShadowRoot);
+    visitor.Mark(lists->shadowRoot);
+  }
   if (rare) {
     for (Node* node : rare->committedAssignedNodes) visitor.Mark(node);
     for (Node* node : rare->assignedNodes) visitor.Mark(node);
@@ -157,7 +163,7 @@ void Attr::KeepCommitted() {
   if (!committedValue_ && ownerElement && ownerElement->committedOnce) committedValue_ = std::make_unique<std::string>(value);
 }
 void Element::KeepCommittedAttributes() {
-  if (!committedAttributes_ && committedOnce) committedAttributes_ = std::make_unique<std::vector<Attr*>>(attributes);
+  if (!CommittedAttributes() && committedOnce) MakeLists().committedAttributes = std::make_unique<std::vector<Attr*>>(attributes);
 }
 
 void MarkPending(Node* node, uint8_t kinds) {
@@ -168,7 +174,7 @@ void MarkPending(Node* node, uint8_t kinds) {
     list.push_back(node);
   }
   if ((kinds & (kPendingLinks | kPendingShadow)) && node->committedOnce && !node->committedLinks) {
-    node->committedLinks = new Node::Links{node->parentNode, node->firstChild, node->lastChild, node->previousSibling, node->nextSibling, node->assignedSlot};
+    node->committedLinks = new Node::Links{node->parentNode, node->firstChild, node->lastChild, node->previousSibling, node->nextSibling, node->AssignedSlot()};
   }
   node->pendingMask |= kinds;
 }
@@ -207,15 +213,6 @@ std::unordered_set<const Node*>& InNameIndex() {
   static auto* nodes = new std::unordered_set<const Node*>;
   return *nodes;
 }
-bool IsNameCandidate(const Element* element) {
-  bool hasId = false;
-  for (const Attr* attribute : element->attributes) {
-    if (!attribute->namespaceUri.empty()) continue;
-    if (attribute->localName == "name") return true;
-    if (attribute->localName == "id") hasId = true;
-  }
-  return hasId && element->IsHtml("object");
-}
 Document* DocumentOfTree(const Node* node) {
   while (node->parentNode) node = node->parentNode;
   return node->IsDocument() ? const_cast<Document*>(static_cast<const Document*>(node)) : nullptr;
@@ -232,7 +229,10 @@ void DropFromId(IdIndex& index, Element* element) {
 }
 void SyncIds(IdIndex& index) {
   if (index.dirty.empty()) return;
-  std::vector<std::vector<Element*>*> touched;
+  // What a bucket had is in the order of the tree. What comes into it is held apart, sorted, and merged in at the end: a page whose templates repeat ids has buckets
+  // of hundreds, and sorting the whole of each again for every few elements added was most of what appending to such a page cost.
+  // (Kept by the id and not by the bucket: a bucket that is emptied while this goes on is taken out of the map.)
+  std::unordered_map<std::string, std::vector<Element*>> added;
   for (Element* element : index.dirty) {
     const Attr* attribute = element->FindAttribute("", "id");
     const std::string now = attribute ? attribute->value : std::string();
@@ -242,14 +242,16 @@ void SyncIds(IdIndex& index) {
       DropFromId(index, element);
     }
     if (now.empty()) continue;
-    std::vector<Element*>& bucket = index.byId[now];
-    bucket.push_back(element);
+    added[now].push_back(element);
     index.idOf[element] = now;
-    if (bucket.size() > 1) touched.push_back(&bucket);
   }
   index.dirty.clear();
-  for (std::vector<Element*>* bucket : touched) {
-    std::sort(bucket->begin(), bucket->end(), [](Element* a, Element* b) { return (CompareDocumentPosition(a, b) & kFollowing) != 0; });
+  for (auto& [id, elements] : added) {
+    std::vector<Element*>* bucket = &index.byId[id];
+    if (elements.size() > 1) std::sort(elements.begin(), elements.end(), TreeOrderLess);
+    const size_t sorted = bucket->size();
+    bucket->insert(bucket->end(), elements.begin(), elements.end());
+    if (sorted) std::inplace_merge(bucket->begin(), bucket->begin() + static_cast<std::ptrdiff_t>(sorted), bucket->end(), TreeOrderLess);
   }
 }
 // `add`: the elements of the subtree are to be looked at; otherwise they go out of the index.
@@ -260,10 +262,20 @@ void NoteNamedSubtree(Node* root, Document* document, bool add) {
     if (!n->IsElement()) continue;
     Element* element = static_cast<Element*>(n);
     if (add) {
-      index.dirty.insert(element);
-      InNameIndex().insert(element);
-      if (IsNameCandidate(element)) index.nameCandidates.insert(element);
-      if (element->IsHtml("iframe")) index.iframes.insert(element);
+      // (Only an element with an id is looked at by SyncIds, and only one that is in some index is in InNameIndex: most elements have neither an id nor a name,
+      // and two sets with an entry for each element of a page, and a look at each again, were for nothing.)
+      bool hasId = false, hasName = false;
+      for (const Attr* attribute : element->attributes) {
+        if (!attribute->namespaceUri.empty()) continue;
+        if (attribute->localName == "id") hasId = true;
+        else if (attribute->localName == "name") hasName = true;
+      }
+      const bool candidate = hasName || (hasId && element->IsHtml("object"));
+      const bool iframe = element->IsHtml("iframe");
+      if (hasId) index.dirty.insert(element);
+      if (candidate) index.nameCandidates.insert(element);
+      if (iframe) index.iframes.insert(element);
+      if (hasId || candidate || iframe) InNameIndex().insert(element);
     } else {
       InNameIndex().erase(element);
       index.dirty.erase(element);
@@ -378,9 +390,9 @@ void CommitPending() {
     if ((mask & kPendingAttributes) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
       // (What the element kept of its attributes and of their values is what they are from here.)
-      if (element->committedAttributes_) {
-        for (Attr* attribute : *element->committedAttributes_) attribute->committedValue_.reset();
-        element->committedAttributes_.reset();
+      if (std::vector<Attr*>* committed = element->CommittedAttributes()) {
+        for (Attr* attribute : *committed) attribute->committedValue_.reset();
+        element->lists->committedAttributes.reset();
       }
       for (Attr* attribute : element->attributes) attribute->committedValue_.reset();
     }
@@ -391,7 +403,7 @@ void CommitPending() {
     if (mask & kPendingShadow) {
       if (node->IsElement()) {
         Element* element = static_cast<Element*>(node);
-        element->committedShadowRoot = element->shadowRoot;
+        if (element->lists) element->lists->committedShadowRoot = element->lists->shadowRoot;
         if (element->rare) element->rare->committedAssignedNodes = element->rare->assignedNodes;
       }
     }
@@ -435,12 +447,21 @@ void MarkControlDirty(Element* control) {
   DirtyControls().push_back(control);
 }
 
-std::vector<Element*> TakeDirtyControls() {
-  std::vector<Element*> taken;
-  taken.swap(DirtyControls());
-  for (Element* e : taken) e->controlDirty = false;
-  return taken;
+Element* TakeDirtyControl(const Document* document) {
+  std::vector<Element*>& controls = DirtyControls();
+  for (size_t i = 0; i < controls.size();) {
+    Element* control = controls[i];
+    if (control->nodeDocument && control->nodeDocument != document) {
+      ++i;
+      continue;
+    }
+    controls.erase(controls.begin() + static_cast<ptrdiff_t>(i));
+    control->controlDirty = false;
+    if (control->nodeDocument) return control;
+  }
+  return nullptr;
 }
+size_t DirtyControlCount() { return DirtyControls().size(); }
 
 CommittedViewScope::CommittedViewScope() {
   if (g_committedViewDepth == 0) CommitPending();
@@ -457,7 +478,7 @@ void TellGone(Document* document, int depth) {
   if (!g_documentGone || !document || depth > 8) return;
   g_documentGone(document);
   for (Node* n = document; n; n = n->NextInTree(document)) {
-    if (n->IsElement() && static_cast<Element*>(n)->contentDocument) TellGone(static_cast<Element*>(n)->contentDocument, depth + 1);
+    if (n->IsElement() && static_cast<Element*>(n)->X().contentDocument) TellGone(static_cast<Element*>(n)->X().contentDocument, depth + 1);
   }
 }
 }  // namespace
@@ -479,8 +500,8 @@ void DisposeDocument(Document* document) {
       all.push_back(n);
       if (n->IsElement()) {
         Element* e = static_cast<Element*>(n);
-        if (e->shadowRoot) pending.push_back(e->shadowRoot);
-        if (e->templateContents) pending.push_back(e->templateContents);
+        if (e->Shadow()) pending.push_back(e->Shadow());
+        if (e->X().templateContents) pending.push_back(e->X().templateContents);
       }
     }
   }
@@ -488,21 +509,28 @@ void DisposeDocument(Document* document) {
     MarkLinks(n);
     MarkPending(n, kPendingShadow);
     n->parentNode = n->firstChild = n->lastChild = n->previousSibling = n->nextSibling = nullptr;
-    n->childNodesList = n->childrenList = nullptr;
-    n->assignedSlot = n->manualSlot = nullptr;
-    n->registrations.reset();
+    if (n->lists) {
+      // (What style and layout see of it stays until the commit: its shadow root and attributes as they were.)
+      ShadowRoot* const committedShadow = n->lists->committedShadowRoot;
+      std::unique_ptr<std::vector<Attr*>> committedAttributes = std::move(n->lists->committedAttributes);
+      n->lists.reset();
+      if (committedShadow || committedAttributes) {
+        Node::Lists& kept = n->MakeLists();
+        kept.committedShadowRoot = committedShadow;
+        kept.committedAttributes = std::move(committedAttributes);
+      }
+    }
     n->ClearEvents();
     if (n != document) n->nodeDocument = nullptr;
     if (n->IsElement()) {
       Element* e = static_cast<Element*>(n);
       e->attributes.clear();
-      if (e->styleSheet) NoteSheetOwnersChanged();
-      e->attributeMap = e->tokenList = e->styleSheet = e->inlineStyle = e->dataset = nullptr;
-      e->templateContents = nullptr;
-      e->shadowRoot = nullptr;
+      if (e->X().styleSheet) NoteSheetOwnersChanged();
+      if (e->extras) e->extras->attributeMap = e->extras->tokenList = e->extras->styleSheet = e->extras->inlineStyle = e->extras->dataset = nullptr;
+      if (e->extras) e->extras->templateContents = nullptr;
       e->rare.reset();
-      e->contentDocument = nullptr;
-      e->contentWindow = nullptr;
+      if (e->extras) e->extras->contentDocument = nullptr;
+      if (e->extras) e->extras->contentWindow = nullptr;
       e->layoutStyle.reset();
     } else if (n->IsCharacterData()) {
       static_cast<CharacterData*>(n)->data.clear();
@@ -723,7 +751,7 @@ Element* NewElement(Context& ctx, Document* document, std::string_view localName
   if (namespaceUri == kHtmlNamespace && localName == "template" && document) {
     DocumentFragment* contents = NewDocumentFragment(ctx, TemplateContentsOwner(ctx, document));
     contents->host = element;
-    element->templateContents = contents;
+    element->MakeX().templateContents = contents;
     element->NoteWrite();
   }
   return element;
@@ -811,6 +839,13 @@ Node* Node::NextInTree(const Node* root) {
     if (NextSiblingOf(node)) return NextSiblingOf(node);
   }
   return nullptr;
+}
+
+bool Node::HasDescendantText() const {
+  for (Node* node = firstChild; node; node = node->NextInTree(this)) {
+    if (node->IsText() && !static_cast<CharacterData*>(node)->data.empty()) return true;
+  }
+  return false;
 }
 
 std::string Node::DescendantText() const {
@@ -1018,7 +1053,7 @@ void RemoveImpl(Node* node, bool suppress) {
   if (observed) RegisterTransientObservers(node, parent);
   if (HasLiveRanges()) RangesBeforeRemove(node, parent, static_cast<uint32_t>(node->IndexInParent()));
   if (HasNodeIterators()) NodeIteratorsBeforeRemove(node);
-  Element* wasAssignedTo = node->assignedSlot;
+  Element* wasAssignedTo = node->AssignedSlot();
   const bool wasConnected = (HasCustomDefinitions() || g_hooks.afterRemove) && ShadowIncludingRoot(parent)->IsDocument();
   Unlink(node);
   if (g_nodeRemovedHook && !g_moving) g_nodeRemovedHook(node);
@@ -1441,19 +1476,19 @@ Node* CloneNode(Context& ctx, Node* node, bool deep, Document* into) {
         clone->attributes.push_back(attributeCopy);
         MarkPending(clone, kPendingAttributes);
       }
-      clone->scriptStarted = original->scriptStarted;
+      clone->MakeX().scriptStarted = original->X().scriptStarted;
       clone->NoteWrite();
-      if (original->shadowRoot && original->shadowRoot->clonable) {
+      if (original->Shadow() && original->Shadow()->clonable) {
         ShadowRoot* shadow = nullptr;
-        const ShadowRoot* source = original->shadowRoot;
+        const ShadowRoot* source = original->Shadow();
         if (!AttachShadow(ctx, clone, source->mode, source->slotAssignment, source->delegatesFocus, source->clonable, source->serializable, shadow) && shadow) {
           shadow->declarative = source->declarative;
           for (Node* child = source->firstChild; child; child = child->nextSibling) InsertUnchecked(CloneNode(ctx, child, true), shadow, nullptr);
         }
       }
-      if (deep && original->templateContents && clone->templateContents) {
-        for (Node* child = original->templateContents->firstChild; child; child = child->nextSibling) {
-          InsertUnchecked(CloneNode(ctx, child, true), clone->templateContents, nullptr);
+      if (deep && original->X().templateContents && clone->X().templateContents) {
+        for (Node* child = original->X().templateContents->firstChild; child; child = child->nextSibling) {
+          InsertUnchecked(CloneNode(ctx, child, true), clone->X().templateContents, nullptr);
         }
       }
       copy = clone;
@@ -1541,26 +1576,63 @@ bool IsEqualNode(const Node* a, const Node* b) {
 
 namespace {
 
-// `a` comes before `b` in tree order; both are in one tree and neither contains the other.
-bool Precedes(const Node* a, const Node* b) {
-  std::vector<const Node*> pathA, pathB;
-  for (const Node* n = a; n; n = n->parentNode) pathA.push_back(n);
-  for (const Node* n = b; n; n = n->parentNode) pathB.push_back(n);
-  // From the root down, to where they part.
-  size_t i = pathA.size(), j = pathB.size();
-  while (i > 0 && j > 0 && pathA[i - 1] == pathB[j - 1]) {
-    --i;
-    --j;
+// Where two nodes are against each other, found in one walk up from each (no list of ancestors is made): the depth of each, which tells whether they are in one tree
+// and whether one holds the other, and then the two children of the node where their paths meet, which are siblings. The siblings are looked through from the one
+// toward both ends at once, so that what it costs is how far apart they are and not how many children their parent has (a list of comments has hundreds).
+enum class Order { Same, Disconnected, AContainsB, BContainsA, ABefore, BBefore };
+Order OrderOf(const Node* a, const Node* b) {
+  if (a == b) return Order::Same;
+  size_t depthA = 0, depthB = 0;
+  const Node* rootA = a;
+  const Node* rootB = b;
+  while (const Node* up = ParentOf(rootA)) {
+    rootA = up;
+    ++depthA;
   }
-  if (i == 0) return true;   // a contains b
-  if (j == 0) return false;  // b contains a
-  for (const Node* n = pathA[i - 1]->nextSibling; n; n = n->nextSibling) {
-    if (n == pathB[j - 1]) return true;
+  while (const Node* up = ParentOf(rootB)) {
+    rootB = up;
+    ++depthB;
   }
-  return false;
+  if (rootA != rootB) return Order::Disconnected;
+  const Node* x = a;
+  const Node* y = b;
+  for (; depthA > depthB; --depthA) x = ParentOf(x);
+  for (; depthB > depthA; --depthB) y = ParentOf(y);
+  if (x == b) return Order::BContainsA;
+  if (y == a) return Order::AContainsB;
+  while (ParentOf(x) != ParentOf(y)) {
+    x = ParentOf(x);
+    y = ParentOf(y);
+  }
+  for (const Node *forward = NextSiblingOf(x), *backward = PreviousSiblingOf(x); forward || backward;) {
+    if (forward) {
+      if (forward == y) return Order::ABefore;
+      forward = NextSiblingOf(forward);
+    }
+    if (backward) {
+      if (backward == y) return Order::BBefore;
+      backward = PreviousSiblingOf(backward);
+    }
+  }
+  return Order::BBefore;  // (not reached in a well-formed tree)
 }
 
 }  // namespace
+
+bool TreeOrderLess(const Node* a, const Node* b) {
+  switch (OrderOf(a, b)) {
+    case Order::Same:
+    case Order::BContainsA:
+    case Order::BBefore:
+      return false;
+    case Order::AContainsB:
+    case Order::ABefore:
+      return true;
+    case Order::Disconnected:
+      return std::less<const Node*>()(a, b);
+  }
+  return false;
+}
 
 uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
   if (thisNode == other) return 0;
@@ -1582,12 +1654,14 @@ uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
       }
     }
   }
-  if (!node1 || !node2 || node1->Root() != node2->Root()) {
+  const Order order = node1 && node2 ? OrderOf(node1, node2) : Order::Disconnected;
+  if (order == Order::Disconnected) {
     return kDisconnected | kImplementationSpecific | (std::less<const Node*>()(node1, node2) ? kPreceding : kFollowing);
   }
-  if ((node1->Contains(node2) && !attr1) || (node1 == node2 && attr2)) return kContains | kPreceding;
-  if ((node2->Contains(node1) && !attr2) || (node1 == node2 && attr1)) return kContainedBy | kFollowing;
-  return Precedes(node1, node2) ? kPreceding : kFollowing;
+  if ((order == Order::AContainsB && !attr1) || (order == Order::Same && attr2)) return kContains | kPreceding;
+  if ((order == Order::BContainsA && !attr2) || (order == Order::Same && attr1)) return kContainedBy | kFollowing;
+  // (An attribute's element, or one that holds it, comes before it.)
+  return order == Order::ABefore || order == Order::AContainsB || order == Order::Same ? kPreceding : kFollowing;
 }
 
 // ---- Attributes ----
@@ -1598,6 +1672,13 @@ Attr* Element::FindAttribute(std::string_view name) const {
                                                                      name[attribute->prefix.size()] == ':' && name.substr(attribute->prefix.size() + 1) == attribute->localName)) {
       return attribute;
     }
+  }
+  return nullptr;
+}
+
+Attr* Element::FindAttributeNamed(const Name& ns, const Name& local) const {
+  for (Attr* attribute : AttributesInView()) {
+    if (attribute->localName == local && attribute->namespaceUri == ns) return attribute;
   }
   return nullptr;
 }

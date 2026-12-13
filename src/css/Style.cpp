@@ -1204,7 +1204,7 @@ std::vector<CssStyleSheet*> SheetsOfTreeUncached(dom::Node* root, Quanta::Contex
   std::vector<CssStyleSheet*> sheets;
   for (dom::Node* node = root; node; node = node->NextInTree(root)) {
     dom::Element* element = dom::AsElement(node);
-    if (element && element->styleSheet) sheets.push_back(static_cast<CssStyleSheet*>(element->styleSheet));
+    if (element && element->X().styleSheet) sheets.push_back(static_cast<CssStyleSheet*>(element->X().styleSheet));
   }
   // Then the ones adopted, in the order they are in the array.
   Quanta::Object* adopted = root->IsDocument() ? static_cast<dom::Document*>(root)->adoptedStyleSheets : root->IsFragment() ? static_cast<dom::DocumentFragment*>(root)->adoptedStyleSheets : nullptr;
@@ -1543,10 +1543,11 @@ std::unordered_map<dom::Element*, StyleEntry>& Cache() {
 
 // The element's entry, made when there is none. (Entries leave the table only when it is emptied, which makes a new generation, and when their element is gone.)
 StyleEntry& EntryOf(dom::Element* element) {
-  if (element->styleEntry && element->styleEntryGeneration == g_cacheGeneration) return *static_cast<StyleEntry*>(element->styleEntry);
+  if (element->extras && element->extras->styleEntry && element->extras->styleEntryGeneration == g_cacheGeneration) return *static_cast<StyleEntry*>(element->extras->styleEntry);
   StyleEntry& entry = Cache()[element];
-  element->styleEntry = &entry;
-  element->styleEntryGeneration = g_cacheGeneration;
+  dom::Element::Extras& extras = element->MakeX();
+  extras.styleEntry = &entry;
+  extras.styleEntryGeneration = g_cacheGeneration;
   return entry;
 }
 
@@ -3139,8 +3140,8 @@ struct UserAgentKeys {
       if (found != map.end()) out.insert(out.end(), found->second.begin(), found->second.end());
     };
     const style::ElementAtoms& atoms = style::AtomsOf(element);
-    if (atoms.hasId) take(from.byId, atoms.id);
-    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, std::string_view(atoms.classes).substr(c.start, c.length));
+    if (atoms.hasId) take(from.byId, atoms.Id());
+    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, atoms.Classes().substr(c.start, c.length));
     take(from.byName, element->localName.str());
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
@@ -4708,7 +4709,15 @@ bool DirtyKeysOfRules(const std::vector<CssRule*>& rules, std::unordered_set<uin
 bool MentionsAny(const std::vector<CssRule*>& rules, const std::vector<std::string>& names, int depth) {
   if (depth > 8) return true;
   for (const CssRule* rule : rules) {
-    if (rule->style && !rule->style->items.Lazy()) {
+    if (rule->style && rule->style->items.Pending()) {
+      // (Kept as text: a name in it is in the text, whether it is set or read. A plain one has none.)
+      if (!rule->style->items.Lazy()) {
+        const std::string& text = *rule->style->items.PendingText();
+        for (const std::string& name : names) {
+          if (text.find(name) != std::string::npos) return true;
+        }
+      }
+    } else if (rule->style) {
       for (const DeclarationEntry& entry : rule->style->items) {
         for (const std::string& name : names) {
           if (entry.name == name || entry.value.find(name) != std::string::npos) return true;
@@ -5382,6 +5391,14 @@ uint64_t StyleEpochOf(dom::Element* element) {
   return EntryOf(element).epoch;
 }
 
+uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch) {
+  if (NewEngine() && InDocumentTree(element)) return structEpoch = DocumentEngine(element).EpochOf(element);
+  StyleOf(element);
+  const auto& entry = EntryOf(element);
+  structEpoch = entry.structEpoch;
+  return entry.epoch;
+}
+
 uint64_t StructEpochOf(dom::Element* element) {
   if (NewEngine() && InDocumentTree(element)) return DocumentEngine(element).EpochOf(element);
   StyleOf(element);
@@ -5587,7 +5604,8 @@ void NotePseudoKeysOfRules(const std::vector<CssRule*>& rules, std::unordered_ma
   for (const CssRule* rule : rules) {
     if (rule->selectors) {
       bool declares = !rule->rules.empty() || !rule->style;  // (what is nested may give one)
-      if (rule->style && !rule->style->items.Lazy()) for (const DeclarationEntry& entry : rule->style->items) if (entry.name == "content" || entry.name == "all" || !entry.pendingShorthand.empty()) { declares = true; break; }
+      if (rule->style && rule->style->items.Pending()) declares = declares || (rule->style->items.PendingFlags() & DeclarationItems::kForPseudo);  // (kept as text: see PendingKind)
+      else if (rule->style) for (const DeclarationEntry& entry : rule->style->items) if (entry.name == "content" || entry.name == "all" || !entry.pendingShorthand.empty()) { declares = true; break; }
       NotePseudoKeys(*rule->selectors, out, declares);
     }
     NotePseudoKeysOfRules(rule->rules, out, depth + 1);
@@ -5708,7 +5726,7 @@ void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& v
 namespace {
 
 bool DeclaresAnimationProperty(const CssDeclarations& declarations) {
-  if (declarations.items.Lazy()) return false;  // (a rule that was left as text has nothing about animations in it: see PlainDeclaration)
+  if (declarations.items.Pending()) return declarations.items.PendingFlags() & DeclarationItems::kStartsAnimation;  // (a rule left as text says from its text: see PendingKind)
   for (const DeclarationEntry& entry : declarations.items) {
     // (Only what can start something counts: a name of an animation, a time that is not nothing. A rule that says `none` or 0s starts nothing, and what it
     // overrides is another rule that is looked at.)
@@ -6496,3 +6514,4 @@ std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element
 }
 
 }  // namespace solar::css
+

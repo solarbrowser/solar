@@ -89,7 +89,7 @@ void AdaptToParentFrame(Box& box) {
   box.margin = across(box.margin);
   box.border = across(box.border);
   box.padding = across(box.padding);
-  box.scrollbar = across(box.scrollbar);
+  box.SetScrollbar(across(box.Scrollbar()));
   if (turn) std::swap(box.width, box.height);
   box.x = box.margin.left;
   double px, py, fx, fy;
@@ -123,7 +123,7 @@ void ConvertSelf(Box& b, WritingMode mode, double fw, double fh) {
   b.margin = EdgesToPhysical(mode, b.margin);
   b.border = EdgesToPhysical(mode, b.border);
   b.padding = EdgesToPhysical(mode, b.padding);
-  b.scrollbar = EdgesToPhysical(mode, b.scrollbar);
+  b.SetScrollbar(EdgesToPhysical(mode, b.Scrollbar()));
   double px, py;
   VectorToPhysical(mode, b.shiftX, b.shiftY, px, py);
   b.shiftX = px;
@@ -163,7 +163,7 @@ void ConvertThroughInline(Box& inlineBox, WritingMode mode, double fw, double fh
       ConvertSelf(*c, mode, fw, fh);
       c->ownWidth = ow;
       c->ownHeight = oh;
-      ConvertContents(*c);
+      if (!(c->hitSerial == static_cast<uint32_t>(g_convertSerial) && c->converted)) ConvertContents(*c);
     }
   }
 }
@@ -194,7 +194,7 @@ void ConvertContents(Box& b) {
       ConvertSelf(*c, mode, fw, fh);
       c->ownWidth = ow;
       c->ownHeight = oh;
-      if (!(c->hitSerial == g_convertSerial && c->converted)) ConvertContents(*c);
+      if (!(c->hitSerial == static_cast<uint32_t>(g_convertSerial) && c->converted)) ConvertContents(*c);
     } else if (c->kind == Box::Kind::Inline || c->kind == Box::Kind::Text) {
       ConvertFragments(*c, mode, fw, fh);
       if (c->kind == Box::Kind::Inline) ConvertThroughInline(*c, mode, fw, fh);
@@ -232,7 +232,7 @@ void ConvertPlaced(Box& b, WritingMode frameMode, double fw, double fh, const Re
   b.margin = EdgesToPhysical(b.Mode(), b.margin);
   b.border = EdgesToPhysical(b.Mode(), b.border);
   b.padding = EdgesToPhysical(b.Mode(), b.padding);
-  b.scrollbar = EdgesToPhysical(b.Mode(), b.scrollbar);
+  b.SetScrollbar(EdgesToPhysical(b.Mode(), b.Scrollbar()));
   double px, py;
   VectorToPhysical(b.Mode(), b.shiftX, b.shiftY, px, py);
   b.shiftX = px;

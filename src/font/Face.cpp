@@ -1,3 +1,4 @@
+#include <cstdint>
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -119,8 +120,16 @@ struct Face::Impl {
   hb_font_t* font = nullptr;  // at units per em, so that positions are in font units
   unsigned upem = 1000;
   // The glyphs a text came to (what is shaped is the same text again and again: the title of a thousand cards): by the options and the text.
+  // Kept packed, 10 bytes a glyph rather than the 24 of a Glyph (the units HarfBuzz gives are integers, and the glyph made again from them is the same to
+  // the bit), and up to a number of bytes rather than of texts: 8192 texts at 24 bytes a glyph held a third of the texts of a long article, which shaped
+  // each of them again at every layout, a dozen times in all.
+  struct Packed {
+    uint16_t id, cluster;
+    int16_t advance, xOffset, yOffset;
+  };
   std::mutex shapedMutex;
-  std::unordered_map<std::string, std::vector<Glyph>> shaped;
+  std::unordered_map<std::string, std::vector<Packed>> shaped;
+  size_t shapedBytes = 0;
 };
 
 Face::~Face() {
@@ -279,18 +288,51 @@ std::vector<Glyph> Face::Shape(std::string_view text, const ShapeOptions& option
     key.append(text);
     std::lock_guard<std::mutex> lock(impl_->shapedMutex);
     const auto found = impl_->shaped.find(key);
-    if (found != impl_->shaped.end()) return found->second;
+    if (found != impl_->shaped.end()) {
+      const double upem = impl_->upem;
+      std::vector<Glyph> glyphs(found->second.size());
+      for (size_t i = 0; i < glyphs.size(); ++i) {
+        const Impl::Packed& p = found->second[i];
+        Glyph& g = glyphs[i];
+        g.id = p.id;
+        g.cluster = p.cluster;
+        g.advance = p.advance / upem + options.letterSpacing;
+        g.xOffset = static_cast<float>(p.xOffset / upem);
+        g.yOffset = static_cast<float>(p.yOffset / upem);
+      }
+      return glyphs;
+    }
   }
-  std::vector<Glyph> glyphs = ShapeUncached(text, options);
+  std::vector<UnitGlyph> units;
+  ShapeUnits(text, options, units);
   if (cacheable) {
-    std::lock_guard<std::mutex> lock(impl_->shapedMutex);
-    if (impl_->shaped.size() >= 8192) impl_->shaped.clear();
-    impl_->shaped.emplace(std::move(key), glyphs);
+    std::vector<Impl::Packed> packed;
+    packed.reserve(units.size());
+    const auto fits16 = [](int32_t v) { return v >= INT16_MIN && v <= INT16_MAX; };
+    bool fits = true;
+    for (const UnitGlyph& u : units) {
+      if (u.id > UINT16_MAX || u.cluster > UINT16_MAX || !fits16(u.advance) || !fits16(u.xOffset) || !fits16(u.yOffset)) {
+        fits = false;
+        break;
+      }
+      packed.push_back({static_cast<uint16_t>(u.id), static_cast<uint16_t>(u.cluster), static_cast<int16_t>(u.advance), static_cast<int16_t>(u.xOffset),
+                        static_cast<int16_t>(u.yOffset)});
+    }
+    if (fits) {
+      constexpr size_t kBudget = 12u << 20;  // bytes of keys and glyphs, for each face
+      const size_t bytes = key.size() + packed.size() * sizeof(Impl::Packed) + 64;
+      std::lock_guard<std::mutex> lock(impl_->shapedMutex);
+      if (impl_->shapedBytes + bytes > kBudget) {
+        impl_->shaped.clear();
+        impl_->shapedBytes = 0;
+      }
+      if (impl_->shaped.emplace(std::move(key), std::move(packed)).second) impl_->shapedBytes += bytes;
+    }
   }
-  return glyphs;
+  return FromUnits(units, options);
 }
 
-std::vector<Glyph> Face::ShapeUncached(std::string_view text, const ShapeOptions& options) const {
+void Face::ShapeUnits(std::string_view text, const ShapeOptions& options, std::vector<UnitGlyph>& out) const {
   hb_buffer_t* buffer = hb_buffer_create();
   hb_buffer_add_utf8(buffer, text.data(), static_cast<int>(text.size()), 0, static_cast<int>(text.size()));
   hb_buffer_set_direction(buffer, options.rightToLeft ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
@@ -318,20 +360,31 @@ std::vector<Glyph> Face::ShapeUncached(std::string_view text, const ShapeOptions
   unsigned count = 0;
   const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
   const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
+  out.resize(count);
+  for (unsigned i = 0; i < count; ++i) out[i] = {infos[i].codepoint, infos[i].cluster, positions[i].x_advance, positions[i].x_offset, positions[i].y_offset};
+  hb_buffer_destroy(buffer);
+}
+
+std::vector<Glyph> Face::FromUnits(const std::vector<UnitGlyph>& units, const ShapeOptions& options) const {
   std::vector<Glyph> glyphs;
-  glyphs.reserve(count);
+  glyphs.reserve(units.size());
   const double upem = impl_->upem;
-  for (unsigned i = 0; i < count; ++i) {
+  for (const UnitGlyph& u : units) {
     Glyph g;
-    g.id = infos[i].codepoint;
-    g.cluster = infos[i].cluster;
-    g.advance = positions[i].x_advance / upem + options.letterSpacing;
-    g.xOffset = positions[i].x_offset / upem;
-    g.yOffset = positions[i].y_offset / upem;
+    g.id = u.id;
+    g.cluster = u.cluster;
+    g.advance = u.advance / upem + options.letterSpacing;
+    g.xOffset = static_cast<float>(u.xOffset / upem);
+    g.yOffset = static_cast<float>(u.yOffset / upem);
     glyphs.push_back(g);
   }
-  hb_buffer_destroy(buffer);
   return glyphs;
+}
+
+std::vector<Glyph> Face::ShapeUncached(std::string_view text, const ShapeOptions& options) const {
+  std::vector<UnitGlyph> units;
+  ShapeUnits(text, options, units);
+  return FromUnits(units, options);
 }
 
 double Face::Measure(std::string_view text, const ShapeOptions& options) const {
