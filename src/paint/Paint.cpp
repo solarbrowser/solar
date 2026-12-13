@@ -527,6 +527,9 @@ bool NoLayerShortcut() {
   return off;
 }
 
+// How far past the document the canvas is filled (in CSS pixels): more than a window grows by in one go.
+constexpr float kCanvasRoom = 8192;
+
 class Painter {
  public:
   Painter(Quanta::Context& ctx, Tree& tree, double overscan) : ctx_(ctx), tree_(tree), overscan_(overscan) {
@@ -555,7 +558,10 @@ class Painter {
     const layout::Rect extent = layout::ScrollableOverflow(tree_, *tree_.root, html->element());
     out.width = F(std::max(tree_.viewportWidth, extent.Right()));
     out.height = F(std::max(tree_.viewportHeight, extent.Bottom()));
-    if (!g_transparentCanvas.load()) Fill(RectF{0, 0, out.width, out.height}, css::UsedColorScheme(ctx_, html->element()) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
+    // (The canvas is filled well past the document: a window made larger is drawn with this list until the page is laid out for it, and what the larger
+    // window shows then has the page's own background, not a white the page never had.)
+    const RectF canvasRect{0, 0, out.width + kCanvasRoom, out.height + kCanvasRoom};
+    if (!g_transparentCanvas.load()) Fill(canvasRect, css::UsedColorScheme(ctx_, html->element()) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
     Color canvas = BackgroundOf(*html);
     const Box* body = nullptr;
     for (const auto& child : html->children) {
@@ -567,7 +573,7 @@ class Painter {
     } else {
       canvasFrom_ = html;
     }
-    if (!canvas.Transparent() && g_paintBackgrounds.load()) Fill(RectF{0, 0, out.width, out.height}, canvas);
+    if (!canvas.Transparent() && g_paintBackgrounds.load()) Fill(canvasRect, canvas);
     // Everything is in the coordinates of the document: whoever draws moves it by how far the viewport is scrolled (as `out` says).
     out.scrollX = F(scrollX_);
     out.scrollY = F(scrollY_);
