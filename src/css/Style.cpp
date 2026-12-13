@@ -3141,7 +3141,7 @@ struct UserAgentKeys {
     };
     const style::ElementAtoms& atoms = style::AtomsOf(element);
     if (atoms.hasId) take(from.byId, atoms.Id());
-    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, atoms.Classes().substr(c.start, c.length));
+    for (const style::ElementAtoms::Class& c : atoms.List()) take(from.byClass, atoms.Classes().substr(c.start, c.length));
     take(from.byName, element->localName.str());
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());

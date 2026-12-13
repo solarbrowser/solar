@@ -126,7 +126,7 @@ template <class F>
 void ForEachKey(const dom::Element* element, F&& f) {
   const ElementAtoms& atoms = AtomsOf(element);
   if (atoms.hasId) f(AncestorFilter::HashOf(AncestorFilter::Key::Id, atoms.Id()));
-  for (const ElementAtoms::Class& c : atoms.list) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, atoms.Classes().substr(c.start, c.length)));
+  for (const ElementAtoms::Class& c : atoms.List()) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, atoms.Classes().substr(c.start, c.length)));
   f(AncestorFilter::HashOf(AncestorFilter::Key::Name, element->localName.str()));
   for (const dom::Attr* attribute : element->AttributesInView()) f(AncestorFilter::HashOf(AncestorFilter::Key::Attribute, attribute->localName.str()));
 }
@@ -303,18 +303,21 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
     text.append(attribute->localName.str()).push_back('\x1f');
     text.append(attribute->Value()).push_back('\x1e');
   }
-  size_t hash = std::hash<std::string_view>()(text) ^ (std::hash<const void*>()(parent) * 1099511628211ull) ^ inDocument;
-  std::vector<std::unique_ptr<Identity>>& bucket = identities_[hash];
+  const uint64_t first = std::hash<std::string_view>()(text);
+  uint64_t second = 0x9e3779b97f4a7c15ull ^ text.size();
+  for (const char c : text) second = (second ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;
+  second ^= second >> 29;
+  size_t hash = first ^ (std::hash<const void*>()(parent) * 1099511628211ull) ^ inDocument;
+  const Identity*& head = identities_[hash];
   const Identity* found = nullptr;
-  for (const std::unique_ptr<Identity>& each : bucket) {
-    if (each->parent == parent && each->inDocument == inDocument && each->text == text) {
-      found = each.get();
+  for (const Identity* each = head; each; each = each->next) {
+    if (each->parent == parent && each->inDocument == inDocument && each->first == first && each->second == second) {
+      found = each;
       break;
     }
   }
   if (!found) {
-    bucket.push_back(std::make_unique<Identity>(Identity{parent, hash, inDocument, text}));
-    found = bucket.back().get();
+    found = head = &identityStore_.emplace_back(Identity{parent, hash, inDocument, first, second, head});
     ++identityCount_;
   }
   identityOf_.emplace(element, found);
@@ -331,6 +334,7 @@ void Engine::SharingFresh() {
     identityOf_.clear();
     identityClock_ = 0;
     identities_.clear();
+    identityStore_.clear();
     identityCount_ = 0;
   }
   sharingVersion_ = version_;

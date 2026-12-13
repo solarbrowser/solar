@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -202,7 +203,10 @@ class Engine {
     const Identity* parent;
     size_t hash;
     bool inDocument;  // its tree is the document's
-    std::string text;
+    // The names and attributes, as two hashes of their text made by two unrelated functions (128 bits: two that differ coming out the same is not a thing to
+    // plan for; the text itself was most of what a page's identities took, the attribute values of tens of thousands of elements over again).
+    uint64_t first, second;
+    const Identity* next;  // the next with the same hash
   };
   struct SharedMatch {
     const Identity* identity;
@@ -213,7 +217,8 @@ class Engine {
   };
   const Identity* IdentityOf(const dom::Element* element);
   void SharingFresh();
-  std::unordered_map<size_t, std::vector<std::unique_ptr<Identity>>> identities_;
+  std::unordered_map<size_t, const Identity*> identities_;
+  std::deque<Identity> identityStore_;
   size_t identityCount_ = 0;
   std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock)
   uint64_t identityClock_ = 0;
