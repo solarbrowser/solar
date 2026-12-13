@@ -330,9 +330,15 @@ std::pair<std::string, double> ChooseImageSource(const dom::Element* element) {
   return PickCandidate(std::move(candidates), sizes, hasSizes, environment);
 }
 
-bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
+bool ReplacedSize(dom::Element* element, Box& box) {
   const std::string& name = element->localName;
   const bool html = element->IsHtml();
+  // (The document's base address is asked only by the pictures, the inputs of a picture and the videos that need it, not by every element.)
+  std::optional<std::string> baseKept;
+  const auto baseOf = [&]() -> const std::string& {
+    if (!baseKept) baseKept = dom::DocumentBaseUri(element->nodeDocument);
+    return *baseKept;
+  };
   const bool svgRoot = element->namespaceUri == dom::kSvgNamespace && name == "svg" && !(dom::ParentOf(element) && dom::ParentOf(element)->IsElement() && static_cast<dom::Element*>(dom::ParentOf(element))->namespaceUri == dom::kSvgNamespace);
   if (!html && !svgRoot) return false;
   const auto attribute = [&](const char* attr) -> double {
@@ -375,13 +381,13 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
     const std::string& src = chosen.first;
     const double density = chosen.second > 0 ? chosen.second : 1;
     double w = -1, h = -1, ratio = 0;
-    if (!src.empty()) box.W().imageUrl = AbsoluteAddress(src, base);
+    if (!src.empty()) box.W().imageUrl = AbsoluteAddress(src, baseOf());
     if (!src.empty() && box.R().attrWidth > 0 && box.R().attrHeight > 0) {
       // A picture with both its sizes given is laid out by them: what it is is not waited for (and the page is not laid out again when it comes).
       box.W().naturalWidth = box.R().attrWidth;
       box.W().naturalHeight = box.R().attrHeight;
       box.W().naturalRatio = box.R().attrWidth / box.R().attrHeight;
-    } else if (!src.empty() && ImageMetricsOf(src, base, w, h, ratio)) {
+    } else if (!src.empty() && ImageMetricsOf(src, baseOf(), w, h, ratio)) {
       box.W().naturalWidth = w / density;
       box.W().naturalHeight = h / density;
       box.W().naturalRatio = ratio;
@@ -407,7 +413,7 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
     box.W().naturalRatio = name == "video" ? 0 : 2;
     if (name == "video") {
       if (const dom::Attr* poster = element->FindAttribute("poster")) {
-        if (!poster->Value().empty()) box.W().imageUrl = AbsoluteAddress(poster->Value(), base);
+        if (!poster->Value().empty()) box.W().imageUrl = AbsoluteAddress(poster->Value(), baseOf());
       }
       // A video that has its first pictures is as large as they are.
       if (auto player = media::SourceOf(element)) {
@@ -1113,7 +1119,7 @@ class Builder {
       box->kind = Box::Kind::LineBreak;
       box->inlineLevel = true;
     }
-    const bool isReplaced = ReplacedSize(element, dom::DocumentBaseUri(element->nodeDocument), *box);
+    const bool isReplaced = ReplacedSize(element, *box);
     const bool control = !isReplaced && ControlSize(lc_, element, *box);
     // A form control is not a container of boxes: flex and grid are a block (or an inline-block) to it.
     if (control) {
