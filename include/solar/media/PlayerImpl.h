@@ -313,8 +313,25 @@ struct Player::Impl {
     return static_cast<double>(ts) * av_q2d(tb);
   }
 
+  // The pictures whose time has come move to `current`, as when the window draws them. A video that is not drawn (scrolled out of view, or behind something) is
+  // not asked for its picture; without this its pictures would fill the queue, the decoding would wait for room, the sound would run out, and the clock that the
+  // sound drives would stop: the video would stop playing as it left the view. Whether it is looked at or not, it plays on.
+  bool TakeDueLocked() {
+    if (queue.empty() || !clockRunning) return false;
+    const double now = ClockLocked();
+    bool advanced = false;
+    while (!queue.empty() && queue.front()->pts <= now + 0.002) {
+      current = std::move(queue.front());
+      queue.pop_front();
+      advanced = true;
+    }
+    if (advanced) ++g_frames;
+    return advanced;
+  }
+
   // Whether the thread should wait before decoding more: what it has decoded is as much as it keeps.
   bool Full() {
+    TakeDueLocked();
     if (vIndex >= 0 && queue.size() >= FrameLimit()) return true;
     if (aIndex >= 0 && audio && static_cast<double>(audio->QueuedFrames()) > kOutRate * 0.6) return true;
     return false;
@@ -413,7 +430,10 @@ struct Player::Impl {
   void PushVideo(std::shared_ptr<VideoFrame> frame) {
     std::unique_lock lock(m);
     // Waits for room (the picture is decoded: it is kept until the window has taken the ones before it).
-    while (queue.size() >= FrameLimit() && !stop && !seekTo.has_value()) cv.wait_for(lock, std::chrono::milliseconds(5));
+    while (queue.size() >= FrameLimit() && !stop && !seekTo.has_value()) {
+      if (TakeDueLocked()) continue;
+      cv.wait_for(lock, std::chrono::milliseconds(5));
+    }
     if (stop || seekTo.has_value()) return;
     frame->serial = ++serial;
     decodedEnd = std::max(decodedEnd, frame->pts);
