@@ -25,6 +25,7 @@
 
 #include "quanta/Embed.h"
 #include "solar/css/Style.h"
+#include "solar/style/Computed.h"
 #include "solar/dom/Range.h"
 #include "solar/layout/Layout.h"
 #include "solar/paint/Paint.h"
@@ -521,6 +522,11 @@ ImageRef KeptImage(const std::string& key, const std::shared_ptr<const std::stri
   return data;
 }
 
+bool NoLayerShortcut() {
+  static const bool off = std::getenv("SOLAR_NO_PAINT_SHORTCUTS") != nullptr;
+  return off;
+}
+
 class Painter {
  public:
   Painter(Quanta::Context& ctx, Tree& tree, double overscan) : ctx_(ctx), tree_(tree), overscan_(overscan) {
@@ -628,24 +634,57 @@ class Painter {
     dom::Element* element = ElementOf(box, pseudo);
     if (element) {
       css::StyleReader reader(ctx_, element, pseudo);
+      // (What a style leaves at its initial value is not read: most boxes have no border, corners, shadow or outline, and reading each as text was most of the
+      // time of a list made after a change.)
+      const layout::BoxStyle* style = NoLayerShortcut() ? nullptr : box.style.get();
+      const bool control = element->IsHtml("input") || element->IsHtml("select") || element->IsHtml("textarea") || element->IsHtml("button") ||
+                           (style && (style->display == layout::Display::Table || style->display == layout::Display::InlineTable || style->display == layout::Display::TableCell ||
+                                      style->display == layout::Display::TableRow || style->display == layout::Display::TableRowGroup || style->display == layout::Display::TableHeaderGroup ||
+                                      style->display == layout::Display::TableFooterGroup || style->display == layout::Display::TableColumn || style->display == layout::Display::TableColumnGroup));
+      bool borders = !style || control;
+      if (style) {
+        const layout::BoxStyle& physical = style->Physical();
+        for (int i = 0; i < 4; ++i) borders = borders || physical.borderStyle[i] != layout::BorderStyle::None;
+      }
+      // (The texts are kept with the element's computed style, which is the same object until something in it changes and which elements with the same
+      // style share.)
+      struct TextMemo {
+        std::string values[14];
+        bool has[14] = {};
+      };
+      std::shared_ptr<const solar::style::ComputedStyle> whole;
+      if (style && pseudo.empty()) whole = reader.Whole();
+      TextMemo* memo = whole && whole->paintMemo ? static_cast<TextMemo*>(whole->paintMemo.get()) : nullptr;
+      const auto text = [&](int k, const char* name) -> std::string {
+        if (!memo && whole) {
+          whole->paintMemo = std::make_shared<TextMemo>();
+          memo = static_cast<TextMemo*>(whole->paintMemo.get());
+        }
+        if (!memo) return reader.Get(name);
+        if (!memo->has[k]) {
+          memo->values[k] = reader.Get(name);
+          memo->has[k] = true;
+        }
+        return memo->values[k];
+      };
       static const char* const colors[4] = {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"};
-      for (int i = 0; i < 4; ++i) props.borderColors[i] = ParseColor(reader.Get(colors[i]));
+      for (int i = 0; i < 4 && borders; ++i) props.borderColors[i] = ParseColor(text(i, colors[i]));
       static const char* const radii[4] = {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"};
-      for (int i = 0; i < 4; ++i) {
+      for (int i = 0; i < 4 && (!style || style->maybeRadius); ++i) {
         double rx = 0, ry = 0;
-        if (ParseRadius(reader.Get(radii[i]), borderBox.width, borderBox.height, rx, ry)) {
+        if (ParseRadius(text(4 + i, radii[i]), borderBox.width, borderBox.height, rx, ry)) {
           props.radii[2 * i] = rx;
           props.radii[2 * i + 1] = ry;
           if (rx > 0 || ry > 0) props.hasRadius = true;
         }
       }
-      props.boxShadows = ParseShadows(reader.Get("box-shadow"));
-      const std::string outline = reader.Get("outline-style");
+      if (!style || style->maybeBoxShadow) props.boxShadows = ParseShadows(text(8, "box-shadow"));
+      const std::string outline = !style || style->maybeOutline ? text(9, "outline-style") : std::string();
       if (!outline.empty() && outline != "none" && outline != "hidden") {
         props.outlineStyle = outline == "dotted" ? LineStyle::Dotted : outline == "dashed" ? LineStyle::Dashed : outline == "double" ? LineStyle::Double : LineStyle::Solid;
-        props.outlineWidth = std::atof(reader.Get("outline-width").c_str());
-        props.outlineOffset = std::atof(reader.Get("outline-offset").c_str());
-        props.outlineColor = ParseColor(reader.Get("outline-color"));
+        props.outlineWidth = std::atof(text(10, "outline-width").c_str());
+        props.outlineOffset = std::atof(text(11, "outline-offset").c_str());
+        props.outlineColor = ParseColor(text(12, "outline-color"));
       }
       if (props.hasRadius) {
         // Radii that would overlap are scaled down together (https://www.w3.org/TR/css-backgrounds-3/#corner-overlap).
@@ -1161,6 +1200,7 @@ class Painter {
   // The images of the background (or the mask) of a box, the lowest first.
   std::vector<ImageLayer> LayersOf(const Box& box, const RectF& borderBox, const PaintProps& props, bool mask) {
     std::vector<ImageLayer> out;
+    if (box.style && (mask ? box.style->maskImageNone : box.style->backgroundImageNone) && !NoLayerShortcut()) return out;
     std::string pseudo;
     dom::Element* element = ElementOf(box, pseudo);
     if (!element) return out;

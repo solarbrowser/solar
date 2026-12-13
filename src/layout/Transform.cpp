@@ -6,6 +6,8 @@
 
 // Transforms (https://www.w3.org/TR/css-transforms-2/): a box's transform as a matrix, and its rectangles through the transforms around it.
 #include <cmath>
+#include <memory>
+#include <unordered_map>
 
 #include "solar/layout/Internal.h"
 #include "solar/css/Calc.h"
@@ -209,10 +211,37 @@ bool ParseTransformList(const std::string& text, double width, double height, Ma
   return true;
 }
 
+namespace {
+bool TransformOfText(const Box& box, Matrix& out);
+}  // namespace
+
+// The matrix depends on the style's text and the size of the box alone; painting asks for it for every transformed box every frame, so it is kept (with the
+// style held, so that the address is not another style's later).
 bool TransformOf(const Box& box, Matrix& out) {
   const BoxStyle& s = *box.style;
   const bool any = s.transform != "none" || s.translate != "none" || s.rotate != "none" || s.scale != "none";
   if (!any) return false;
+  struct Kept {
+    std::shared_ptr<const BoxStyle> style;
+    double width, height;
+    Matrix matrix;
+  };
+  static thread_local std::unordered_map<const BoxStyle*, Kept> kept;
+  const auto found = kept.find(&s);
+  if (found != kept.end() && found->second.width == box.width && found->second.height == box.height) {
+    out = found->second.matrix;
+    return true;
+  }
+  if (!TransformOfText(box, out)) return false;
+  if (kept.size() > 4096) kept.clear();
+  kept[&s] = Kept{box.style, box.width, box.height, out};
+  return true;
+}
+
+namespace {
+
+bool TransformOfText(const Box& box, Matrix& out) {
+  const BoxStyle& s = *box.style;
   const double w = box.width, h = box.height;
   Matrix m;
   // translate, rotate and scale come before transform.
@@ -262,5 +291,7 @@ bool TransformOf(const Box& box, Matrix& out) {
   out = Translate(ox, oy, oz) * m * Translate(-ox, -oy, -oz);
   return true;
 }
+
+}  // namespace
 
 }  // namespace solar::layout
