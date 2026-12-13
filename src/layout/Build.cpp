@@ -536,6 +536,21 @@ class Builder {
   bool langBelow_ = false;   // an element above has other attributes (or another parent) than it had: what is read of the styles under it (the language) may be another
   Tree* previous_ = nullptr;
   bool canReuse_ = false;
+  // Copies of a style that differ from it in one thing (a flex item's inline display made a block's, a positioned element's display): one for each style they are made from, not one
+  // for each box (a copy is over 2 KB, and the inline flex items of a comment page made 18,000 of them, 40 MB).
+  std::map<std::pair<const BoxStyle*, int>, std::pair<std::shared_ptr<const BoxStyle>, std::shared_ptr<const BoxStyle>>> derived_;
+  enum DerivedKind { kBlockified = 1, kOutOfFlow = 2, kGeneratedOutOfFlow = 3 };
+  template <typename Change>
+  std::shared_ptr<const BoxStyle> Derived(const std::shared_ptr<const BoxStyle>& source, DerivedKind kind, Change change) {
+    // (The source is kept with the copy: its address is not another style's while the copy is looked up by it.)
+    auto [slot, fresh] = derived_.try_emplace({source.get(), static_cast<int>(kind)});
+    if (fresh) {
+      auto copy = std::make_shared<BoxStyle>(*source);
+      change(*copy);
+      slot->second = {source, std::move(copy)};
+    }
+    return slot->second.second;
+  }
   static inline uint64_t g_serial = 0;
   const uint64_t serial_ = ++g_serial;
   uint64_t listEvents_ = 0;  // counted when a list item is numbered by those before it (not for what is around a list: it numbers its own items): see volatileEvents_
@@ -970,9 +985,7 @@ class Builder {
     if (style->display == Display::None) return;
     // Floating and positioning blockify a generated box as they do any (https://www.w3.org/TR/CSS22/visuren.html#dis-pos-flo).
     if ((style->IsOutOfFlow() || style->IsFloating()) && (style->display == Display::Inline || style->display == Display::InlineBlock)) {
-      auto changed = std::make_shared<BoxStyle>(*style);
-      changed->display = Display::Block;
-      style = changed;
+      style = Derived(style, kGeneratedOutOfFlow, [](BoxStyle& changed) { changed.display = Display::Block; });
     }
     // Counters change for the pseudo-element as for any.
     ApplyCounters(*style, style->display == Display::ListItem, nullptr);
@@ -1093,17 +1106,17 @@ class Builder {
     box->style = style;
     // Floating and positioning blockify what they apply to (https://www.w3.org/TR/CSS22/visuren.html#dis-pos-flo).
     if ((style->IsOutOfFlow() || style->IsFloating()) && !style->IsBlockLevel()) {
-      auto changed = std::make_shared<BoxStyle>(*style);
-      switch (changed->display) {
-        case Display::InlineBlock: case Display::Inline: changed->display = Display::Block; break;
-        case Display::InlineFlex: changed->display = Display::Flex; break;
-        case Display::InlineGrid: changed->display = Display::Grid; break;
-        case Display::InlineTable: changed->display = Display::Table; break;
-        // (a ruby annotation or base that floats or is positioned is a block: it is not part of the ruby any more)
-        case Display::RubyText: case Display::RubyBase: case Display::RubyTextContainer: case Display::RubyBaseContainer: changed->display = Display::Block; break;
-        default: break;
-      }
-      box->style = changed;
+      box->style = Derived(style, kOutOfFlow, [](BoxStyle& changed) {
+        switch (changed.display) {
+          case Display::InlineBlock: case Display::Inline: changed.display = Display::Block; break;
+          case Display::InlineFlex: changed.display = Display::Flex; break;
+          case Display::InlineGrid: changed.display = Display::Grid; break;
+          case Display::InlineTable: changed.display = Display::Table; break;
+          // (a ruby annotation or base that floats or is positioned is a block: it is not part of the ruby any more)
+          case Display::RubyText: case Display::RubyBase: case Display::RubyTextContainer: case Display::RubyBaseContainer: changed.display = Display::Block; break;
+          default: break;
+        }
+      });
     }
     if (listValue != 0) box->W().listValue = listValue;  // (most boxes have no counter: no rare block for them)
     const BoxStyle& s = *box->style;
@@ -1404,9 +1417,7 @@ class Builder {
         if (child->inlineLevel || child->kind == Box::Kind::Inline) {
           child->inlineLevel = false;
           if (child->kind == Box::Kind::Inline) child->kind = Box::Kind::Block;
-          auto changed = std::make_shared<BoxStyle>(*child->style);
-          changed->display = Blockified(changed->display);
-          child->style = changed;
+          child->style = Derived(child->style, kBlockified, [](BoxStyle& changed) { changed.display = Blockified(changed.display); });
         }
         child->forceBfc = true;
       }
