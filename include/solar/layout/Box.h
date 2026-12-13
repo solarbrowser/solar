@@ -105,6 +105,18 @@ struct LayoutMemo {
   double ownFirstBaseline = -1, ownLastBaseline = -1;
 };
 
+// What an absolutely positioned box was placed from, and what placing it made of it: placed from the same again, with nothing in it changed (the box was taken over from the tree
+// before), it is left as it was (see PlaceOneAt).
+struct PlacedMemo {
+  double cbX = 0, cbY = 0, cbWidth = 0, cbHeight = 0;  // (the rectangle, whichever box it is of: a box made again for what changed in it is another box)
+  const void* style = nullptr;
+  double staticLeft = 0, staticTop = 0, spL = 0, spR = 0, spT = 0, spB = 0, originX = 0, originY = 0;
+  double viewportWidth = 0, viewportHeight = 0;
+  int inlineSide = 0, blockSide = 0, cbMode = 0, cbDirection = 0;
+  bool orthogonal = false;
+  LayoutMemo out;  // (its key is not used: only what is given back)
+};
+
 // What few boxes have: replaced elements and form controls, list items, ruby, ::first-line, grids, anchored boxes. Kept apart, in a block made when one of them is
 // first written (see Box::W), so that the box of a plain element or of a text is a size class smaller (a page has a box for each of tens of thousands of nodes).
 struct BoxRare {
@@ -211,6 +223,7 @@ struct Box {
   struct MemoStore {
     LayoutMemo first;
     std::unique_ptr<LayoutMemo> second;
+    std::unique_ptr<PlacedMemo> placed;  // a box taken out of the flow: how it was placed last
   };
   std::unique_ptr<MemoStore> memoStore;
   LayoutMemo& Memo(int i) {
@@ -245,9 +258,10 @@ struct Box {
   // (The serials of trees are kept in their low 32 bits, in the room after the flags: equal is all that is asked of them.)
   uint32_t reusedIn = 0;  // the build that took it over from the tree before
   uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
+  uint32_t placedSerial = 0;  // the tree in which it was last placed, when it was taken out of the flow (see PlacedMemo)
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
-  enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kKnown = 128 };
+  enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kVertical = 16, kKnown = 128 };
   uint8_t FeaturesBelow() const;
   // Intrinsic widths, cached.
   double minContent = -1, maxContent = -1;

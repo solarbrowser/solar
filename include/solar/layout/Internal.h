@@ -184,6 +184,10 @@ Length ParseLengthText(const std::string& text);
 // Anchor.cpp: anchor positioning (css-anchor-position).
 // Whether the style of a positioned box has anything that is known only once its anchors are (anchor(), anchor-size(), an area, anchor-center).
 bool NeedsAnchors(const BoxStyle& style);
+// Whether the box, or one under it, has an overflow of auto (see Block.cpp).
+bool SubtreeHasAutoOverflow(const Box& box);
+// Whether a box taken out of the flow is placed from what it is placed by alone (see PlacedMemo).
+bool PlacedFromInputsAlone(const Box& box);
 struct AnchorResult {
   std::shared_ptr<const BoxStyle> style;  // the style with what depends on the anchors worked out
   bool area = false;                      // a position-area applies: the containing block is the rectangle areaX, areaY, areaWidth, areaHeight (in the page)

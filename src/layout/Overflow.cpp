@@ -25,6 +25,7 @@ uint8_t Box::FeaturesBelow() const {
     }
     if (style->position == Position::Sticky) found |= kSticky;
     if (style->IsOutOfFlow()) found |= kOutOfFlow;
+    if (p.writingMode != WritingMode::HorizontalTb) found |= kVertical;
   }
   for (const auto& child : children) {
     if (child) found |= child->FeaturesBelow() & ~kKnown;

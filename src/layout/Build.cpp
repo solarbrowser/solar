@@ -763,6 +763,8 @@ class Builder {
     if (found == lc_.tree.boxesOf.end() || found->second.size() != 1) return nullptr;
     Box* old = found->second[0];
     if (old->volatileSubtree || old->node != element || !old->parent || old->kind == Box::Kind::LineBreak) return nullptr;
+    // (A box taken out of the flow is taken over only where it is placed from what it is placed by alone: not with anchors, nor where PlacedFromInputsAlone says no.)
+    if (old->style->IsOutOfFlow() && (NeedsAnchors(*old->style) || !PlacedFromInputsAlone(*old))) return nullptr;
     // A box that block-in-inline splitting took out of the box of its parent is not taken over: where it stands is not where the elements put it.
     {
       const Box* holder = old->parent;
@@ -1019,7 +1021,7 @@ class Builder {
       }
     }
     // (A box taken out of the flow is placed by what is around it, by an anchor among it: it is made again each time, as what it is placed by may have changed.)
-    if (!recomputed && !flat && style->display != Display::Contents && !style->IsOutOfFlow()) {
+    if (!recomputed && !flat && style->display != Display::Contents && (!style->IsOutOfFlow() || !NeedsAnchors(*style))) {
       if (std::unique_ptr<Box> old = TakeOld(parent, element)) {
         ++g_reused;
         parent.AddChild(std::move(old));

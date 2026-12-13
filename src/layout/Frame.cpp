@@ -163,7 +163,7 @@ void ConvertThroughInline(Box& inlineBox, WritingMode mode, double fw, double fh
       ConvertSelf(*c, mode, fw, fh);
       c->ownWidth = ow;
       c->ownHeight = oh;
-      ConvertContents(*c);
+      if (!(c->hitSerial == static_cast<uint32_t>(g_convertSerial) && c->converted)) ConvertContents(*c);
     }
   }
 }
