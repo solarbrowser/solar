@@ -89,7 +89,42 @@ const ElementAtoms& AtomsOf(const dom::Element* element) {
   return atoms;
 }
 
-CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector) {
+bool PureSelector(const css::ComplexSelector& selector) {
+  for (const css::Combinator combinator : selector.combinators) {
+    if (combinator != css::Combinator::Descendant && combinator != css::Combinator::Child) return false;
+  }
+  const auto pureList = [](const std::shared_ptr<std::vector<css::ComplexSelector>>& list) {
+    if (!list) return false;
+    for (const css::ComplexSelector& each : *list) {
+      if (each.relative || !PureSelector(each)) return false;
+    }
+    return true;
+  };
+  for (const css::CompoundSelector& compound : selector.compounds) {
+    for (const SimpleSelector& simple : compound.simples) {
+      switch (simple.kind) {
+        case SimpleSelector::Kind::Type:
+        case SimpleSelector::Kind::Universal:
+        case SimpleSelector::Kind::Class:
+        case SimpleSelector::Kind::Id:
+        case SimpleSelector::Kind::Attribute:
+        case SimpleSelector::Kind::Heading:
+          break;
+        case SimpleSelector::Kind::Not:
+        case SimpleSelector::Kind::Is:
+        case SimpleSelector::Kind::Where:
+        case SimpleSelector::Kind::Nesting:
+          if (!pureList(simple.list)) return false;
+          break;
+        default:
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector), pure_(PureSelector(selector)) {
   for (const css::CompoundSelector& compound : selector.compounds) {
     const auto begin = static_cast<uint16_t>(tests_.size());
     for (const SimpleSelector& simple : compound.simples) {

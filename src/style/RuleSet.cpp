@@ -7,6 +7,7 @@
 #include "solar/style/RuleSet.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -14,6 +15,13 @@
 #include "solar/css/Cssom.h"
 
 namespace solar::style {
+
+namespace {
+std::atomic<bool> g_anyStarting{false};
+}  // namespace
+
+bool RuleSet::AnyStarting() { return g_anyStarting.load(std::memory_order_relaxed); }
+
 
 namespace {
 
@@ -258,6 +266,7 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         break;
       }
       case css::RuleKind::StartingStyle: {
+        g_anyStarting.store(true, std::memory_order_relaxed);
         Place inside = place;
         inside.starting = true;
         Walk(rule->rules, inside, layers);
@@ -449,7 +458,7 @@ bool RuleSet::MayGiveContent(const dom::Element* element) const {
 }
 
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
-                    const AncestorFilter* above, bool starting) const {
+                    const AncestorFilter* above, bool starting, Notes* notes) const {
   const Matching matching(*this);
   const Index& index = index_[context.pseudoElement != nullptr];
   // The lists of the selectors the element may match, by what it is.
@@ -539,10 +548,21 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
     numbers.push_back(number);
     out.push_back({rule.rule, specificity, rule.layer, proximity});
   };
+  if (notes && !bare_.empty()) notes->other = true;
   for (const uint32_t at : candidates) {
     const Selector& selector = selectors_[at];
-    if (above && !selector.compiled->CanMatch(*above)) continue;
     const Rule& rule = rules_[selector.rule];
+    if (notes) {
+      if (rule.starting && !starting) continue;
+      if (rule.scope >= 0) notes->other = true;
+      else {
+        const bool yes = (!above || selector.compiled->CanMatch(*above)) && selector.compiled->Matches(element, context);
+        if (!selector.compiled->Pure()) notes->impure.push_back({at, yes});
+        if (yes && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
+        continue;
+      }
+    }
+    if (above && !selector.compiled->CanMatch(*above)) continue;
     if (rule.starting && !starting) continue;
     if (rule.scope < 0) {
       if (selector.compiled->Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);

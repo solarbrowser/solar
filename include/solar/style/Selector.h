@@ -66,12 +66,18 @@ struct Test {
   dom::Name lowered;                              // Type: the name as an HTML element of an HTML document has it
 };
 
+// See CompiledSelector::Pure.
+bool PureSelector(const css::ComplexSelector& selector);
+
 class CompiledSelector {
  public:
   explicit CompiledSelector(const css::ComplexSelector& selector);
   // As css::MatchesComplex answers.
   bool Matches(const dom::Element* element, const css::MatchContext& context) const;
   // False where the elements above lack something the selector needs of them.
+  // Whether what it answers for an element is settled by the names and attributes of the element and of those above it alone (no state, no siblings, no
+  // pseudo-class): two elements that are alike in those get the same answer from it.
+  bool Pure() const { return pure_; }
   bool CanMatch(const AncestorFilter& above) const {
     for (const uint32_t hash : needed_) {
       if (!hash) return true;
@@ -89,6 +95,7 @@ class CompiledSelector {
   std::vector<Test> tests_;
   std::vector<Compound> compounds_;
   bool endsInPseudoElement_ = false;
+  bool pure_ = false;
   uint32_t needed_[4] = {};  // of the elements above, the first that are 0 ends them
 };
 

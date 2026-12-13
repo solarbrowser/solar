@@ -3205,6 +3205,16 @@ style::Engine& DocumentEngine(dom::Element* element) {
     }
     if (!context.pseudoElement && HiddenByBlocker(const_cast<dom::Element*>(element), context)) add(hidden, Specificity{});
   };
+  sources.agentState = [](const dom::Element* element, std::vector<uint8_t>& out) {
+    static const UserAgentKeys keys;
+    const std::vector<UserAgentCompiled>& rules = CompiledUserAgent();
+    const MatchContext context;
+    for (const uint32_t at : keys.Candidates(element, false)) {
+      const style::CompiledSelector& selector = rules[at >> 8].selectors[at & 0xFF];
+      if (!selector.Pure()) out.push_back(selector.Matches(element, context));
+    }
+    out.push_back(HiddenByBlocker(const_cast<dom::Element*>(element), context) ? 2 : 3);
+  };
   sources.container = [document](dom::Element* element, const CssRule& rule, bool pseudoElement) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
     // (What the old engine notes where it meets a query: layout is brought up to date for the documents that have them, and again for those that asked.)

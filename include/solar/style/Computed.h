@@ -38,6 +38,9 @@ struct Won {
 // Whether a value has a container query unit in it.
 bool UsesContainerUnits(const Value& value);
 bool UsesContainerUnits(const css::ComponentValues& values);
+// Whether a value has a viewport unit (vw, svh, dvmin, ...): what is made of it changes with the window.
+bool UsesViewportUnits(const Value& value);
+bool UsesViewportUnits(const css::ComponentValues& values);
 // The size of the font a keyword of font-size stands for; negative for another word.
 double FontSizeKeyword(const std::string& word);
 // A computed box-shadow or text-shadow in its one form: the color first (the current one where none is given), then `lengths` lengths.
@@ -81,6 +84,8 @@ class ComputedStyle {
   bool AsksParent() const { return asksParent_; }
   // Whether it was made with the size of a container: found once, as it is made.
   bool Contained() const { return contained_; }
+  // Whether what is made of it can change with the size of the viewport: a viewport unit of its own, a var() under a custom that has one, or what animations give.
+  bool Viewported() const { return viewported_; }
   // What the animation engine made of the style once (the parameters of its transitions): kept with the style, which many elements share.
   mutable std::shared_ptr<const void> animationMemo;
   // What the painter read of the style as text (borders, corners, shadow, outline): kept with the style like the above, so that a list made again after a
@@ -123,6 +128,8 @@ class ComputedStyle {
   bool containerCustom_ = false;
   bool asksParent_ = false;
   bool contained_ = false;
+  bool viewportCustom_ = false;
+  bool viewported_ = false;
   bool hasLogical_ = false;
   mutable bool sizing_ = false;    // font-size is being worked out: what stands on it can not be asked for
   mutable bool coloring_ = false;  // color is: currentcolor in it is the color above

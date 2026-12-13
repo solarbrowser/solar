@@ -7,6 +7,9 @@
 #include "solar/style/Engine.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -51,6 +54,16 @@ bool SameOutside(const Environment& a, const Environment& b) {
          a.legend == b.legend;
 }
 
+// ... as it bears on the two styles: the size of the viewport only where one of them can tell it (a viewport unit, or what animations give).
+bool SameOutsideFor(const ComputedStyle& a, const Environment& now, bool viewported) {
+  const Environment& was = a.MadeIn();
+  if (viewported && (was.viewportWidth != now.viewportWidth || was.viewportHeight != now.viewportHeight)) return false;
+  return was.containerWidth == now.containerWidth && was.containerHeight == now.containerHeight && was.containerVertical == now.containerVertical &&
+         was.registered == now.registered && was.prefersDark == now.prefersDark && was.metaScheme == now.metaScheme && was.legend == now.legend;
+}
+
+bool SameOutside(const ComputedStyle& a, const ComputedStyle& b) { return SameOutsideFor(a, b.MadeIn(), a.Viewported() || b.Viewported()); }
+
 bool SameValue(const Value& a, const Value& b) {
   return a.kind == b.kind && a.unit == b.unit && a.keyword == b.keyword && a.rgba == b.rgba && a.number == b.number && a.tokens == b.tokens;
 }
@@ -86,20 +99,20 @@ bool SameCustoms(const ComputedStyle& a, const ComputedStyle& b) {
 
 // Whether what inherits from the one would be the same on the other (their own parents being alike).
 bool SameForChildren(const ComputedStyle& a, const ComputedStyle& b) {
-  return SameOutside(a.MadeIn(), b.MadeIn()) && SameCustoms(a, b) &&
+  return SameOutside(a, b) && SameCustoms(a, b) &&
          AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared); }) &&
          AlikeForChildren(a.FromAnimations(), b.FromAnimations(), [](const Animated& x, const Animated& y) { return SameValue(x.value, y.value); });
 }
 
 // ... and for the style without what animations give.
 bool SameStillForChildren(const ComputedStyle& a, const ComputedStyle& b) {
-  return SameOutside(a.MadeIn(), b.MadeIn()) && SameCustoms(a, b) &&
+  return SameOutside(a, b) && SameCustoms(a, b) &&
          AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared); });
 }
 
 // Whether the two are made of the same, but for the parent.
 bool SameMaking(const ComputedStyle& a, const ComputedStyle& b) {
-  return SameOutside(a.MadeIn(), b.MadeIn()) &&
+  return SameOutside(a, b) &&
          std::equal(a.Winners().begin(), a.Winners().end(), b.Winners().begin(), b.Winners().end(),
                     [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared) && !x.precedence.Beats(y.precedence) && !y.precedence.Beats(x.precedence); }) &&
          SameCustoms(a, b);
@@ -265,21 +278,123 @@ const AncestorFilter& Engine::FilterAbove(const dom::Element* element) {
   return filters_.empty() ? nothing : filters_.back().second;
 }
 
+const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
+  const bool view = dom::InCommittedView();
+  if (identityClock_ != clock_ || identityView_ != view) {
+    identityOf_.clear();
+    identityClock_ = clock_;
+    identityView_ = view;
+  }
+  if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
+  const dom::Node* up = dom::ParentOf(element);
+  const Identity* parent = nullptr;
+  bool inDocument = false;
+  if (up && up->IsDocument()) inDocument = true;
+  else if (up && up->IsElement()) {
+    parent = IdentityOf(static_cast<const dom::Element*>(up));
+    inDocument = parent->inDocument;
+  }
+  static std::string text;
+  text.clear();
+  text.append(element->namespaceUri.str()).push_back('\x1f');
+  text.append(element->localName.str()).push_back('\x1e');
+  for (const dom::Attr* attribute : element->AttributesInView()) {
+    text.append(attribute->namespaceUri.str()).push_back('\x1f');
+    text.append(attribute->localName.str()).push_back('\x1f');
+    text.append(attribute->Value()).push_back('\x1e');
+  }
+  size_t hash = std::hash<std::string_view>()(text) ^ (std::hash<const void*>()(parent) * 1099511628211ull) ^ inDocument;
+  std::vector<std::unique_ptr<Identity>>& bucket = identities_[hash];
+  const Identity* found = nullptr;
+  for (const std::unique_ptr<Identity>& each : bucket) {
+    if (each->parent == parent && each->inDocument == inDocument && each->text == text) {
+      found = each.get();
+      break;
+    }
+  }
+  if (!found) {
+    bucket.push_back(std::make_unique<Identity>(Identity{parent, hash, inDocument, text}));
+    found = bucket.back().get();
+    ++identityCount_;
+  }
+  identityOf_.emplace(element, found);
+  return found;
+}
+
+void Engine::SharingFresh() {
+  Outside();
+  const bool view = dom::InCommittedView();
+  // (What was matched holds for the rules, the window and the view it was matched in; and no more of it is kept than a page's worth.)
+  if (sharingVersion_ == version_ && sharingOutside_ == outsideNumber_ && sharingView_ == view && sharing_.size() < 16384 && identityCount_ < 65536) return;
+  sharing_.clear();
+  if (identityCount_ >= 65536 || sharingView_ != view) {
+    identityOf_.clear();
+    identityClock_ = 0;
+    identities_.clear();
+    identityCount_ = 0;
+  }
+  sharingVersion_ = version_;
+  sharingOutside_ = outsideNumber_;
+  sharingView_ = view;
+}
+
 std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
   ++matches;
   css::MatchContext matching = context;
   matchedInView_ = matchedInView_ || dom::InCommittedView();
   matching.quirks = sources_.quirks;
+  // Whether it can be one of the elements that are alike (see Identity): matched for itself, in the document's tree, with nothing from a shadow tree.
+  static const bool noSharing = std::getenv("SOLAR_NO_STYLE_SHARING") != nullptr;
+  const Identity* identity = nullptr;
+  const RuleSet* documentSet = nullptr;
+  size_t sharingKey = 0;
+  if (!noSharing && !context.pseudoElement && !context.scope && !context.host && !starting && sources_.agentState && element->nodeDocument && !element->ShadowRootInView() &&
+      !dom::AssignedSlotOf(element) && element->AnimatedValuesInView().empty()) {
+    SharingFresh();
+    identity = IdentityOf(element);
+    if (!identity->inDocument) identity = nullptr;
+  }
+  static std::vector<uint8_t> agentNow;
+  if (identity) {
+    documentSet = Rules(element->nodeDocument, false);
+    sharingKey = identity->hash ^ (std::hash<const void*>()(parent.get()) * 31);
+    const auto range = sharing_.equal_range(sharingKey);
+    bool agentAsked = false;
+    for (auto it = range.first; it != range.second; ++it) {
+      const SharedMatch& kept = it->second;
+      if (kept.identity != identity || kept.parent != parent || kept.rules != documentSet) continue;
+      bool same = true;
+      for (const auto& [selector, yes] : kept.impure) {
+        if (documentSet->SelectorMatches(selector, element, matching) != yes) {
+          same = false;
+          break;
+        }
+      }
+      if (!same) continue;
+      if (!agentAsked) {
+        agentNow.clear();
+        sources_.agentState(element, agentNow);
+        agentAsked = true;
+      }
+      if (agentNow != kept.agent) continue;
+      ++sharedHits;
+      return kept.style;
+    }
+    ++sharedMisses;
+  }
   std::vector<MatchedRule> rules;
+  RuleSet::Notes notes;
   // (A copy: a container's question can come back here while the rules are gone through.)
   const AncestorFilter above = FilterAbove(element);
+  bool askedHere = false;
   MatchTrees(
       element, matching, [&](dom::Node* tree, bool host) { return Rules(tree, host); },
       [&](const css::CssRule& rule) {
         if (askedContainers) *askedContainers = true;
+        askedHere = true;
         return sources_.container(element, rule, context.pseudoElement != nullptr);
       },
-      rules, &above, starting);
+      rules, &above, starting, identity ? &notes : nullptr);
 
   // (The cascade is one for all: it is as large as the list of properties.)
   static Cascade cascade;
@@ -336,7 +451,20 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
     if (declared) custom.push_back(*declared);
   });
   std::sort(custom.begin(), custom.end(), [](const CustomDeclared& a, const CustomDeclared& b) { return a.name < b.name; });
-  return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string(), askedContainers);
+  if (!identity) return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string(), askedContainers);
+  bool askedMaking = false;
+  std::shared_ptr<const ComputedStyle> made = Make(element, std::move(winners), std::move(custom), parent, std::string(), &askedMaking);
+  if (askedMaking && askedContainers) *askedContainers = true;
+  // (What asked a container, or an @scope, or moves, is the element's own.)
+  if (!askedHere && !askedMaking && !notes.other && !made->Moving() && documentSet == Rules(element->nodeDocument, false)) {
+    SharedMatch kept{identity, std::move(parent), made, documentSet, std::move(notes.impure), {}};
+    sources_.agentState(element, kept.agent);
+    size_t same = 0;
+    const auto range = sharing_.equal_range(sharingKey);
+    for (auto it = range.first; it != range.second; ++it) same += it->second.identity == identity;
+    if (same < 4) sharing_.emplace(sharingKey, std::move(kept));
+  }
+  return made;
 }
 
 std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked) {
@@ -473,11 +601,12 @@ uint64_t Engine::Ensure(dom::Element* element) {
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
     Outside();
-    bool again = slot->animations != animations || parentCounts || slot->outside != outsideNumber_;
+    bool again = slot->animations != animations || parentCounts;
     bool asked = false;
-    if (!again && slot->computed->Contained()) {
+    // (A window of another size makes again only the styles that can tell it: most have no viewport unit, and are kept as they are.)
+    if (!again && (slot->outside != outsideNumber_ || slot->computed->Contained())) {
       const Environment now = OutsideOf(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent.get(), false, &asked);
-      again = !SameOutside(slot->computed->MadeIn(), now);
+      again = !SameOutsideFor(*slot->computed, now, slot->computed->Viewported());
     }
     if (again) {
       std::shared_ptr<const ComputedStyle> made = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string(), &asked);
