@@ -108,6 +108,53 @@ std::unordered_map<const dom::Element*, Compared>& ComparedValues() {
   return compared;
 }
 
+// What a first look (see FirstLook) keeps of an element: the hash of each property, as the comparison has them, and what each was seen at. One copy for all the elements that
+// look alike, and kept for an element as only that copy until something asks about the element: written out in full then (an element held two tables and a block of rare
+// fields for it, a kilobyte and more; the thousands of elements of a page with a transition on them were 19 MB of it).
+struct FirstLookData {
+  std::shared_ptr<const void> params;  // (kept: the key has its address)
+  std::unordered_map<std::string, uint64_t> hashes;
+  std::map<std::string, std::string> seen;
+};
+struct PendingLook {
+  uint64_t serial = 0;
+  std::string pseudo;
+  std::shared_ptr<const void> params;
+  std::shared_ptr<const FirstLookData> data;
+};
+std::unordered_map<const dom::Element*, PendingLook>& PendingLooks() {
+  static std::unordered_map<const dom::Element*, PendingLook> pending;
+  return pending;
+}
+
+// What a first look keeps, written to where it is read.
+void WriteLook(dom::Element* element, const std::string& pseudo, const std::shared_ptr<const void>& params, std::unordered_map<std::string, uint64_t> hashes,
+               const std::map<std::string, std::string>& seen) {
+  auto& compared = ComparedValues();
+  if (compared.size() > 20000) compared.clear();
+  Compared& kept = compared[element];
+  if (kept.serial != element->serial) kept = {element->serial, {}, {}, {}};
+  kept.lastParams[pseudo] = params;
+  kept.handed[pseudo] = params;
+  kept.pseudos[pseudo] = std::move(hashes);
+  if (!seen.empty()) {
+    auto& mine = element->MakeRare().transitionSeen[pseudo];
+    for (const auto& [name, text] : seen) mine[name] = text;
+  }
+}
+
+// The first look at an element, written out before anything about the element is read or changed.
+void Settle(dom::Element* element) {
+  auto& pending = PendingLooks();
+  if (pending.empty()) return;
+  const auto found = pending.find(element);
+  if (found == pending.end()) return;
+  PendingLook look = std::move(found->second);
+  pending.erase(found);
+  if (look.serial != element->serial) return;  // (another element, where one that is gone was)
+  WriteLook(element, look.pseudo, look.params, look.data->hashes, look.data->seen);
+}
+
 uint64_t HashOfValue(const style::Value& value) {
   uint64_t h = 14695981039346656037ull;
   const auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
@@ -136,6 +183,7 @@ uint64_t HashOfValue(const style::Value& value) {
 Value Changed(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
   if (!element || args.size() < 2) return qe::Null();
+  Settle(element);
   const std::string pseudo = StringArg(ctx, args, 1);
   auto& compared = ComparedValues();
   if (args.size() < 3 || !qe::IsObject(args[2])) {
@@ -185,6 +233,7 @@ Value Changed(Context& ctx, Value, qe::Args args, Value) {
 // __solarAnimSeen(element, pseudo, property): the value the property was seen at, or undefined.
 Value Seen(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) Settle(element);
   if (!element || args.size() < 3 || !element->rare) return qe::Undefined();
   const auto& seen = element->rare->transitionSeen;
   const auto byPseudo = seen.find(StringArg(ctx, args, 1));
@@ -196,12 +245,14 @@ Value Seen(Context& ctx, Value, qe::Args args, Value) {
 Value SeenSet(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
   if (!element || args.size() < 4) return qe::Undefined();
+  Settle(element);
   element->MakeRare().transitionSeen[StringArg(ctx, args, 1)][StringArg(ctx, args, 2)] = StringArg(ctx, args, 3);
   return qe::Undefined();
 }
 // __solarAnimSeenKeep(element, pseudo, properties): what was seen of the properties not named is let go.
 Value SeenKeep(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) Settle(element);
   if (!element || args.size() < 3 || !element->rare || !qe::IsObject(args[2])) return qe::Undefined();
   auto& seen = element->rare->transitionSeen;
   const auto byPseudo = seen.find(StringArg(ctx, args, 1));
@@ -416,6 +467,7 @@ std::optional<bool> HasBox(dom::Element* element) {
 bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, const style::ComputedStyle& style, const std::shared_ptr<const IdleParams>& params) {
   static const bool oldEngine = std::getenv("SOLAR_STYLE_OLD") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
   if (oldEngine || style::RuleSet::AnyStarting() || params->hasCustom) return false;
+  Settle(element);
   if (element->rare) {
     const auto read = element->rare->lastRead.find(pseudo);
     if (read != element->rare->lastRead.end() && !read->second.empty()) return false;
@@ -434,24 +486,42 @@ bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, c
     hashes.emplace(name, value ? HashOfValue(*value) : std::hash<std::string>()(after));
     if (!after.empty()) seen.emplace(name, after);
   }
-  auto& compared = ComparedValues();
-  if (compared.size() > 20000) compared.clear();
-  Compared& kept = compared[element];
-  if (kept.serial != element->serial) kept = {element->serial, {}, {}, {}};
-  kept.lastParams[pseudo] = params;
-  kept.handed[pseudo] = params;
-  kept.pseudos[pseudo] = std::move(hashes);
-  if (!seen.empty()) {
-    auto& mine = element->MakeRare().transitionSeen[pseudo];
-    for (auto& [name, text] : seen) mine[name] = std::move(text);
+  static const bool eager = std::getenv("SOLAR_ANIM_EAGER_LOOK") != nullptr;
+  if (eager) {
+    WriteLook(element, pseudo, params, std::move(hashes), std::map<std::string, std::string>(seen.begin(), seen.end()));
+    return true;
   }
+  // (Alike are one: the parameters, and each property with its hash and what it was seen at, in the order of the parameters.)
+  std::string key(reinterpret_cast<const char*>(&params), sizeof params);
+  for (const style::PropertyId id : params->names) {
+    const std::string& name = style::Definition(id).name;
+    const auto hash = hashes.find(name);
+    if (hash == hashes.end()) continue;
+    const auto text = seen.find(name);
+    key.append(name).push_back('\x1f');
+    key.append(reinterpret_cast<const char*>(&hash->second), sizeof hash->second);
+    if (text != seen.end()) key.push_back('\x1d'), key.append(text->second);
+    key.push_back('\x1e');
+  }
+  static std::unordered_map<std::string, std::shared_ptr<const FirstLookData>> interned;
+  if (interned.size() > 4096) interned.clear();
+  std::shared_ptr<const FirstLookData>& data = interned[key];
+  if (!data) data = std::make_shared<const FirstLookData>(FirstLookData{params, std::move(hashes), std::map<std::string, std::string>(seen.begin(), seen.end())});
+  // (An element that dies takes its first look with it: another may come to its address.)
+  if (!dom::g_elementGone) dom::g_elementGone = [](const void* gone) {
+    auto& pending = PendingLooks();
+    if (!pending.empty()) pending.erase(static_cast<const dom::Element*>(gone));
+  };
+  PendingLooks()[element] = {element->serial, pseudo, params, data};
   return true;
 }
+
 
 Value TransitionsIdle(Context& ctx, Value, qe::Args args, Value) {
   static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr;
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
   if (off || !element || args.size() < 2) return qe::FromBool(false);
+  Settle(element);
   // (An element that is not in the document has no transitions.)
   if (!dom::ShadowIncludingRoot(element)->IsDocument()) return qe::FromBool(true);
   const std::string pseudo = StringArg(ctx, args, 1);
@@ -732,6 +802,7 @@ Value Starting(Context& ctx, Value, qe::Args args, Value) {
 // __solarAnimForget(element): what script read of the element is not what it changes from any more (it has left the document).
 Value Forget(Context&, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) PendingLooks().erase(element);
   if (element && element->rare) {
     element->rare->lastRead.clear();
     element->rare->transitionSeen.clear();
