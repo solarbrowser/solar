@@ -829,25 +829,30 @@ struct Walked {
 void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level) {
   const bool forced = all || level;
   static const bool everything = std::getenv("SOLAR_ALL_ANIM_CANDIDATES") != nullptr;
-  static std::unordered_map<const dom::Element*, Walked> walked;
-  if (walked.size() > 200000) walked.clear();
+  // What is kept of each element, in one table: the walk, its styles' ask and what was given (three tables were three looks for each element of a page at every flush).
+  struct Seen {
+    uint64_t epoch = 0;
+    int mask = 0;
+  };
+  struct Record {
+    Walked walked;
+    Seen seen[2];          // without pseudos, with them
+    uint64_t delivered[2] = {0, 0};
+  };
+  static std::unordered_map<const dom::Element*, Record> records;
+  if (records.size() > 200000) records.clear();
   for (dom::Node* child = node->firstChild; child; child = child->nextSibling) {
     if (!child->IsElement()) continue;
     dom::Element* element = static_cast<dom::Element*>(child);
     const dom::Element::Versions versions = element->VersionsInView();
-    Walked& record = walked[element];
+    Record& entry = records[element];
+    Walked& record = entry.walked;
     const uint64_t stampHere = stamp * 2 + (pseudos ? 1 : 0);
     if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && !element->Shadow()) continue;
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
-    struct Seen {
-      uint64_t epoch = 0;
-      int mask = 0;
-    };
-    static std::unordered_map<const dom::Element*, std::pair<Seen, Seen>> seen;
-    if (seen.size() > 200000) seen.clear();
     const uint64_t epoch = StyleEpochOf(element);
-    Seen& slot = pseudos ? seen[element].second : seen[element].first;
+    Seen& slot = entry.seen[pseudos ? 1 : 0];
     int mask;
     if (epoch != 0 && slot.epoch == epoch) {
       mask = slot.mask;
@@ -858,9 +863,7 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     if (mask) {
       // (Only what is new, or made again since it was last given: what asks for animations or transitions and has the same style as when it was given has nothing to start, and the ones that
       // have some are kept by the script. Every flush gave back the hundreds of elements of a page that have a transition, and the script looked at each.)
-      static std::unordered_map<const dom::Element*, std::pair<uint64_t, uint64_t>> delivered;
-      if (delivered.size() > 200000) delivered.clear();
-      uint64_t& last = pseudos ? delivered[element].second : delivered[element].first;
+      uint64_t& last = entry.delivered[pseudos ? 1 : 0];
       if (epoch == 0 || last != epoch || everything) {
         const bool first = last == 0;
         last = epoch;
