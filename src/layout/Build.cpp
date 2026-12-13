@@ -903,8 +903,11 @@ class Builder {
     want.children = reuse_.structural ? ev.children : 0;
     want.parentChildren = reuse_.structural && parentElement ? pv.children : 0;
     want.parentChildAttr = reuse_.sibling && parentElement ? pv.childAttr : 0;
-    want.epoch = reuse_.allowed ? static_cast<uint32_t>(css::StyleEpochOf(element)) : 0;
-    want.structEpoch = reuse_.allowed ? static_cast<uint32_t>(css::StructEpochOf(element)) : 0;
+    if (reuse_.allowed) {
+      uint64_t structEpoch = 0;
+      want.epoch = static_cast<uint32_t>(css::StyleEpochsOf(element, structEpoch));
+      want.structEpoch = static_cast<uint32_t>(structEpoch);
+    }
     const dom::Element::LayoutStamp& have = element->layoutStamp;
     if (attrChanged) {
       // (What is read of the style of what is under the element is the language it is in: other attributes than lang change nothing of it.)

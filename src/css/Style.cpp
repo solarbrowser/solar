@@ -5391,6 +5391,14 @@ uint64_t StyleEpochOf(dom::Element* element) {
   return EntryOf(element).epoch;
 }
 
+uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch) {
+  if (NewEngine() && InDocumentTree(element)) return structEpoch = DocumentEngine(element).EpochOf(element);
+  StyleOf(element);
+  const auto& entry = EntryOf(element);
+  structEpoch = entry.structEpoch;
+  return entry.epoch;
+}
+
 uint64_t StructEpochOf(dom::Element* element) {
   if (NewEngine() && InDocumentTree(element)) return DocumentEngine(element).EpochOf(element);
   StyleOf(element);
