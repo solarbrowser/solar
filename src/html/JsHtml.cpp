@@ -1292,10 +1292,11 @@ const char* const kWindowScript = R"JS(
       const doc = getDocument();
       // (The page wraps these to see who calls them, and this looking is the browser's own: the ones there were before the page's scripts are used.)
       // (They are taken when every script of the program is in place, which is after this one.)
-      let findOne, findAll, makeWalker, step, boxOf, Watcher, watch, unwatch;
+      let findOne, findAll, makeWalker, step, boxOf, Watcher, watch, unwatch, largestNative;
       Object.defineProperty(globalThis, "__solarTakePaintTools", { value: () => {
         findOne = Element.prototype.querySelector; findAll = Element.prototype.querySelectorAll; makeWalker = Document.prototype.createTreeWalker; step = TreeWalker.prototype.nextNode; boxOf = Element.prototype.getBoundingClientRect;
         Watcher = globalThis.MutationObserver; watch = Watcher && Watcher.prototype.observe; unwatch = Watcher && Watcher.prototype.disconnect;
+        largestNative = globalThis.__solarLargestContent; delete globalThis.__solarLargestContent;
       }, configurable: true });
       const hasContent = () => {
         const body = doc.body;
@@ -1315,6 +1316,10 @@ const char* const kWindowScript = R"JS(
         let best = null, area = 0;
         const body = doc.body;
         if (!body) return null;
+        if (largestNative) {
+          const found = largestNative(body, innerWidth, innerHeight);
+          return found ? { element: found[0], size: found[1] } : null;
+        }
         for (const element of findAll.call(body, "img, video, svg, canvas, h1, h2, h3, p, a, li, td, span, div")) {
           if (element.children.length && !/^(IMG|VIDEO|SVG|CANVAS)$/i.test(element.tagName)) continue;
           if (!/^(IMG|VIDEO|SVG|CANVAS)$/i.test(element.tagName) && !element.textContent.trim()) continue;
@@ -2099,6 +2104,25 @@ __solarLazy("typedom", [
 delete globalThis.__solarLazy;
 )JS";
 
+// The browser's own scripts are the same text in every window: they are parsed once more for the thread, and each window after runs what was parsed, with functions of its own (a page with five
+// frames parsed the megabyte and a half of them six times, which was most of the time and memory of a frame). The text is held once, and given to the environment that keeps what it compiled.
+template <typename Host>
+qe::EvaluateResult EvaluateBuiltin(Host& host, std::string_view source, const std::string& filename) {
+  if constexpr (std::is_same_v<Host, qe::Realm>) {
+    static const bool off = std::getenv("SOLAR_NO_BUILTIN_CACHE") != nullptr;
+    FrameEnvironment* environment = CurrentFrameEnvironment();
+    // (Only from the second window on: a page that never has a frame or a next page would keep the parse of them for nothing, a few megabytes.)
+    static std::unordered_map<std::string, int> runs;
+    if (environment && !off && ++runs[filename] > 1) {
+      static std::unordered_map<std::string, std::shared_ptr<const std::string>> texts;
+      std::shared_ptr<const std::string>& text = texts[filename];
+      if (!text || *text != source) text = std::make_shared<const std::string>(source);
+      if (std::shared_ptr<qe::Script> script = environment->CompileScript(filename, text)) return host.EvaluateScript(*script);
+    }
+  }
+  return host.Evaluate(source, filename);
+}
+
 template <typename Host>
 void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* realm, Object* reuseProxy) {
   // The parts of the browser that are written in script are not in a page's stack traces: a page sees its own functions, as in any browser. (Its own scripts
@@ -2153,30 +2177,30 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     put("__SOLAR_USER_AGENT__", agent);
     put("__SOLAR_APP_VERSION__", agent.rfind("Mozilla/", 0) == 0 ? agent.substr(8) : agent);
     put("__SOLAR_PLATFORM__", net::NavigatorPlatform());
-    host.Evaluate(script, "window.js");
+    EvaluateBuiltin(host, script, "window.js");
   }
-  host.Evaluate(kEventHandlerScript, "handlers.js");
+  EvaluateBuiltin(host, kEventHandlerScript, "handlers.js");
   qe::DefineAccessor(qe::Get(ctx, qe::Get(ctx, qe::FromObject(ctx.get_global_object()), "Document"), "prototype").as_object(), "referrer", DocumentReferrer, nullptr);
-  { const auto platform = host.Evaluate(kPlatformScript, "platform.js"); if (!platform.ok) std::fprintf(stderr, "platform.js: %s\n", platform.error.c_str()); }
+  { const auto platform = EvaluateBuiltin(host, kPlatformScript, "platform.js"); if (!platform.ok) std::fprintf(stderr, "platform.js: %s\n", platform.error.c_str()); }
   // SOLAR_PRELUDE=file runs a script of the developer's before anything of the page's, for looking into what a site does.
   if (const char* prelude = std::getenv("SOLAR_PRELUDE")) {
     std::ifstream in(prelude, std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     host.Evaluate(text, "prelude.js");
   }
-  { const auto stubs = host.Evaluate(kStubScript, "stubs.js"); if (!stubs.ok) std::fprintf(stderr, "stubs.js: %s\n", stubs.error.c_str()); }
-  { const auto reflect = host.Evaluate(ReflectScript(), "reflect.js"); if (!reflect.ok) std::fprintf(stderr, "reflect.js: %s\n", reflect.error.c_str()); }
-  { const auto forms = host.Evaluate(FormScript(), "forms.js"); if (!forms.ok) std::fprintf(stderr, "forms.js: %s\n", forms.error.c_str()); }
+  { const auto stubs = EvaluateBuiltin(host, kStubScript, "stubs.js"); if (!stubs.ok) std::fprintf(stderr, "stubs.js: %s\n", stubs.error.c_str()); }
+  { const auto reflect = EvaluateBuiltin(host, ReflectScript(), "reflect.js"); if (!reflect.ok) std::fprintf(stderr, "reflect.js: %s\n", reflect.error.c_str()); }
+  { const auto forms = EvaluateBuiltin(host, FormScript(), "forms.js"); if (!forms.ok) std::fprintf(stderr, "forms.js: %s\n", forms.error.c_str()); }
   std::string xhr;
   for (const char* const* piece = web::kScriptXhr; *piece; ++piece) xhr += *piece;
-  const auto xhrResult = host.Evaluate(xhr, "xhr.js");
+  const auto xhrResult = EvaluateBuiltin(host, xhr, "xhr.js");
   if (!xhrResult.ok) std::fprintf(stderr, "xhr.js: %s\n", xhrResult.error.c_str());
   // The Typed OM is written in script, over the CSS interfaces. The first piece is the geometry (DOMRect, DOMMatrix...), which getBoundingClientRect gives and so is made at once; the rest is
   // made when the page first touches it (a realm of a Runtime has no way to do that, and has it at once).
   {
     std::string geometry;
     for (const char* const* piece = web::kScriptTypedOmGeometry; *piece; ++piece) geometry += *piece;
-    const auto geometryResult = host.Evaluate(geometry, "typedom-geometry.js");
+    const auto geometryResult = EvaluateBuiltin(host, geometry, "typedom-geometry.js");
     if (!geometryResult.ok) std::fprintf(stderr, "typedom-geometry.js: %s\n", geometryResult.error.c_str());
     std::string typedOm;
     for (const char* const* piece = web::kScriptTypedOm; *piece; ++piece) typedOm += *piece;
@@ -2185,11 +2209,11 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
       LazySources()["typedom"] = std::move(typedOm);
       qe::DefineGlobalFunction(ctx, "__solarLazySource", LazySource, 1);
       qe::DefineGlobalFunction(ctx, "__solarLazyDone", LazyDone, 0);
-      host.Evaluate(kLazyScript, "lazy.js");
-      const auto lazyResult = host.Evaluate(kTypedOmLazySpec, "typedom-lazy.js");
+      EvaluateBuiltin(host, kLazyScript, "lazy.js");
+      const auto lazyResult = EvaluateBuiltin(host, kTypedOmLazySpec, "typedom-lazy.js");
       if (!lazyResult.ok) std::fprintf(stderr, "typedom-lazy.js: %s\n", lazyResult.error.c_str());
     } else {
-      const auto typedOmResult = host.Evaluate(typedOm, "typedom.js");
+      const auto typedOmResult = EvaluateBuiltin(host, typedOm, "typedom.js");
       if (!typedOmResult.ok) std::fprintf(stderr, "typedom.js: %s\n", typedOmResult.error.c_str());
     }
   }
@@ -2197,21 +2221,21 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   layout::InstallLayoutNatives(ctx);
   std::string geometry;
   for (const char* const* piece = web::kScriptLayout; *piece; ++piece) geometry += *piece;
-  const auto geometryResult = host.Evaluate(geometry, "layout.js");
+  const auto geometryResult = EvaluateBuiltin(host, geometry, "layout.js");
   if (!geometryResult.ok) std::fprintf(stderr, "layout.js: %s\n", geometryResult.error.c_str());
   // And the font loading API.
   std::string fontLoading;
   for (const char* const* piece = web::kScriptFontLoading; *piece; ++piece) fontLoading += *piece;
-  const auto fontLoadingResult = host.Evaluate(fontLoading, "fontloading.js");
+  const auto fontLoadingResult = EvaluateBuiltin(host, fontLoading, "fontloading.js");
   if (!fontLoadingResult.ok) std::fprintf(stderr, "fontloading.js: %s\n", fontLoadingResult.error.c_str());
   // And Web Animations.
   std::string animations;
   for (const char* const* piece = web::kScriptAnimations; *piece; ++piece) animations += *piece;
-  const auto animationsResult = host.Evaluate(animations, "animations.js");
+  const auto animationsResult = EvaluateBuiltin(host, animations, "animations.js");
   if (!animationsResult.ok) std::fprintf(stderr, "animations.js: %s\n", animationsResult.error.c_str());
   // And the Web APIs of src/web-api that are written in script.
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);  // (for these too: forms.js took it away)
-  const auto webApiResult = host.Evaluate(webapi::Script(), "web-api.js");
+  const auto webApiResult = EvaluateBuiltin(host, webapi::Script(), "web-api.js");
   if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
   host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper; globalThis.__solarTakePaintTools?.(); delete globalThis.__solarTakePaintTools;", "web-api.js");  // (each of the program's scripts has taken it by now)
   host.Evaluate(kHideEngineGlobalsScript, "web-api.js");

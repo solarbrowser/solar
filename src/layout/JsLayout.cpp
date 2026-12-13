@@ -5,6 +5,7 @@
  */
 
 // The natives under the geometry APIs of elements (getBoundingClientRect, offsetWidth, clientWidth...), which are written in script over them.
+#include <array>
 #include <cmath>
 #include <iostream>
 
@@ -129,6 +130,78 @@ Value ClientRectsNative(Context& ctx, Value, qe::Args args, Value) {
     qe::ArrayPush(ctx, out, qe::FromNumber(r.width));
     qe::ArrayPush(ctx, out, qe::FromNumber(r.height));
   }
+  return out;
+}
+
+// Whether a text has something in it that String.prototype.trim keeps: a character that is not white space or a line end.
+bool HasVisibleText(std::string_view text) {
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      if (c != ' ' && (c < 0x09 || c > 0x0D)) return true;
+      ++i;
+      continue;
+    }
+    // (WTF-8: a lead byte and its continuation bytes.)
+    const size_t length = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+    uint32_t cp = c & (length == 2 ? 0x1F : length == 3 ? 0x0F : 0x07);
+    for (size_t k = 1; k < length && i + k < text.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+    const bool space = cp == 0xA0 || cp == 0xFEFF || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+    if (!space) return true;
+    i += length;
+  }
+  return false;
+}
+
+// __solarLargestContent(body, viewport width, viewport height): [element, area] of the element with the most of it in the viewport among those the Largest Contentful Paint looks at
+// (a picture, a video, an svg or a canvas, and the other elements of the list that hold text and no element), or null. In script this was, for each of the tens of thousands of
+// elements of a long page, a collection of its children, its text as a string and a rectangle object (a second, of a page that took two).
+Value LargestContent(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* body = ElementArg(args);
+  const double viewportWidth = args.size() > 1 ? qe::ToNumber(ctx, args[1]) : 0, viewportHeight = args.size() > 2 ? qe::ToNumber(ctx, args[2]) : 0;
+  Tree* tree = TreeFor(ctx, body);
+  if (!tree) return qe::Null();
+  static const std::array<std::string_view, 4> media = {"img", "video", "svg", "canvas"};
+  static const std::array<std::string_view, 9> texts = {"h1", "h2", "h3", "p", "a", "li", "td", "span", "div"};
+  dom::Element* best = nullptr;
+  double area = 0;
+  dom::Node* node = body->firstChild;
+  while (node) {
+    if (node->IsElement()) {
+      dom::Element* element = static_cast<dom::Element*>(node);
+      const std::string_view name = element->localName;
+      const bool isMedia = std::find(media.begin(), media.end(), name) != media.end();
+      if (isMedia || std::find(texts.begin(), texts.end(), name) != texts.end()) {
+        bool take = true;
+        if (!isMedia) {
+          bool hasText = false;
+          for (dom::Node* child = element->firstChild; child && take; child = child->nextSibling) {
+            if (child->IsElement()) take = false;
+            else if (!hasText && child->IsText()) hasText = HasVisibleText(static_cast<dom::CharacterData*>(child)->data);
+          }
+          take = take && hasText;
+        }
+        if (take) {
+          const std::vector<Rect> rects = ClientRects(*tree, element);
+          if (!rects.empty()) {
+            double l = rects[0].x, t = rects[0].y, r = rects[0].Right(), b = rects[0].Bottom();
+            for (const Rect& q : rects) { l = std::min(l, q.x); t = std::min(t, q.y); r = std::max(r, q.Right()); b = std::max(b, q.Bottom()); }
+            const double visible = std::max(0.0, std::min(r, viewportWidth) - std::max(l, 0.0)) * std::max(0.0, std::min(b, viewportHeight) - std::max(t, 0.0));
+            if (visible > area) { area = visible; best = element; }
+          }
+        }
+      }
+    }
+    // The next in tree order under the body.
+    if (node->firstChild) { node = node->firstChild; continue; }
+    while (node && node != body && !node->nextSibling) node = dom::ParentOf(node);
+    if (!node || node == body) break;
+    node = node->nextSibling;
+  }
+  if (!best) return qe::Null();
+  Value out = qe::NewArray(ctx);
+  qe::ArrayPush(ctx, out, dom::NodeValue(best));
+  qe::ArrayPush(ctx, out, qe::FromNumber(std::round(area)));
   return out;
 }
 
@@ -627,6 +700,7 @@ void InstallLayoutNatives(Context& ctx) {
     if (std::find(document->wheelBlockers.begin(), document->wheelBlockers.end(), element) == document->wheelBlockers.end() && document->wheelBlockers.size() < 256) document->wheelBlockers.push_back(element);
   };
   qe::DefineGlobalFunction(ctx, "__solarLayoutRects", ClientRectsNative, 1);
+  qe::DefineGlobalFunction(ctx, "__solarLargestContent", LargestContent, 3);
   qe::DefineGlobalFunction(ctx, "__solarLayoutOffsetParent", OffsetParent, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutScroll", Scroll, 4);
   qe::DefineGlobalFunction(ctx, "__solarLayoutElementsAt", ElementsAt, 2);

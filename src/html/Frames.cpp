@@ -1035,6 +1035,8 @@ void RequestReload(dom::Document* document) {
   else RequestNavigation(document, document->url, true);
 }
 
+FrameEnvironment* CurrentFrameEnvironment() { return g_environment; }
+
 void SetFrameEnvironment(FrameEnvironment* environment) {
   g_environment = environment;
   dom::SetDocumentBaseUriProvider(&DocumentBaseUrl);
