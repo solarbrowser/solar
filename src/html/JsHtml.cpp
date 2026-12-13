@@ -1443,10 +1443,14 @@ const char* const kWindowScript = R"JS(
   // What the animations do on a frame, before the callbacks run: update, finish the frame, and whether another is wanted.
   const animationFrame = { run: null, end: null, wants: null };
   const scheduleFrame = () => {
-    if (frameTimer === null && !frameBusy) frameTimer = ownTimeout(runFrame, 16);
+    if (frameBusy) frameAgain = true;
+    else if (frameTimer === null) frameTimer = ownTimeout(runFrame, 16);
   };
   const reportLater = (error) => ownTimeout(() => { throw error; }, 0);
   let frameBusy = false;
+  // (A frame asked for while one runs, by what its steps or the jobs between them started (a transition the page set at a transitionend), is the next one: it was dropped, and
+  // the page waited for a frame that never came, unless something else, such as the paint timing that looked at every frame, kept them coming.)
+  let frameAgain = false;
   // Other steps of "update the rendering" (layout's: the events of content-visibility: auto), which run before the animations.
   const frameSteps = [];
   const frameEndSteps = [];
@@ -1468,7 +1472,8 @@ const char* const kWindowScript = R"JS(
     // The rest of "update the rendering", after the callbacks: observers of size and intersection.
     for (const step of frameEndSteps) { try { step(now); } catch (error) { reportLater(error); } }
     // Whether another frame is wanted is seen at the time of this one: the animations are running or not as of it.
-    const more = frames.size > 0 || (animationFrame.wants && animationFrame.wants());
+    const more = frameAgain || frames.size > 0 || (animationFrame.wants && animationFrame.wants());
+    frameAgain = false;
     if (animationFrame.end) animationFrame.end();
     frameBusy = false;
     if (more) scheduleFrame();
