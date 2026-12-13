@@ -163,6 +163,9 @@ struct BoxStyle {
   int tabSize = 8;
   std::string color = "rgb(0, 0, 0)";
   std::string backgroundColor = "rgba(0, 0, 0, 0)";
+  bool backgroundImageNone = true, maskImageNone = true;  // (the painter skips reading the background and mask layers of the many boxes that have none)
+  // Whether something may be declared for the corners, the box's shadow or its outline (false: they are their initial values, which the painter need not read).
+  bool maybeRadius = false, maybeBoxShadow = false, maybeOutline = false;
   std::string fontFamily;
   std::string zIndex = "auto";
   std::string content = "normal";

@@ -1363,7 +1363,8 @@ dom::Document* DocumentOfRealm(Context& ctx) { return dom::AssociatedDocument(ct
 std::vector<Object*> ChildWindows(dom::Document* document) {
   std::vector<Object*> windows;
   if (!document) return windows;
-  for (dom::Element* iframe : IframesIn(document)) {
+  // (The kept list: window.length and window[i] asked for a walk of the whole page each time.)
+  for (dom::Element* iframe : IframesOfDocument(document)) {
     if (iframe->X().contentWindow) windows.push_back(iframe->X().contentWindow);
   }
   return windows;
@@ -1372,7 +1373,7 @@ std::vector<Object*> ChildWindows(dom::Document* document) {
 // (Declared in Frames.h; IframesIn is of this file.)
 dom::Document* MoverIn(dom::Document* document, uint32_t mover, int depth) {
   if (!document || depth > 8) return nullptr;
-  for (dom::Element* iframe : IframesIn(document)) {
+  for (dom::Element* iframe : IframesOfDocument(document)) {
     dom::Document* inner = iframe->X().contentDocument;
     if (!inner || inner->frameElement != iframe) continue;
     if (inner->historyMover == mover) return inner;

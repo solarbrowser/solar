@@ -484,6 +484,23 @@ void QueueAttributeRecord(Element* element, const std::string& name, const std::
   Queue(std::move(record));
 }
 
+bool WantsOldCharacterData(const Node* parent) {
+  if (!HasMutationObservers() || !parent) return false;
+  const Node* last = parent->lastChild;
+  if (last && last->Registrations()) {
+    for (const Registration& registration : *last->Registrations()) {
+      if (registration.options.characterData && registration.options.characterDataOldValue) return true;
+    }
+  }
+  for (const Node* n = parent; n; n = n->parentNode) {
+    if (!n->Registrations()) continue;
+    for (const Registration& registration : *n->Registrations()) {
+      if (registration.options.characterData && registration.options.characterDataOldValue && registration.options.subtree) return true;
+    }
+  }
+  return false;
+}
+
 void QueueCharacterDataRecord(Node* node, const std::string& oldValue, bool coalesce) {
   // (The old data is copied for a record only if an observer will want it: a text that grows by the piece, as the parser makes it, would be copied each time.)
   bool observed = false, wantsOld = false;

@@ -8,7 +8,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -82,6 +84,9 @@ struct Sources {
   std::function<void(Environment&)> environment;
   // Whether one of the user agent's rules for a pseudo-element of the element declares content.
   std::function<bool(const dom::Element*)> agentGivesContent;
+  // What of the user agent's answer for the element is not settled by the names and attributes of the element and those above it: what each such selector of
+  // the rules that may be for it came to, in order, and whether it is hidden. Two elements alike in those, and alike in this, have the same rules of the agent.
+  std::function<void(const dom::Element*, std::vector<uint8_t>& out)> agentState;
   // The size of the nearest size container of the element (or of the pseudo-element of it); false where there is none.
   std::function<bool(dom::Element*, bool pseudoElement, double& width, double& height, bool& vertical)> containerSize;
   // Another number whenever the rules, or what their conditions ask, may be others.
@@ -189,6 +194,40 @@ class Engine {
   bool allUncommitted_ = false;
   uint64_t committed_ = 0;  // the clock at the last commit
   bool matchedInView_ = false;  // something was matched from a committed view since then
+
+  // Elements that are alike match alike: the names and attributes of an element and of each element above it (`Identity`, one for all the elements that have
+  // the same, so that two are compared by their address), with the style of the parent, settle what every rule that is CompiledSelector::Pure says of it. What
+  // the others say is asked again of the element, and where it comes out the same as for the element that was matched, its style is the one made for that.
+  // (A page has the same few kinds of item many times over: a list of comments, of videos, of links. Each was matched against every rule that could be for it.)
+  struct Identity {
+    const Identity* parent;
+    size_t hash;
+    bool inDocument;  // its tree is the document's
+    // The names and attributes, as two hashes of their text made by two unrelated functions (128 bits: two that differ coming out the same is not a thing to
+    // plan for; the text itself was most of what a page's identities took, the attribute values of tens of thousands of elements over again).
+    uint64_t first, second;
+    const Identity* next;  // the next with the same hash
+  };
+  struct SharedMatch {
+    const Identity* identity;
+    std::shared_ptr<const ComputedStyle> parent, style;
+    const RuleSet* rules;
+    std::vector<std::pair<uint32_t, bool>> impure;
+    std::vector<uint8_t> agent;
+  };
+  const Identity* IdentityOf(const dom::Element* element);
+  void SharingFresh();
+  std::unordered_map<size_t, const Identity*> identities_;
+  std::deque<Identity> identityStore_;
+  size_t identityCount_ = 0;
+  std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock)
+  uint64_t identityClock_ = 0;
+  bool identityView_ = false;
+  std::unordered_multimap<size_t, SharedMatch> sharing_;
+  uint64_t sharingVersion_ = 0, sharingOutside_ = 0;
+  bool sharingView_ = false;
+ public:
+  uint64_t sharedHits = 0, sharedMisses = 0;
 };
 
 }  // namespace solar::style

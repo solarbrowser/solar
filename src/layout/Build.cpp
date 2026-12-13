@@ -330,9 +330,15 @@ std::pair<std::string, double> ChooseImageSource(const dom::Element* element) {
   return PickCandidate(std::move(candidates), sizes, hasSizes, environment);
 }
 
-bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
+bool ReplacedSize(dom::Element* element, Box& box) {
   const std::string& name = element->localName;
   const bool html = element->IsHtml();
+  // (The document's base address is asked only by the pictures, the inputs of a picture and the videos that need it, not by every element.)
+  std::optional<std::string> baseKept;
+  const auto baseOf = [&]() -> const std::string& {
+    if (!baseKept) baseKept = dom::DocumentBaseUri(element->nodeDocument);
+    return *baseKept;
+  };
   const bool svgRoot = element->namespaceUri == dom::kSvgNamespace && name == "svg" && !(dom::ParentOf(element) && dom::ParentOf(element)->IsElement() && static_cast<dom::Element*>(dom::ParentOf(element))->namespaceUri == dom::kSvgNamespace);
   if (!html && !svgRoot) return false;
   const auto attribute = [&](const char* attr) -> double {
@@ -375,13 +381,13 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
     const std::string& src = chosen.first;
     const double density = chosen.second > 0 ? chosen.second : 1;
     double w = -1, h = -1, ratio = 0;
-    if (!src.empty()) box.W().imageUrl = AbsoluteAddress(src, base);
+    if (!src.empty()) box.W().imageUrl = AbsoluteAddress(src, baseOf());
     if (!src.empty() && box.R().attrWidth > 0 && box.R().attrHeight > 0) {
       // A picture with both its sizes given is laid out by them: what it is is not waited for (and the page is not laid out again when it comes).
       box.W().naturalWidth = box.R().attrWidth;
       box.W().naturalHeight = box.R().attrHeight;
       box.W().naturalRatio = box.R().attrWidth / box.R().attrHeight;
-    } else if (!src.empty() && ImageMetricsOf(src, base, w, h, ratio)) {
+    } else if (!src.empty() && ImageMetricsOf(src, baseOf(), w, h, ratio)) {
       box.W().naturalWidth = w / density;
       box.W().naturalHeight = h / density;
       box.W().naturalRatio = ratio;
@@ -407,7 +413,7 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
     box.W().naturalRatio = name == "video" ? 0 : 2;
     if (name == "video") {
       if (const dom::Attr* poster = element->FindAttribute("poster")) {
-        if (!poster->Value().empty()) box.W().imageUrl = AbsoluteAddress(poster->Value(), base);
+        if (!poster->Value().empty()) box.W().imageUrl = AbsoluteAddress(poster->Value(), baseOf());
       }
       // A video that has its first pictures is as large as they are.
       if (auto player = media::SourceOf(element)) {
@@ -530,6 +536,21 @@ class Builder {
   bool langBelow_ = false;   // an element above has other attributes (or another parent) than it had: what is read of the styles under it (the language) may be another
   Tree* previous_ = nullptr;
   bool canReuse_ = false;
+  // Copies of a style that differ from it in one thing (a flex item's inline display made a block's, a positioned element's display): one for each style they are made from, not one
+  // for each box (a copy is over 2 KB, and the inline flex items of a comment page made 18,000 of them, 40 MB).
+  std::map<std::pair<const BoxStyle*, int>, std::pair<std::shared_ptr<const BoxStyle>, std::shared_ptr<const BoxStyle>>> derived_;
+  enum DerivedKind { kBlockified = 1, kOutOfFlow = 2, kGeneratedOutOfFlow = 3 };
+  template <typename Change>
+  std::shared_ptr<const BoxStyle> Derived(const std::shared_ptr<const BoxStyle>& source, DerivedKind kind, Change change) {
+    // (The source is kept with the copy: its address is not another style's while the copy is looked up by it.)
+    auto [slot, fresh] = derived_.try_emplace({source.get(), static_cast<int>(kind)});
+    if (fresh) {
+      auto copy = std::make_shared<BoxStyle>(*source);
+      change(*copy);
+      slot->second = {source, std::move(copy)};
+    }
+    return slot->second.second;
+  }
   static inline uint64_t g_serial = 0;
   const uint64_t serial_ = ++g_serial;
   uint64_t listEvents_ = 0;  // counted when a list item is numbered by those before it (not for what is around a list: it numbers its own items): see volatileEvents_
@@ -964,9 +985,7 @@ class Builder {
     if (style->display == Display::None) return;
     // Floating and positioning blockify a generated box as they do any (https://www.w3.org/TR/CSS22/visuren.html#dis-pos-flo).
     if ((style->IsOutOfFlow() || style->IsFloating()) && (style->display == Display::Inline || style->display == Display::InlineBlock)) {
-      auto changed = std::make_shared<BoxStyle>(*style);
-      changed->display = Display::Block;
-      style = changed;
+      style = Derived(style, kGeneratedOutOfFlow, [](BoxStyle& changed) { changed.display = Display::Block; });
     }
     // Counters change for the pseudo-element as for any.
     ApplyCounters(*style, style->display == Display::ListItem, nullptr);
@@ -1087,17 +1106,17 @@ class Builder {
     box->style = style;
     // Floating and positioning blockify what they apply to (https://www.w3.org/TR/CSS22/visuren.html#dis-pos-flo).
     if ((style->IsOutOfFlow() || style->IsFloating()) && !style->IsBlockLevel()) {
-      auto changed = std::make_shared<BoxStyle>(*style);
-      switch (changed->display) {
-        case Display::InlineBlock: case Display::Inline: changed->display = Display::Block; break;
-        case Display::InlineFlex: changed->display = Display::Flex; break;
-        case Display::InlineGrid: changed->display = Display::Grid; break;
-        case Display::InlineTable: changed->display = Display::Table; break;
-        // (a ruby annotation or base that floats or is positioned is a block: it is not part of the ruby any more)
-        case Display::RubyText: case Display::RubyBase: case Display::RubyTextContainer: case Display::RubyBaseContainer: changed->display = Display::Block; break;
-        default: break;
-      }
-      box->style = changed;
+      box->style = Derived(style, kOutOfFlow, [](BoxStyle& changed) {
+        switch (changed.display) {
+          case Display::InlineBlock: case Display::Inline: changed.display = Display::Block; break;
+          case Display::InlineFlex: changed.display = Display::Flex; break;
+          case Display::InlineGrid: changed.display = Display::Grid; break;
+          case Display::InlineTable: changed.display = Display::Table; break;
+          // (a ruby annotation or base that floats or is positioned is a block: it is not part of the ruby any more)
+          case Display::RubyText: case Display::RubyBase: case Display::RubyTextContainer: case Display::RubyBaseContainer: changed.display = Display::Block; break;
+          default: break;
+        }
+      });
     }
     if (listValue != 0) box->W().listValue = listValue;  // (most boxes have no counter: no rare block for them)
     const BoxStyle& s = *box->style;
@@ -1113,7 +1132,7 @@ class Builder {
       box->kind = Box::Kind::LineBreak;
       box->inlineLevel = true;
     }
-    const bool isReplaced = ReplacedSize(element, dom::DocumentBaseUri(element->nodeDocument), *box);
+    const bool isReplaced = ReplacedSize(element, *box);
     const bool control = !isReplaced && ControlSize(lc_, element, *box);
     // A form control is not a container of boxes: flex and grid are a block (or an inline-block) to it.
     if (control) {
@@ -1398,9 +1417,7 @@ class Builder {
         if (child->inlineLevel || child->kind == Box::Kind::Inline) {
           child->inlineLevel = false;
           if (child->kind == Box::Kind::Inline) child->kind = Box::Kind::Block;
-          auto changed = std::make_shared<BoxStyle>(*child->style);
-          changed->display = Blockified(changed->display);
-          child->style = changed;
+          child->style = Derived(child->style, kBlockified, [](BoxStyle& changed) { changed.display = Blockified(changed.display); });
         }
         child->forceBfc = true;
       }

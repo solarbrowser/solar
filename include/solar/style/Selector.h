@@ -23,15 +23,21 @@ struct ElementStyleSlot;
 
 struct ElementAtoms {
   uint32_t version = 0;
-  uint32_t idLength = 0;
   bool hasId = false;
-  std::string text;  // the id, then the class attribute (one string, not two: a page has one of these for each element it styles)
-  std::string_view Id() const { return std::string_view(text).substr(0, idLength); }
-  std::string_view Classes() const { return std::string_view(text).substr(idLength); }
   struct Class {  // (start is in Classes())
     uint32_t hash, start, length;
   };
-  std::vector<Class> list;
+  // The id, then the class attribute, as one text, and the classes found in it: one for all the elements that have the same (a page's elements have the same few
+  // class lists over and over, and each kept its own copy of the text and of the list).
+  struct Words {
+    std::string text;
+    uint32_t idLength = 0;
+    std::vector<Class> list;
+  };
+  std::shared_ptr<const Words> words;
+  std::string_view Id() const { return std::string_view(words->text).substr(0, words->idLength); }
+  std::string_view Classes() const { return std::string_view(words->text).substr(words->idLength); }
+  const std::vector<Class>& List() const { return words->list; }
   std::shared_ptr<ElementStyleSlot> style;  // what the engine keeps of the element's style (style/Engine.h)
 };
 const ElementAtoms& AtomsOf(const dom::Element* element);
@@ -66,12 +72,18 @@ struct Test {
   dom::Name lowered;                              // Type: the name as an HTML element of an HTML document has it
 };
 
+// See CompiledSelector::Pure.
+bool PureSelector(const css::ComplexSelector& selector);
+
 class CompiledSelector {
  public:
   explicit CompiledSelector(const css::ComplexSelector& selector);
   // As css::MatchesComplex answers.
   bool Matches(const dom::Element* element, const css::MatchContext& context) const;
   // False where the elements above lack something the selector needs of them.
+  // Whether what it answers for an element is settled by the names and attributes of the element and of those above it alone (no state, no siblings, no
+  // pseudo-class): two elements that are alike in those get the same answer from it.
+  bool Pure() const { return pure_; }
   bool CanMatch(const AncestorFilter& above) const {
     for (const uint32_t hash : needed_) {
       if (!hash) return true;
@@ -89,6 +101,7 @@ class CompiledSelector {
   std::vector<Test> tests_;
   std::vector<Compound> compounds_;
   bool endsInPseudoElement_ = false;
+  bool pure_ = false;
   uint32_t needed_[4] = {};  // of the elements above, the first that are 0 ends them
 };
 

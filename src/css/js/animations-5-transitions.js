@@ -219,7 +219,14 @@
           ends.push(property, S.slotOf(animation).transition.endValue);
         }
       }
-      if (ends !== undefined && N.transitionsIdle(el, pseudo || '', S.registry.has(el) || ends ? S.touchedProperties(el, pseudo) : null, ends)) return;
+      const idle = ends !== undefined && N.transitionsIdle(el, pseudo || '', S.registry.has(el) || ends ? S.touchedProperties(el, pseudo) : null, ends);
+      // (2: the first look, which starts nothing, was seen to by the engine; what is kept here of an element that was gone through is kept.)
+      if (idle === 2) {
+        mapIn(running, el, pseudo);
+        seenElements.add(el);
+        return;
+      }
+      if (idle) return;
     }
     let params = el.isConnected ? readTransitions(el, pseudo) : new Map();
     // An element with no box has no transitions, but for the one of display that takes the box away.
@@ -304,6 +311,13 @@
     for (const el of seenElements) idle(el);
     for (const el of out) processedEpoch.set(el, N.epoch ? N.epoch(el) : 0);
     return out;
+  };
+
+  // An element the engine saw to on its first look, as transitionsUpdate would have left it.
+  S.transitionsSeenByEngine = (el, pseudo, epoch) => {
+    mapIn(running, el, pseudo);
+    seenElements.add(el);
+    processedEpoch.set(el, epoch);
   };
 
   // Elements that have gone lose their transitions.

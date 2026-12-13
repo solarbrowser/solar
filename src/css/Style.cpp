@@ -3141,7 +3141,7 @@ struct UserAgentKeys {
     };
     const style::ElementAtoms& atoms = style::AtomsOf(element);
     if (atoms.hasId) take(from.byId, atoms.Id());
-    for (const style::ElementAtoms::Class& c : atoms.list) take(from.byClass, atoms.Classes().substr(c.start, c.length));
+    for (const style::ElementAtoms::Class& c : atoms.List()) take(from.byClass, atoms.Classes().substr(c.start, c.length));
     take(from.byName, element->localName.str());
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
@@ -3204,6 +3204,16 @@ style::Engine& DocumentEngine(dom::Element* element) {
       if (matched) add(*rule.block, best);
     }
     if (!context.pseudoElement && HiddenByBlocker(const_cast<dom::Element*>(element), context)) add(hidden, Specificity{});
+  };
+  sources.agentState = [](const dom::Element* element, std::vector<uint8_t>& out) {
+    static const UserAgentKeys keys;
+    const std::vector<UserAgentCompiled>& rules = CompiledUserAgent();
+    const MatchContext context;
+    for (const uint32_t at : keys.Candidates(element, false)) {
+      const style::CompiledSelector& selector = rules[at >> 8].selectors[at & 0xFF];
+      if (!selector.Pure()) out.push_back(selector.Matches(element, context));
+    }
+    out.push_back(HiddenByBlocker(const_cast<dom::Element*>(element), context) ? 2 : 3);
   };
   sources.container = [document](dom::Element* element, const CssRule& rule, bool pseudoElement) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;

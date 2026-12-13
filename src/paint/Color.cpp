@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "solar/paint/Paint.h"
@@ -111,7 +112,25 @@ Color FromLab(double L, double a, double b, double alpha) {
 
 }  // namespace
 
+namespace {
+Color ParseColorText(const std::string& given);
+}  // namespace
+
+// A page has few colors and paints them every frame: each text is read once (per thread), and kept while there are not too many of them.
 Color ParseColor(const std::string& given) {
+  if (given.empty()) return Color{};
+  static thread_local std::unordered_map<std::string, Color> read;
+  const auto found = read.find(given);
+  if (found != read.end()) return found->second;
+  const Color color = ParseColorText(given);
+  if (read.size() > 4096) read.clear();
+  read.emplace(given, color);
+  return color;
+}
+
+namespace {
+
+Color ParseColorText(const std::string& given) {
   std::string text;
   for (char c : given) text += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   const size_t open = text.find('(');
@@ -163,5 +182,7 @@ Color ParseColor(const std::string& given) {
   }
   return Color{};
 }
+
+}  // namespace
 
 }  // namespace solar::paint

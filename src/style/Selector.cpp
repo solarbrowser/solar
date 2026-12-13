@@ -6,8 +6,11 @@
 
 #include "solar/style/Selector.h"
 
+#include <algorithm>
 #include <iterator>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
 namespace solar::style {
 
@@ -49,7 +52,7 @@ uint32_t AncestorFilter::HashOf(Key kind, std::string_view text) {
 void AncestorFilter::AddElement(const dom::Element* element) {
   const ElementAtoms& atoms = AtomsOf(element);
   if (atoms.hasId) Add(HashOf(Key::Id, atoms.Id()));
-  for (const ElementAtoms::Class& c : atoms.list) Add(HashOf(Key::Class, atoms.Classes().substr(c.start, c.length)));
+  for (const ElementAtoms::Class& c : atoms.List()) Add(HashOf(Key::Class, atoms.Classes().substr(c.start, c.length)));
   Add(HashOf(Key::Name, element->localName.str()));
 }
 
@@ -75,21 +78,71 @@ const ElementAtoms& AtomsOf(const dom::Element* element) {
   const dom::Attr* classes = element->FindAttribute("", "class");
   const std::string_view idText = id ? std::string_view(id->Value()) : std::string_view();
   const std::string_view classText = classes ? std::string_view(classes->Value()) : std::string_view();
-  atoms.text.clear();
-  atoms.text.reserve(idText.size() + classText.size());
-  atoms.text.append(idText).append(classText);
-  atoms.idLength = static_cast<uint32_t>(idText.size());
-  atoms.list.clear();
+  thread_local std::unordered_map<std::string, std::shared_ptr<const ElementAtoms::Words>> shared;
+  thread_local size_t purgeAt = 4096;
+  std::string key;
+  key.reserve(idText.size() + classText.size() + 12);
+  key.append(std::to_string(idText.size())).push_back(':');
+  key.append(idText).append(classText);
+  if (const auto found = shared.find(key); found != shared.end()) {
+    atoms.words = found->second;
+    return atoms;
+  }
+  if (shared.size() >= purgeAt) {
+    std::erase_if(shared, [](const auto& each) { return each.second.use_count() == 1; });
+    purgeAt = std::max<size_t>(4096, shared.size() * 2);
+  }
+  auto words = std::make_shared<ElementAtoms::Words>();
+  words->text.reserve(idText.size() + classText.size());
+  words->text.append(idText).append(classText);
+  words->idLength = static_cast<uint32_t>(idText.size());
   for (size_t i = 0; i < classText.size();) {
     while (i < classText.size() && IsSpace(classText[i])) ++i;
     const size_t start = i;
     while (i < classText.size() && !IsSpace(classText[i])) ++i;
-    if (i > start) atoms.list.push_back({HashOf(classText.substr(start, i - start)), static_cast<uint32_t>(start), static_cast<uint32_t>(i - start)});
+    if (i > start) words->list.push_back({HashOf(classText.substr(start, i - start)), static_cast<uint32_t>(start), static_cast<uint32_t>(i - start)});
   }
+  words->list.shrink_to_fit();
+  atoms.words = shared.emplace(std::move(key), std::move(words)).first->second;
   return atoms;
 }
 
-CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector) {
+bool PureSelector(const css::ComplexSelector& selector) {
+  for (const css::Combinator combinator : selector.combinators) {
+    if (combinator != css::Combinator::Descendant && combinator != css::Combinator::Child) return false;
+  }
+  const auto pureList = [](const std::shared_ptr<std::vector<css::ComplexSelector>>& list) {
+    if (!list) return false;
+    for (const css::ComplexSelector& each : *list) {
+      if (each.relative || !PureSelector(each)) return false;
+    }
+    return true;
+  };
+  for (const css::CompoundSelector& compound : selector.compounds) {
+    for (const SimpleSelector& simple : compound.simples) {
+      switch (simple.kind) {
+        case SimpleSelector::Kind::Type:
+        case SimpleSelector::Kind::Universal:
+        case SimpleSelector::Kind::Class:
+        case SimpleSelector::Kind::Id:
+        case SimpleSelector::Kind::Attribute:
+        case SimpleSelector::Kind::Heading:
+          break;
+        case SimpleSelector::Kind::Not:
+        case SimpleSelector::Kind::Is:
+        case SimpleSelector::Kind::Where:
+        case SimpleSelector::Kind::Nesting:
+          if (!pureList(simple.list)) return false;
+          break;
+        default:
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector), pure_(PureSelector(selector)) {
   for (const css::CompoundSelector& compound : selector.compounds) {
     const auto begin = static_cast<uint16_t>(tests_.size());
     for (const SimpleSelector& simple : compound.simples) {
@@ -155,7 +208,7 @@ bool CompiledSelector::MatchesFrom(size_t index, const dom::Element* element, co
         const ElementAtoms& atoms = AtomsOf(element);
         const std::string& name = test.simple->name.str();
         bool found = false;
-        for (const ElementAtoms::Class& c : atoms.list) {
+        for (const ElementAtoms::Class& c : atoms.List()) {
           if (c.hash == test.hash && c.length == name.size() && atoms.Classes().compare(c.start, c.length, name) == 0) {
             found = true;
             break;
