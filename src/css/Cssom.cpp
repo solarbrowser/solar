@@ -1021,7 +1021,7 @@ const CssRule* NestingRuleOf(const CssRule* parent) {
 void FillGroup(Context& ctx, CssRule* group, const Rule& syntax, CssStyleSheet* sheet, int mode) {
   if (!syntax.hasBlock) return;
   if (mode == 2) {
-    const std::vector<BlockItem> items = ParseBlockContents(syntax.block);
+    std::vector<BlockItem> items = ParseBlockContents(syntax.block);
     std::vector<BlockItem> run;
     const auto flush = [&] {
       if (run.empty()) return;
@@ -1032,9 +1032,9 @@ void FillGroup(Context& ctx, CssRule* group, const Rule& syntax, CssStyleSheet* 
       AddChild(group, nested);
       run.clear();
     };
-    for (const BlockItem& item : items) {
+    for (BlockItem& item : items) {
       if (item.isDeclaration) {
-        run.push_back(item);
+        run.push_back(std::move(item));  // (moved: the tokens of a declaration were copied once more for each)
         continue;
       }
       flush();
@@ -1046,14 +1046,14 @@ void FillGroup(Context& ctx, CssRule* group, const Rule& syntax, CssStyleSheet* 
   if (mode == 1) {
     // A style rule: declarations and nested rules, in order. The declarations before the first nested rule are the
     // rule's own; the rest are wrapped in nested declarations rules.
-    const std::vector<BlockItem> items = ParseBlockContents(syntax.block);
+    std::vector<BlockItem> items = ParseBlockContents(syntax.block);
     std::vector<BlockItem> own;
     std::vector<BlockItem> run;
     bool seenRule = false;
     CssDeclarations* declarations = nullptr;
-    for (const BlockItem& item : items) {
+    for (BlockItem& item : items) {
       if (item.isDeclaration) {
-        (seenRule ? run : own).push_back(item);
+        (seenRule ? run : own).push_back(std::move(item));
         continue;
       }
       if (!seenRule) {
