@@ -504,6 +504,24 @@ struct PaintProps {
 
 using PropsMap = std::unordered_map<const Box*, PaintProps>;
 
+// What the props of a box were made from, with them: a box of the tree before that a new tree took over, with the same style and size, has the same props.
+struct KeptProps {
+  PaintProps props;
+  std::shared_ptr<const layout::BoxStyle> style;  // (held: no other style is made at its address while it is kept)
+  const dom::Node* node;
+  double width, height;
+};
+// The props made for the last tree, and those of the tree before it: a list after a change made the props of every box of the page again, reading its style
+// for each (most of the time of a list on a page that grows, as one of comments does).
+struct PropsCache {
+  PropsMap props;
+  std::unordered_map<const Box*, KeptProps> kept;
+};
+std::shared_ptr<PropsCache>& LastPropsCache() {
+  static std::shared_ptr<PropsCache> last;
+  return last;
+}
+
 struct Decoration {
   bool underline = false, overline = false, lineThrough = false;
   Color color;
@@ -534,10 +552,15 @@ class Painter {
  public:
   Painter(Quanta::Context& ctx, Tree& tree, double overscan) : ctx_(ctx), tree_(tree), overscan_(overscan) {
     if (!tree.paintCache || tree.paintCacheFor != tree.builtFor) {
-      tree.paintCache = std::make_shared<PropsMap>();
+      auto fresh = std::make_shared<PropsCache>();
+      std::shared_ptr<PropsCache>& last = LastPropsCache();
+      before_ = std::move(last);
+      last = fresh;
+      tree.paintCache = fresh;
       tree.paintCacheFor = tree.builtFor;
     }
-    props_ = static_cast<PropsMap*>(tree.paintCache.get());
+    cache_ = static_cast<PropsCache*>(tree.paintCache.get());
+    props_ = &cache_->props;
   }
 
   DisplayList Run() {
@@ -638,6 +661,16 @@ class Painter {
     PaintProps props;
     std::string pseudo;
     dom::Element* element = ElementOf(box, pseudo);
+    const auto keep = [&](const PaintProps& made) -> const PaintProps& {
+      if (box.style) cache_->kept[&box] = KeptProps{made, box.style, box.node, borderBox.width, borderBox.height};
+      return props_->emplace(&box, made).first->second;
+    };
+    if (before_ && box.style) {
+      const auto was = before_->kept.find(&box);
+      if (was != before_->kept.end() && was->second.style == box.style && was->second.node == box.node && was->second.width == borderBox.width && was->second.height == borderBox.height) {
+        return keep(was->second.props);
+      }
+    }
     if (element) {
       css::StyleReader reader(ctx_, element, pseudo);
       // (What a style leaves at its initial value is not read: most boxes have no border, corners, shadow or outline, and reading each as text was most of the
@@ -658,10 +691,17 @@ class Painter {
         std::string values[14];
         bool has[14] = {};
       };
+      // (The style is asked for only when a value is to be read: most boxes read none, and asking for the style of each box of the page after every change
+      // was most of the time of a list.)
       std::shared_ptr<const solar::style::ComputedStyle> whole;
-      if (style && pseudo.empty()) whole = reader.Whole();
-      TextMemo* memo = whole && whole->paintMemo ? static_cast<TextMemo*>(whole->paintMemo.get()) : nullptr;
+      TextMemo* memo = nullptr;
+      bool held = false;
       const auto text = [&](int k, const char* name) -> std::string {
+        if (!held) {
+          held = true;
+          if (style && pseudo.empty()) whole = reader.Whole();
+          memo = whole && whole->paintMemo ? static_cast<TextMemo*>(whole->paintMemo.get()) : nullptr;
+        }
         if (!memo && whole) {
           whole->paintMemo = std::make_shared<TextMemo>();
           memo = static_cast<TextMemo*>(whole->paintMemo.get());
@@ -707,7 +747,7 @@ class Painter {
         }
       }
     }
-    return props_->emplace(&box, props).first->second;
+    return keep(props);
   }
 
   Color BackgroundOf(const Box& box) {
@@ -2207,6 +2247,8 @@ class Painter {
   std::unordered_map<const Box*, std::vector<Shadow>> textShadows_;
   std::unordered_map<std::string, ImageRef> images_;
   PropsMap* props_ = nullptr;
+  PropsCache* cache_ = nullptr;
+  std::shared_ptr<PropsCache> before_;  // (the props of the tree before, while a new tree's are made)
   std::unordered_map<const Box*, Decoration> decorations_;
   std::unordered_map<const Box*, std::vector<const Box*>> clipChains_;
   std::set<const Box*> scrollPushed_;

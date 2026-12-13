@@ -539,7 +539,16 @@ uint64_t Engine::Ensure(dom::Element* element) {
     keyed = parentSlot->children;
     ask(element, keys, parentSlot->Few().childrenOf);
   }
-  for (const dom::Element* child = element; const dom::Element* parentElement = Above(child); child = parentElement) {
+  // (The stamps of those above are asked only when one of them is later than the matching: each element carries the latest of those above it down, so that the
+  // elements of a deep tree do not each walk up to the root after every change.)
+  uint64_t upBound = 0;
+  if (const ElementStyleSlot* upSlot = up ? SlotOf(up) : nullptr) {
+    upBound = std::max(upSlot->upBound, upSlot->childTrees);
+    for (const ElementStyleSlot::Stamped& stamp : upSlot->Few().belowOf) upBound = std::max(upBound, stamp.at);
+    for (const ElementStyleSlot::Stamped& stamp : upSlot->Few().childTreesOf) upBound = std::max(upBound, stamp.at);
+  }
+  slot->upBound = upBound;
+  if (upBound > slot->matched) for (const dom::Element* child = element; const dom::Element* parentElement = Above(child); child = parentElement) {
     const ElementStyleSlot* parentSlot = SlotOf(parentElement);
     if (!parentSlot) continue;
     ask(element, keys, parentSlot->Few().belowOf);

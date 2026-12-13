@@ -12,7 +12,9 @@
 #include <chrono>
 #include <cstring>
 #include <cmath>
+#include <mutex>
 #include <optional>
+#include <vector>
 #include <thread>
 
 #include "solar/media/PlayerImpl.h"
@@ -29,8 +31,38 @@ std::atomic<uint64_t> g_frames{0};
 void SetAudioOutputFactory(AudioOutputFactory factory) { Factory() = std::move(factory); }
 std::unique_ptr<AudioOutput> MakeAudioOutput() { return Factory() ? Factory()() : nullptr; }
 int PlayingCount() { return g_playing.load(); }
-void AddLivePictures(int change) { g_playing += change; }
+namespace {
+std::atomic<int> g_live{0};
+// The players there are (each one's Impl), for NextPictureIn.
+std::mutex& PlayersLock() {
+  static std::mutex lock;
+  return lock;
+}
+std::vector<Player::Impl*>& Players() {
+  static std::vector<Player::Impl*> players;
+  return players;
+}
+}  // namespace
+void AddLivePictures(int change) {
+  g_playing += change;
+  g_live += change;
+}
 uint64_t FrameCounter() { return g_frames.load(); }
+double NextPictureIn() {
+  if (g_live.load() > 0) return 0;
+  double soonest = 1e9;
+  std::lock_guard registry(PlayersLock());
+  for (Player::Impl* impl : Players()) {
+    std::lock_guard lock(impl->m);
+    if (impl->queue.empty()) continue;
+    if (!impl->current && impl->st.readyState >= kHaveCurrentData) return 0;
+    if (!impl->clockRunning || impl->rate <= 0) continue;
+    const double wait = (impl->queue.front()->pts - 0.002 - impl->ClockLocked()) / impl->rate;
+    if (wait <= 0) return 0;
+    soonest = std::min(soonest, wait);
+  }
+  return soonest;
+}
 // ---- ByteStream ----
 
 namespace {
@@ -297,9 +329,17 @@ bool ByteStream::failed() const { std::lock_guard lock(mutex_); return failed_; 
 
 // ---- Player ----
 
-Player::Player() : impl_(std::make_unique<Impl>()) { impl_->owner = this; }
+Player::Player() : impl_(std::make_unique<Impl>()) {
+  impl_->owner = this;
+  std::lock_guard registry(PlayersLock());
+  Players().push_back(impl_.get());
+}
 
 Player::~Player() {
+  {
+    std::lock_guard registry(PlayersLock());
+    std::erase(Players(), impl_.get());
+  }
   {
     std::lock_guard lock(impl_->m);
     impl_->stop = true;

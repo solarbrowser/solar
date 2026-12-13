@@ -85,9 +85,10 @@ struct Collector {
     }
   }
 
-  void Add(Rect r, const Box* chainBox) {
+  // plain: no box from chainBox up to the scroller is transformed or under a perspective (the walk knows it from above, and the walk up is spared).
+  void Add(Rect r, const Box* chainBox, bool plain = false) {
     Matrix m;
-    if (chainBox && TransformBelow(*chainBox, &scroller, m)) {
+    if (chainBox && !plain && TransformBelow(*chainBox, &scroller, m)) {
       double xs[4], ys[4];
       m.Map(r.x, r.y, xs[0], ys[0]);
       m.Map(r.x + r.width, r.y, xs[1], ys[1]);
@@ -119,28 +120,30 @@ struct Collector {
   }
 
   // The lines of a block container hold text, which is what its inline content comes to.
-  void Lines(const Box& b, bool inflowLevel) {
+  void Lines(const Box& b, const Rect& abs, bool plain, bool inflowLevel) {
     if (b.lines.empty()) return;
-    const Rect abs = AbsoluteBorderBox(b);
     for (const Line& line : b.lines) {
       for (const LineItem& item : line.items) {
         if (item.kind != LineItem::Kind::Text) continue;
-        Add({abs.x + item.rect.x, abs.y + item.rect.y, item.rect.width, item.rect.height}, &b);
+        Add({abs.x + item.rect.x, abs.y + item.rect.y, item.rect.width, item.rect.height}, &b, plain);
         if (inflowLevel) AddInflow({abs.x + item.rect.x, abs.y + item.rect.y, item.rect.width, item.rect.height});
       }
     }
     const auto fragments = [&](auto&& self, const Box& parent) -> void {
       for (const auto& c : parent.children) {
         if (c->kind != Box::Kind::Inline) continue;
-        for (const Rect& f : c->fragments) Add({abs.x + f.x, abs.y + f.y, f.width, f.height}, &b);
+        for (const Rect& f : c->fragments) Add({abs.x + f.x, abs.y + f.y, f.width, f.height}, &b, plain);
         self(self, *c);
       }
     };
     fragments(fragments, b);
   }
 
-  void Walk(const Box& b, bool inflowLevel = true) {
-    Lines(b, inflowLevel);
+  // abs: where b is (its border box in document coordinates); plain: as for Add, for b. Both are carried down, so that no box walks up to the scroller.
+  void Walk(const Box& b, const Rect& abs, bool plain, bool inflowLevel = true) {
+    Lines(b, abs, plain, inflowLevel);
+    // The perspective of b acts on its children (not that of the scroller, where the chain stops).
+    const bool perspective = &b != &scroller && b.style && b.style->perspective != "none";
     // The last box in the flow gives the margin of the box and of the empty ones after it that collapse with it.
     struct Pending {
       bool has = false;
@@ -164,7 +167,9 @@ struct Collector {
       if (c.kind != Box::Kind::Block) continue;
       if (c.style->position == Position::Fixed) continue;
       if (c.style->position == Position::Absolute && !ContainingBlockInside(scroller, c)) continue;
-      Rect r = AbsoluteBorderBox(c);
+      // (A block in the walk is the coordinate parent of the blocks in it, an inline-block's too.)
+      const Rect cabs{abs.x + c.x, abs.y + c.y, c.width, c.height};
+      Rect r = cabs;
       // The margins on the sides where the container ends count for the items of a flex or grid container.
       const Display d = b.style->display;
       if (d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid) {
@@ -180,7 +185,7 @@ struct Collector {
         if (endBottom && c.margin.bottom > 0) r.height += c.margin.bottom;
         if (endTop && c.margin.top > 0) { r.y -= c.margin.top; r.height += c.margin.top; }
       }
-      Add(r, c.parent);
+      Add(r, c.parent, plain);
       if (inflowLevel && c.style->position != Position::Absolute && c.style->position != Position::Fixed && !c.style->IsFloating()) {
         if (c.collapsedThrough) {
           // An empty box: its margins join those of the box before it.
@@ -190,7 +195,7 @@ struct Collector {
           flush(false);
           trailingPositive = trailingNegative = 0;
           pending.has = true;
-          pending.flow = AbsoluteBorderBox(c);
+          pending.flow = cabs;
           pending.flow.x -= c.shiftX + c.StickyX();
           pending.flow.y -= c.shiftY + c.StickyY();
           pending.leftMargin = c.margin.left;
@@ -202,7 +207,10 @@ struct Collector {
         }
       }
       // (Only what is directly in the container counts for the in-flow bounds, and what is directly in a box of no name that stands in for blocks.)
-      if (!Clips(*c.style)) Walk(c, inflowLevel && c.anonymous);
+      if (!Clips(*c.style)) {
+        Matrix own;
+        Walk(c, cabs, plain && !perspective && !TransformOf(c, own), inflowLevel && c.anonymous);
+      }
     }
     flush(true);
   }
@@ -264,7 +272,7 @@ static Rect ScrollableOverflowUncached(Tree& tree, const Box& scroller, dom::Ele
   const bool startBottom = vertical ? (styleBox->writingMode == WritingMode::SidewaysLr ? !rtl : rtl) : false;
 
   Collector collector{tree, scroller, padding};
-  collector.Walk(scroller);
+  collector.Walk(scroller, abs, true);
   // The padding box, then what sticks out of it where scrolling can go; the padding at the end is added after the in-flow contents.
   double left = 0, right = padding.width, top = 0, bottom = padding.height;
   if (collector.any) {
