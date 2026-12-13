@@ -206,6 +206,21 @@ double LayoutMillis() { return g_layoutMs; }
 
 namespace {
 int g_layoutFrozen = 0;
+
+// Whether the document has a few thousand elements (counted up to there).
+bool ManyElements(const dom::Document* document) {
+  constexpr int kMany = 2000;
+  int count = 0;
+  const dom::Node* node = dom::FirstChildOf(document);
+  while (node) {
+    if (node->IsElement() && ++count >= kMany) return true;
+    if (const dom::Node* child = dom::FirstChildOf(node)) { node = child; continue; }
+    while (node && node != document && !dom::NextSiblingOf(node)) node = dom::ParentOf(node);
+    if (!node || node == document) break;
+    node = dom::NextSiblingOf(node);
+  }
+  return false;
+}
 }
 
 LayoutFreeze::LayoutFreeze() { ++g_layoutFrozen; }
@@ -363,13 +378,23 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
       extraHeight = autos.x && barHeight == 0 ? previous->extraHeight : 0;
       seeded = extraWidth > 0 || extraHeight > 0;
     }
+    // The first layout of a page has no last time to go by. A page of thousands of elements is longer than the window nearly always, so it is begun with the
+    // vertical scrollbar: a long page was laid out twice from nothing (the second time with the scrollbar), which was a third of its first layout. A guess that is
+    // wrong is what every long page cost before (the layout is made again without it).
+    if (pass == 0 && !seeded && !(previous && previous->root) && autos.y && barWidth == 0 && autos.thickness > 0 && ManyElements(document) && !std::getenv("SOLAR_NO_SEED_SCROLLBARS")) {
+      extraWidth = autos.thickness;
+      seeded = true;
+    }
+    std::shared_ptr<Tree> attemptBefore;  // the tree of the attempt before, with other room for the scrollbars: its boxes are taken over (the styles are the same)
+    static const bool noAttemptReuse = std::getenv("SOLAR_NO_ATTEMPT_REUSE") != nullptr;
     for (int attempt = 0;; ++attempt) {
-      if (attempt > 0) tree = std::make_shared<Tree>(), tree->keepScrollbars = pass > 0;
+      if (attempt > 0) attemptBefore = tree, tree = std::make_shared<Tree>(), tree->keepScrollbars = pass > 0;
       tree->viewportWidth = environment.width - barWidth - extraWidth;
       tree->viewportHeight = environment.height - barHeight - extraHeight;
       LayoutContext lc{ctx, *tree, tree->viewportWidth, tree->viewportHeight};
       const auto t0 = std::chrono::steady_clock::now();
-      Tree* const reuseFrom = attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() : nullptr);
+      Tree* const reuseFrom = attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() :
+        (attempt > 0 && attemptBefore && attemptBefore->root && !attemptBefore->strictMemo && !noAttemptReuse ? attemptBefore.get() : nullptr));
       BuildTree(lc, document, reuseFrom);
       // What is left of a tree whose boxes were taken over is nobody's: nothing reads a damaged tree, and its boxes (with their lines and glyphs) were held
       // through the whole layout of the new one, two trees of a page at once where every style changed (a font size: 352 MB at the peak of a long article).
@@ -444,6 +469,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
       const bool needY = autos.y && barWidth == 0 && overflow.Bottom() > tree->viewportHeight + 0.01;
       const bool needX = autos.x && barHeight == 0 && overflow.Right() > tree->viewportWidth + 0.01;
       const double wantWidth = needY ? autos.thickness : 0, wantHeight = needX ? autos.thickness : 0;
+      if (std::getenv("SOLAR_LAYOUT_DEBUG")) std::fprintf(stderr, "  scrollbars: overflow %.0fx%.0f viewport %.0fx%.0f want %.0f/%.0f had %.0f/%.0f seeded %d\n", overflow.Right(), overflow.Bottom(), tree->viewportWidth, tree->viewportHeight, wantWidth, wantHeight, extraWidth, extraHeight, (int)seeded);
       if (seeded && attempt == 0) {
         // Begun with the room the scrollbars took the time before: it stays, or it is what the contents ask for now (which may be less).
         if (wantWidth == extraWidth && wantHeight == extraHeight) break;
