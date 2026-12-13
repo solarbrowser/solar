@@ -1292,9 +1292,10 @@ const char* const kWindowScript = R"JS(
       const doc = getDocument();
       // (The page wraps these to see who calls them, and this looking is the browser's own: the ones there were before the page's scripts are used.)
       // (They are taken when every script of the program is in place, which is after this one.)
-      let findOne, findAll, makeWalker, step, boxOf;
+      let findOne, findAll, makeWalker, step, boxOf, Watcher, watch, unwatch;
       Object.defineProperty(globalThis, "__solarTakePaintTools", { value: () => {
         findOne = Element.prototype.querySelector; findAll = Element.prototype.querySelectorAll; makeWalker = Document.prototype.createTreeWalker; step = TreeWalker.prototype.nextNode; boxOf = Element.prototype.getBoundingClientRect;
+        Watcher = globalThis.MutationObserver; watch = Watcher && Watcher.prototype.observe; unwatch = Watcher && Watcher.prototype.disconnect;
       }, configurable: true });
       const hasContent = () => {
         const body = doc.body;
@@ -1325,6 +1326,7 @@ const char* const kWindowScript = R"JS(
       };
       let painted = false, contentful = false, frames = 0;
       const frame = () => {
+        waiting = false;
         const at = now();
         if (!painted) {
           painted = true;
@@ -1345,9 +1347,22 @@ const char* const kWindowScript = R"JS(
             note(lcp);
           }
         }
-        if (!contentful && ++frames < 300) ownFrame(frame);
+        if (contentful) {
+          if (watcher) { unwatch.call(watcher); watcher = null; }
+          return;
+        }
+        // Whether there is content depends on the document's nodes alone: it is looked at again at the frame after they change, not at every frame (a page with nothing to show for
+        // a while asked for a frame, and walked its document, sixty times a second, and the loop of the program never went quiet).
+        if (!watcher && Watcher) {
+          watcher = new Watcher(() => { if (!waiting && !contentful) { waiting = true; ownFrame(frame); } });
+          watch.call(watcher, doc, { childList: true, subtree: true, characterData: true });
+        } else if (!Watcher && ++frames < 300) {
+          waiting = true;
+          ownFrame(frame);
+        }
       };
-      const start = () => ownFrame(frame);
+      let watcher = null, waiting = false;
+      const start = () => { waiting = true; ownFrame(frame); };
       if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true }); else queueMicrotask(start);
       // The first input: the first press of a key or a button of the pointer, as the page was told of it.
       let firstInput = false;
