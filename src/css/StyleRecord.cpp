@@ -101,10 +101,10 @@ struct Recorder {
     std::string out = "{\"i\":" + std::to_string(id) + ",\"t\":" + Quoted(element->localName);
     if (!element->IsHtml()) out += ",\"n\":" + Quoted(std::string(element->namespaceUri));
     out += ",\"a\":" + Attributes(element) + ",\"c\":" + Children(element);
-    if (element->shadowRoot) {
-      const auto root = ids.find(element->shadowRoot);
-      const int rootId = root != ids.end() ? root->second : Id(element->shadowRoot);
-      out += ",\"s\":{\"i\":" + std::to_string(rootId) + ",\"c\":" + Children(element->shadowRoot) + "}";
+    if (element->Shadow()) {
+      const auto root = ids.find(element->Shadow());
+      const int rootId = root != ids.end() ? root->second : Id(element->Shadow());
+      out += ",\"s\":{\"i\":" + std::to_string(rootId) + ",\"c\":" + Children(element->Shadow()) + "}";
     }
     return out + "}";
   }

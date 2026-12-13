@@ -1,3 +1,4 @@
+#include <unordered_map>
 #include <cstring>
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public
@@ -49,6 +50,33 @@ std::shared_ptr<const BoxStyle> AnonymousStyle(const BoxStyle& parent, Display d
   s.verticalAlign = VerticalAlign::Baseline;
   s.backgroundColor = "rgba(0, 0, 0, 0)";
   s.zIndex = "auto";
+  return style;
+}
+
+std::shared_ptr<const BoxStyle> AnonymousStyle(const std::shared_ptr<const BoxStyle>& parent, Display display) {
+  if (!parent) return AnonymousStyle(BoxStyle(), display);
+  // (By the parent's style itself, not its address: the weak pointer is to the same object only while that object is alive.)
+  struct Made {
+    std::weak_ptr<const BoxStyle> parent;
+    Display display;
+    std::shared_ptr<const BoxStyle> style;
+  };
+  static thread_local std::unordered_map<const BoxStyle*, std::vector<Made>> made;
+  std::vector<Made>& list = made[parent.get()];
+  for (auto it = list.begin(); it != list.end();) {
+    const bool same = !it->parent.owner_before(parent) && !parent.owner_before(it->parent) && !it->parent.expired();
+    if (!same) { it = list.erase(it); continue; }
+    if (it->display == display) return it->style;
+    ++it;
+  }
+  if (made.size() > 4096) {
+    made.clear();
+    std::shared_ptr<const BoxStyle> style = AnonymousStyle(*parent, display);
+    made[parent.get()].push_back({parent, display, style});
+    return style;
+  }
+  std::shared_ptr<const BoxStyle> style = AnonymousStyle(*parent, display);
+  list.push_back({parent, display, style});
   return style;
 }
 
@@ -317,10 +345,10 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
     return (unit.empty() || unit == "px") ? v : -1;
   };
   if (svgRoot) {
-    box.attrWidth = attribute("width");
-    box.attrHeight = attribute("height");
-    box.naturalWidth = box.attrWidth;
-    box.naturalHeight = box.attrHeight;
+    box.W().attrWidth = attribute("width");
+    box.W().attrHeight = attribute("height");
+    box.W().naturalWidth = box.R().attrWidth;
+    box.W().naturalHeight = box.R().attrHeight;
     if (const dom::Attr* vb = element->FindAttribute("viewBox")) {
       double v[4] = {0, 0, 0, 0};
       const char* p = vb->Value().c_str();
@@ -333,61 +361,61 @@ bool ReplacedSize(dom::Element* element, const std::string& base, Box& box) {
         p = e;
         ++n;
       }
-      if (n == 4 && v[2] > 0 && v[3] > 0) box.naturalRatio = v[2] / v[3];
+      if (n == 4 && v[2] > 0 && v[3] > 0) box.W().naturalRatio = v[2] / v[3];
     }
     // The ratio is that of the attributes when there are both; the view box is for when there is not.
-    if (box.attrWidth > 0 && box.attrHeight > 0) box.naturalRatio = box.attrWidth / box.attrHeight;
-    if (box.naturalWidth < 0 && box.naturalHeight < 0 && box.naturalRatio == 0) { box.naturalWidth = 300; box.naturalHeight = 150; box.defaultSize = true; }
+    if (box.R().attrWidth > 0 && box.R().attrHeight > 0) box.W().naturalRatio = box.R().attrWidth / box.R().attrHeight;
+    if (box.R().naturalWidth < 0 && box.R().naturalHeight < 0 && box.R().naturalRatio == 0) { box.W().naturalWidth = 300; box.W().naturalHeight = 150; box.W().defaultSize = true; }
     return true;
   }
   if (name == "img" || (name == "input" && element->FindAttribute("type") && element->FindAttribute("type")->Value() == "image")) {
-    box.attrWidth = attribute("width");
-    box.attrHeight = attribute("height");
+    box.W().attrWidth = attribute("width");
+    box.W().attrHeight = attribute("height");
     const auto chosen = name == "img" ? ChooseImageSource(element) : std::make_pair(element->FindAttribute("src") ? element->FindAttribute("src")->Value() : std::string(), 1.0);
     const std::string& src = chosen.first;
     const double density = chosen.second > 0 ? chosen.second : 1;
     double w = -1, h = -1, ratio = 0;
-    if (!src.empty()) box.imageUrl = AbsoluteAddress(src, base);
-    if (!src.empty() && box.attrWidth > 0 && box.attrHeight > 0) {
+    if (!src.empty()) box.W().imageUrl = AbsoluteAddress(src, base);
+    if (!src.empty() && box.R().attrWidth > 0 && box.R().attrHeight > 0) {
       // A picture with both its sizes given is laid out by them: what it is is not waited for (and the page is not laid out again when it comes).
-      box.naturalWidth = box.attrWidth;
-      box.naturalHeight = box.attrHeight;
-      box.naturalRatio = box.attrWidth / box.attrHeight;
+      box.W().naturalWidth = box.R().attrWidth;
+      box.W().naturalHeight = box.R().attrHeight;
+      box.W().naturalRatio = box.R().attrWidth / box.R().attrHeight;
     } else if (!src.empty() && ImageMetricsOf(src, base, w, h, ratio)) {
-      box.naturalWidth = w / density;
-      box.naturalHeight = h / density;
-      box.naturalRatio = ratio;
+      box.W().naturalWidth = w / density;
+      box.W().naturalHeight = h / density;
+      box.W().naturalRatio = ratio;
     } else {
-      box.naturalWidth = box.naturalHeight = 0;  // broken: nothing, unless the attributes say
-      box.naturalRatio = 0;
+      box.W().naturalWidth = box.W().naturalHeight = 0;  // broken: nothing, unless the attributes say
+      box.W().naturalRatio = 0;
     }
     return true;
   }
   if (name == "canvas") {
-    box.naturalWidth = attribute("width");
-    box.naturalHeight = attribute("height");
-    if (box.naturalWidth < 0) box.naturalWidth = 300;
-    if (box.naturalHeight < 0) box.naturalHeight = 150;
-    box.naturalRatio = box.naturalHeight > 0 ? box.naturalWidth / box.naturalHeight : 0;
+    box.W().naturalWidth = attribute("width");
+    box.W().naturalHeight = attribute("height");
+    if (box.R().naturalWidth < 0) box.W().naturalWidth = 300;
+    if (box.R().naturalHeight < 0) box.W().naturalHeight = 150;
+    box.W().naturalRatio = box.R().naturalHeight > 0 ? box.R().naturalWidth / box.R().naturalHeight : 0;
     return true;
   }
   if (name == "video" || name == "iframe" || name == "embed" || name == "object") {
-    box.attrWidth = attribute("width");
-    box.attrHeight = attribute("height");
-    box.naturalWidth = 300;
-    box.naturalHeight = 150;
-    box.naturalRatio = name == "video" ? 0 : 2;
+    box.W().attrWidth = attribute("width");
+    box.W().attrHeight = attribute("height");
+    box.W().naturalWidth = 300;
+    box.W().naturalHeight = 150;
+    box.W().naturalRatio = name == "video" ? 0 : 2;
     if (name == "video") {
       if (const dom::Attr* poster = element->FindAttribute("poster")) {
-        if (!poster->Value().empty()) box.imageUrl = AbsoluteAddress(poster->Value(), base);
+        if (!poster->Value().empty()) box.W().imageUrl = AbsoluteAddress(poster->Value(), base);
       }
       // A video that has its first pictures is as large as they are.
       if (auto player = media::SourceOf(element)) {
         const media::PlayerState state = player->State();
         if (state.videoWidth > 0 && state.videoHeight > 0) {
-          box.naturalWidth = state.videoWidth;
-          box.naturalHeight = state.videoHeight;
-          box.naturalRatio = static_cast<double>(state.videoWidth) / state.videoHeight;
+          box.W().naturalWidth = state.videoWidth;
+          box.W().naturalHeight = state.videoHeight;
+          box.W().naturalRatio = static_cast<double>(state.videoWidth) / state.videoHeight;
         }
       }
     }
@@ -721,7 +749,7 @@ class Builder {
   // (The registry of boxes is made from the final tree.)
   void Register(Box*) {}
 
-  bool Reused(const Box& box) const { return box.reusedIn == serial_; }
+  bool Reused(const Box& box) const { return box.reusedIn == static_cast<uint32_t>(serial_); }
 
   // The box of an element from the tree before, taken out of it, when it is good as it was: its style and everything in it unchanged.
   std::unique_ptr<Box> TakeOld(const Box& parent, dom::Element* element) {
@@ -735,6 +763,8 @@ class Builder {
     if (found == lc_.tree.boxesOf.end() || found->second.size() != 1) return nullptr;
     Box* old = found->second[0];
     if (old->volatileSubtree || old->node != element || !old->parent || old->kind == Box::Kind::LineBreak) return nullptr;
+    // (A box taken out of the flow is taken over only where it is placed from what it is placed by alone: not with anchors, nor where PlacedFromInputsAlone says no.)
+    if (old->style->IsOutOfFlow() && (NeedsAnchors(*old->style) || !PlacedFromInputsAlone(*old))) return nullptr;
     // A box that block-in-inline splitting took out of the box of its parent is not taken over: where it stands is not where the elements put it.
     {
       const Box* holder = old->parent;
@@ -748,7 +778,7 @@ class Builder {
     }
     if (slot == slots_.end() || !*slot->second) return nullptr;
     std::unique_ptr<Box> taken = std::move(*slot->second);
-    taken->reusedIn = serial_;
+    taken->reusedIn = static_cast<uint32_t>(serial_);
     return taken;
   }
 
@@ -865,7 +895,7 @@ class Builder {
     const dom::Node* parent = dom::ParentOf(element);
     const dom::Element* parentElement = parent && parent->IsElement() ? static_cast<const dom::Element*>(parent) : nullptr;
     dom::Element::LayoutStamp want;
-    want.author = css::LayoutSheetsVersion();
+    want.author = static_cast<uint32_t>(css::LayoutSheetsVersion());
     want.environment = environmentKey_;
     want.parent = parent;
     const dom::Element::Versions ev = element->VersionsInView();
@@ -875,8 +905,11 @@ class Builder {
     want.children = reuse_.structural ? ev.children : 0;
     want.parentChildren = reuse_.structural && parentElement ? pv.children : 0;
     want.parentChildAttr = reuse_.sibling && parentElement ? pv.childAttr : 0;
-    want.epoch = reuse_.allowed ? css::StyleEpochOf(element) : 0;
-    want.structEpoch = reuse_.allowed ? css::StructEpochOf(element) : 0;
+    if (reuse_.allowed) {
+      uint64_t structEpoch = 0;
+      want.epoch = static_cast<uint32_t>(css::StyleEpochsOf(element, structEpoch));
+      want.structEpoch = static_cast<uint32_t>(structEpoch);
+    }
     const dom::Element::LayoutStamp& have = element->layoutStamp;
     if (attrChanged) {
       // (What is read of the style of what is under the element is the language it is in: other attributes than lang change nothing of it.)
@@ -950,7 +983,7 @@ class Builder {
       auto t = std::make_unique<Box>();
       t->kind = Box::Kind::Text;
       t->inlineLevel = true;
-      t->style = AnonymousStyle(*style, Display::Inline);
+      t->style = AnonymousStyle(style, Display::Inline);
       t->text = text;
       raw->AddChild(std::move(t));
     }
@@ -988,7 +1021,7 @@ class Builder {
       }
     }
     // (A box taken out of the flow is placed by what is around it, by an anchor among it: it is made again each time, as what it is placed by may have changed.)
-    if (!recomputed && !flat && style->display != Display::Contents && !style->IsOutOfFlow()) {
+    if (!recomputed && !flat && style->display != Display::Contents && (!style->IsOutOfFlow() || !NeedsAnchors(*style))) {
       if (std::unique_ptr<Box> old = TakeOld(parent, element)) {
         ++g_reused;
         parent.AddChild(std::move(old));
@@ -1066,7 +1099,7 @@ class Builder {
       }
       box->style = changed;
     }
-    box->listValue = listValue;
+    if (listValue != 0) box->W().listValue = listValue;  // (most boxes have no counter: no rare block for them)
     const BoxStyle& s = *box->style;
     box->inlineLevel = !s.IsBlockLevel() && !s.IsOutOfFlow() && !s.IsFloating() &&
                        (s.display == Display::Inline || s.display == Display::InlineBlock || s.display == Display::InlineFlex || s.display == Display::InlineGrid ||
@@ -1251,7 +1284,7 @@ class Builder {
       box->style = style;
       box->inlineLevel = false;
       box->kind = Box::Kind::Block;
-      box->rubyRole = static_cast<uint8_t>(role);
+      box->W().rubyRole = static_cast<uint8_t>(role);
       return box;
     };
     std::vector<std::unique_ptr<Box>> pending;
@@ -1264,13 +1297,13 @@ class Builder {
         auto base = std::make_unique<Box>();
         base->kind = Box::Kind::Block;
         base->anonymous = true;
-        base->style = AnonymousStyle(*ruby.style, Display::Block);
+        base->style = AnonymousStyle(ruby.style, Display::Block);
         if (!ruby.style->rubyStart) {
           auto centered = std::make_shared<BoxStyle>(*base->style);
           centered->textAlign = TextAlign::Center;
           base->style = centered;
         }
-        base->rubyRole = 1;
+        base->W().rubyRole = 1;
         for (auto& p : pending) base->AddChild(std::move(p));
         columns.push_back({std::move(base), {}});
       }
@@ -1281,8 +1314,8 @@ class Builder {
         auto base = std::make_unique<Box>();
         base->kind = Box::Kind::Block;
         base->anonymous = true;
-        base->style = AnonymousStyle(*ruby.style, Display::Block);
-        base->rubyRole = 1;
+        base->style = AnonymousStyle(ruby.style, Display::Block);
+        base->W().rubyRole = 1;
         columns.push_back({std::move(base), {}});
       }
       const int role = note->style->rubyUnder ? 3 : 2;
@@ -1348,7 +1381,7 @@ class Builder {
         anonymous->kind = Box::Kind::Block;
         anonymous->anonymous = true;
         anonymous->forceBfc = true;
-        anonymous->style = AnonymousStyle(*container.style, Display::Block);
+        anonymous->style = AnonymousStyle(container.style, Display::Block);
         anonymous->hasInlineContent = true;
         for (auto& r : run) anonymous->AddChild(std::move(r));
         container.AddChild(std::move(anonymous));
@@ -1393,14 +1426,14 @@ class Builder {
       if (!ContentText(*markerStyle, element, text)) return;
     } else {
       const bool string = !type.empty() && (type[0] == '"' || type[0] == '\'');
-      text = FormatCounter(box.listValue, type);
+      text = FormatCounter(box.R().listValue, type);
       if (!string) text = styles_->Prefix(type.empty() ? "decimal" : type) + text + styles_->Suffix(type.empty() ? "decimal" : type);
     }
     if (text.empty()) return;
     auto textBox = std::make_unique<Box>();
     textBox->kind = Box::Kind::Text;
     textBox->inlineLevel = true;
-    textBox->style = AnonymousStyle(*markerStyle, Display::Inline);
+    textBox->style = AnonymousStyle(markerStyle, Display::Inline);
     textBox->text = text;
     textBox->pseudo = "marker";
     if (box.style->listStyleInside) {
@@ -1412,7 +1445,7 @@ class Builder {
         anonymous->kind = Box::Kind::Block;
         anonymous->anonymous = true;
         anonymous->hasInlineContent = true;
-        anonymous->style = AnonymousStyle(*box.style, Display::Block);
+        anonymous->style = AnonymousStyle(box.style, Display::Block);
         target = anonymous.get();
         anonymous->parent = &box;
         box.children.insert(box.children.begin(), std::move(anonymous));
@@ -1427,7 +1460,7 @@ class Builder {
       marker->outsideMarker = true;
       marker->forceBfc = true;
       marker->hasInlineContent = true;
-      marker->style = AnonymousStyle(*markerStyle, Display::Block);
+      marker->style = AnonymousStyle(markerStyle, Display::Block);
       marker->AddChild(std::move(textBox));
       box.AddChild(std::move(marker));
     }
@@ -1441,7 +1474,7 @@ class Builder {
     auto box = std::make_unique<Box>();
     box->kind = Box::Kind::Block;
     box->anonymous = true;
-    box->style = AnonymousStyle(*parent.style, display);
+    box->style = AnonymousStyle(parent.style, display);
     if (display == Display::TableCell) box->forceBfc = true;
     return box;
   }
@@ -1612,7 +1645,7 @@ class Builder {
         auto anonymous = std::make_unique<Box>();
         anonymous->kind = Box::Kind::Block;
         anonymous->anonymous = true;
-        anonymous->style = AnonymousStyle(*container.style, Display::Block);
+        anonymous->style = AnonymousStyle(container.style, Display::Block);
         anonymous->hasInlineContent = true;
         for (auto& r : run) anonymous->AddChild(std::move(r));
         output.push_back(std::move(anonymous));
@@ -1650,7 +1683,7 @@ class Builder {
 
 // The boxes of the final tree, but those taken over whole from the tree before (the registry has them).
 void Collect(Tree& tree, Box& box, uint64_t serial) {
-  if (box.reusedIn == serial) return;
+  if (box.reusedIn == static_cast<uint32_t>(serial)) return;
   if (box.node && box.parent) tree.boxesOf[box.node].push_back(&box);
   for (auto& c : box.children) Collect(tree, *c, serial);
 }
@@ -1681,7 +1714,7 @@ class Grafting {
     size_t from = 0;
     for (std::unique_ptr<Box>& slot : fresh.children) {
       Box& made = *slot;
-      if (made.reusedIn == serial_) continue;
+      if (made.reusedIn == static_cast<uint32_t>(serial_)) continue;
       size_t at = from;
       while (at < old.children.size() && !(old.children[at] && Counterparts(made, *old.children[at]))) ++at;
       if (at == old.children.size()) continue;
@@ -1690,7 +1723,7 @@ class Grafting {
       if (MayStandAlone(fresh, made, before) && Same(made, before)) {
         Dress(before, made);
         before.parent = &fresh;
-        before.reusedIn = serial_;
+        before.reusedIn = static_cast<uint32_t>(serial_);
         slot = std::move(old.children[at]);
         ++kept;
       } else if (made.style && before.style && SameStyle(*made.style, *before.style)) {
@@ -1717,14 +1750,14 @@ class Grafting {
   }
 
   bool Same(const Box& made, const Box& before) {
-    if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == serial_) return false;
+    if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == static_cast<uint32_t>(serial_)) return false;
     // (A box that depends on more than its nodes — a counter, what a replaced element holds — is compared like any other: the one that was made anew was made with those there are now.)
-    if (made.firstLineStyle || before.firstLineStyle || !before.firstLineEdits.empty() || before.anchoredStyle) return false;
-    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.listValue != before.listValue || made.rubyRole != before.rubyRole ||
-        made.outsideMarker != before.outsideMarker || made.defaultSize != before.defaultSize || made.formControl != before.formControl) return false;
-    if (made.naturalWidth != before.naturalWidth || made.naturalHeight != before.naturalHeight || made.naturalRatio != before.naturalRatio || made.emptyWidth != before.emptyWidth ||
-        made.emptyHeight != before.emptyHeight || made.controlAscent != before.controlAscent || made.attrWidth != before.attrWidth || made.attrHeight != before.attrHeight) return false;
-    if (made.text != before.text || made.imageUrl != before.imageUrl || made.children.size() != before.children.size()) return false;
+    if (made.R().firstLineStyle || before.R().firstLineStyle || !before.R().firstLineEdits.empty() || before.R().anchoredStyle) return false;
+    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole ||
+        made.outsideMarker != before.outsideMarker || made.R().defaultSize != before.R().defaultSize || made.formControl != before.formControl) return false;
+    if (made.R().naturalWidth != before.R().naturalWidth || made.R().naturalHeight != before.R().naturalHeight || made.R().naturalRatio != before.R().naturalRatio || made.R().emptyWidth != before.R().emptyWidth ||
+        made.R().emptyHeight != before.R().emptyHeight || made.R().controlAscent != before.R().controlAscent || made.R().attrWidth != before.R().attrWidth || made.R().attrHeight != before.R().attrHeight) return false;
+    if (made.text != before.text || made.R().imageUrl != before.R().imageUrl || made.children.size() != before.children.size()) return false;
     if (!made.style || !before.style || !SameStyle(*made.style, *before.style)) return false;
     for (size_t i = 0; i < made.children.size(); ++i) {
       if (!before.children[i] || !Same(*made.children[i], *before.children[i])) return false;

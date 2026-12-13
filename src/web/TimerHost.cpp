@@ -96,7 +96,9 @@ std::optional<int64_t> TimerHost::NextDelayMs() const {
   // Cancelled tasks are not waited for.
   for (const auto& [due, task] : queue_) {
     if (task.IsCancelled() || running_.count(task.GetRealm())) continue;
-    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(due - Clock::now()).count();
+    // (Rounded up: a task due in 0.7 ms said 0, the loop was woken at once, found nothing due, and asked again, round and round until it was; a wait of a whole millisecond
+    // more is never early.)
+    const auto wait = std::chrono::ceil<std::chrono::milliseconds>(due - Clock::now()).count();
     return std::max<int64_t>(0, wait);
   }
   return std::nullopt;

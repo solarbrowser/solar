@@ -24,12 +24,10 @@ struct ElementStyleSlot {
   uint64_t below = 0;    // ... and what those under it match
   uint64_t children = 0;    // ... its children
   uint64_t childTrees = 0;  // ... its children and what is under them
-  // The last three again for those only that have one of some keys (for the trees: those children that do, with what is under them).
   struct Stamped {
     std::shared_ptr<const Invalidation::Keys> keys;
     uint64_t at;
   };
-  std::vector<Stamped> belowOf, childrenOf, childTreesOf;
   uint64_t matched = 0;  // when it was matched
   uint64_t checked = 0;  // when it was last found to be good
   uint64_t reaches = 0;  // ... and the latest of the stamps that reach what is under it, as found then
@@ -46,16 +44,31 @@ struct ElementStyleSlot {
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
   uint64_t epoch = 0;  // another number each time the element was matched or its style made again: what was made from the style is good while it is the same
+  // What few elements have (stamps for some keys only, pseudo-elements that were asked for, the rules of a root or a host): apart, so that the slot of
+  // every other element is 168 bytes and not 272. Read through Few() (empty where there is none), write through MakeFew().
   struct Pseudo {
     std::string name;
     uint64_t epoch;  // of the element's style when it was made
     bool always;     // it asked a container: made again each time it is asked for
     std::shared_ptr<const ComputedStyle> computed;
   };
-  std::vector<Pseudo> pseudos;
-  // Of the root, and of a shadow host: the rules of the document, or of the shadow tree, as they last were.
-  std::shared_ptr<const std::vector<RuleSet::Entry>> rules;
-  uint64_t rulesAt = 0;  // the version they are of
+  struct Seldom {
+    // The last three stamps again for those only that have one of some keys (for the trees: those children that do, with what is under them).
+    std::vector<Stamped> belowOf, childrenOf, childTreesOf;
+    std::vector<Pseudo> pseudos;
+    // Of the root, and of a shadow host: the rules of the document, or of the shadow tree, as they last were.
+    std::shared_ptr<const std::vector<RuleSet::Entry>> rules;
+    uint64_t rulesAt = 0;  // the version they are of
+  };
+  std::unique_ptr<Seldom> seldom;
+  const Seldom& Few() const {
+    static const Seldom none;
+    return seldom ? *seldom : none;
+  }
+  Seldom& MakeFew() {
+    if (!seldom) seldom = std::make_unique<Seldom>();
+    return *seldom;
+  }
 };
 
 // What the engine is given of the page.

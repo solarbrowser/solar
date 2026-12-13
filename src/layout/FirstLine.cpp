@@ -67,8 +67,8 @@ void Visit(Box& parent, const std::function<bool(Box&)>& f, bool& stop) {
 }
 
 void Undo(LayoutContext& lc, Box& container) {
-  for (size_t i = container.firstLineEdits.size(); i-- > 0;) {
-    FirstLineEdit& e = container.firstLineEdits[i];
+  for (size_t i = container.R().firstLineEdits.size(); i-- > 0;) {
+    FirstLineEdit& e = container.rare->firstLineEdits[i];
     if (e.tail) {
       Box* head = e.box;
       if (head->kind == Box::Kind::Text) {
@@ -94,7 +94,7 @@ void Undo(LayoutContext& lc, Box& container) {
       e.box->style = e.style;
     }
   }
-  container.firstLineEdits.clear();
+  if (container.rare) container.rare->firstLineEdits.clear();
 }
 
 // The edge of an inline box that a split took away: the sides where it was cut have no border, padding or margin (box-decoration-break: slice).
@@ -143,7 +143,7 @@ void Split(LayoutContext& lc, Box& container, Box& leaf, size_t offset) {
     edit.text = leaf.text;
     edit.tail = tail.get();
     leaf.text.resize(offset);
-    container.firstLineEdits.push_back(edit);
+    container.W().firstLineEdits.push_back(edit);
   }
   Box* cur = &leaf;
   while (true) {
@@ -183,12 +183,12 @@ void Split(LayoutContext& lc, Box& container, Box& leaf, size_t offset) {
     edit.moved = moved;
     edit.style = parent->style;
     // (The style of the head is cut at the end; the edit that restores it comes with the variants.)
-    container.firstLineEdits.push_back(edit);
+    container.W().firstLineEdits.push_back(edit);
     parent->style = Sliced(*parent->style, true);
     FirstLineEdit styleEdit;
     styleEdit.box = parent;
     styleEdit.style = edit.style;
-    container.firstLineEdits.push_back(styleEdit);
+    container.W().firstLineEdits.push_back(styleEdit);
     Box* head = parent;
     Box* raw = clone.get();
     raw->parent = head->parent;
@@ -202,9 +202,9 @@ void Split(LayoutContext& lc, Box& container, Box& leaf, size_t offset) {
 }  // namespace
 
 double LayoutInlineContent(LayoutContext& lc, Box& container, double width, double& baselineOut) {
-  if (!container.firstLineStyle) return LayoutInlineContentOnce(lc, container, width, baselineOut);
+  if (!container.R().firstLineStyle) return LayoutInlineContentOnce(lc, container, width, baselineOut);
   Undo(lc, container);
-  const BoxStyle& line = *container.firstLineStyle;
+  const BoxStyle& line = *container.R().firstLineStyle;
   const auto applyVariants = [&](Box* stopAfter) {
     bool stop = false;
     Visit(container, [&](Box& b) {
@@ -212,7 +212,7 @@ double LayoutInlineContent(LayoutContext& lc, Box& container, double width, doub
         FirstLineEdit edit;
         edit.box = &b;
         edit.style = b.style;
-        container.firstLineEdits.push_back(edit);
+        container.W().firstLineEdits.push_back(edit);
         b.style = Variant(*b.style, *container.style, line);
       }
       return &b != stopAfter;
@@ -237,7 +237,7 @@ double LayoutInlineContent(LayoutContext& lc, Box& container, double width, doub
   size_t offset = 0;
   if (leaf->kind == Box::Kind::Text) {
     const size_t processedEnd = last->text.end;
-    offset = processedEnd < leaf->processedSource.size() ? leaf->processedSource[processedEnd] : leaf->text.size();
+    offset = processedEnd < leaf->SourceCount() ? leaf->SourceByte(processedEnd) : leaf->text.size();
   }
   Undo(lc, container);
   Split(lc, container, *leaf, offset);
@@ -247,13 +247,13 @@ double LayoutInlineContent(LayoutContext& lc, Box& container, double width, doub
 
 // The sizes of the contents: all of them are on the first line when it does not break, and only the first word is when it does.
 void InlineContentSizes(LayoutContext& lc, Box& container, double& minContent, double& maxContent) {
-  if (!container.firstLineStyle) {
+  if (!container.R().firstLineStyle) {
     InlineContentSizesOnce(lc, container, minContent, maxContent, nullptr);
     return;
   }
   // (The boxes may be split and styled already, by a layout; they are left as they are, and the styles are put back.)
   std::map<const Box*, std::shared_ptr<const BoxStyle>> original;
-  for (const FirstLineEdit& e : container.firstLineEdits) if (!e.tail && !original.count(e.box)) original[e.box] = e.style;
+  for (const FirstLineEdit& e : container.R().firstLineEdits) if (!e.tail && !original.count(e.box)) original[e.box] = e.style;
   std::vector<Box*> boxes;
   std::vector<std::shared_ptr<const BoxStyle>> current;
   bool stop = false;
@@ -268,7 +268,7 @@ void InlineContentSizes(LayoutContext& lc, Box& container, double& minContent, d
     for (size_t i = 0; i < boxes.size(); ++i) {
       const auto found = original.find(boxes[i]);
       const BoxStyle& base = found != original.end() ? *found->second : *current[i];
-      boxes[i]->style = line ? Variant(base, *container.style, *container.firstLineStyle) : (found != original.end() ? found->second : current[i]);
+      boxes[i]->style = line ? Variant(base, *container.style, *container.R().firstLineStyle) : (found != original.end() ? found->second : current[i]);
     }
   };
   double normalMin, normalMax;
@@ -303,7 +303,7 @@ void ApplyFirstLines(LayoutContext& lc, Box& root) {
       }
       target = next;
     }
-    if (target && !target->firstLineStyle) target->firstLineStyle = style;
+    if (target && !target->R().firstLineStyle) target->W().firstLineStyle = style;
   };
   walk(root);
 }

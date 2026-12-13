@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
+#include <variant>
 
 namespace solar::css {
 
@@ -87,9 +89,12 @@ std::u32string Preprocess(std::string_view text) {
   return out;
 }
 
+// The input is code points: a std::u32string, or, for text of ASCII alone, the bytes as they are (a string_view of the text itself when nothing needs
+// preprocessing, which is nearly every sheet: a 4.5 MB sheet is not copied into 18 MB of code points first).
+template <class S>
 class Lexer {
  public:
-  explicit Lexer(std::u32string input) : input_(std::move(input)) {}
+  explicit Lexer(S input) : input_(std::move(input)) {}
 
   std::vector<Token> Run() {
     std::vector<Token> tokens;
@@ -101,10 +106,12 @@ class Lexer {
     }
     return tokens;
   }
+  Token Next() { return ConsumeToken(); }
 
  private:
-  char32_t Peek(size_t ahead = 0) const { return pos_ + ahead < input_.size() ? input_[pos_ + ahead] : kEof; }
-  char32_t Consume() { return pos_ < input_.size() ? input_[pos_++] : kEof; }
+  char32_t At(size_t i) const { return static_cast<char32_t>(static_cast<std::make_unsigned_t<typename S::value_type>>(input_[i])); }
+  char32_t Peek(size_t ahead = 0) const { return pos_ + ahead < input_.size() ? At(pos_ + ahead) : kEof; }
+  char32_t Consume() { return pos_ < input_.size() ? At(pos_++) : kEof; }
 
   static bool ValidEscape(char32_t first, char32_t second) { return first == '\\' && !IsNewline(second); }
   bool StartsValidEscape(size_t at = 0) const { return ValidEscape(Peek(at), Peek(at + 1)); }
@@ -194,7 +201,7 @@ class Lexer {
       while (IsDigit(Peek())) Consume();
     }
     std::string text;
-    for (size_t i = start; i < pos_; ++i) AppendUtf8(text, input_[i]);
+    for (size_t i = start; i < pos_; ++i) AppendUtf8(text, At(i));
     token.number = std::strtod(text.c_str(), nullptr);
     token.isInteger = integer;
     token.hasSign = sign;
@@ -410,13 +417,68 @@ class Lexer {
     return Delim(c);
   }
 
-  std::u32string input_;
+  S input_;
   size_t pos_ = 0;
 };
 
+// What the text needs before it is read: nothing (ASCII with no CR, FF or NUL), CR and FF made LF (ASCII), or the whole preprocessing into code points.
+enum class Input { AsIs, Ascii, Wide };
+Input InputOf(std::string_view text) {
+  Input kind = Input::AsIs;
+  for (const char c : text) {
+    const unsigned char b = static_cast<unsigned char>(c);
+    if (b >= 0x80 || b == 0) return Input::Wide;
+    if (b == '\r' || b == '\f') kind = Input::Ascii;
+  }
+  return kind;
+}
+
+std::string PreprocessAscii(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '\r') {
+      out.push_back('\n');
+      if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
+    } else if (c == '\f') {
+      out.push_back('\n');
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
-std::vector<Token> Tokenize(std::string_view text) { return Lexer(Preprocess(text)).Run(); }
+std::vector<Token> Tokenize(std::string_view text) {
+  switch (InputOf(text)) {
+    case Input::AsIs: return Lexer<std::string_view>(text).Run();
+    case Input::Ascii: return Lexer<std::string>(PreprocessAscii(text)).Run();
+    case Input::Wide: break;
+  }
+  return Lexer<std::u32string>(Preprocess(text)).Run();
+}
+
+struct TokenReader::Impl {
+  std::variant<Lexer<std::string_view>, Lexer<std::string>, Lexer<std::u32string>> lexer;
+};
+
+TokenReader::TokenReader(std::string_view text) {
+  switch (InputOf(text)) {
+    case Input::AsIs: impl_.reset(new Impl{Lexer<std::string_view>(text)}); return;
+    case Input::Ascii: impl_.reset(new Impl{Lexer<std::string>(PreprocessAscii(text))}); return;
+    case Input::Wide: break;
+  }
+  impl_.reset(new Impl{Lexer<std::u32string>(Preprocess(text))});
+}
+
+TokenReader::~TokenReader() = default;
+
+Token TokenReader::Next() {
+  return std::visit([](auto& lexer) { return lexer.Next(); }, impl_->lexer);
+}
 
 std::string EscapeIdentifier(std::string_view text) {
   // CSS.escape, from the CSSOM.

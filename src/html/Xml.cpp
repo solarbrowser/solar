@@ -1106,8 +1106,8 @@ struct Serialization {
     }
     markup += ">";
     if (skipEndTag) return markup;
-    if (html && element->localName == "template" && element->templateContents) {
-      markup += Children(element->templateContents, inherited, map, index);
+    if (html && element->localName == "template" && element->X().templateContents) {
+      markup += Children(element->X().templateContents, inherited, map, index);
     } else {
       markup += Children(element, inherited, map, index);
     }
@@ -1256,7 +1256,7 @@ struct Serialization {
     }
     bool styleWritten = false;
     std::string styleValue;
-    std::vector<std::pair<std::string, std::string>> localNameSet;
+    std::vector<std::pair<dom::Name, dom::Name>> localNameSet;
     for (const dom::Attr* attribute : element->attributes) {
       const std::optional<std::string> attributeNs = Ns(attribute->namespaceUri);
       const auto name = std::make_pair(attribute->namespaceUri, attribute->localName);

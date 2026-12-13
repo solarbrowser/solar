@@ -42,15 +42,14 @@ void AppendUtf8(std::string& out, char32_t c) {
   }
 }
 
-// UTF-8 to code points; what is malformed is U+FFFD, one for each maximal subpart as the Encoding Standard has it.
-std::u32string DecodeUtf8(std::string_view text) {
-  std::u32string out;
-  out.reserve(text.size());
+// UTF-8 to code points, each given to `emit`; what is malformed is U+FFFD, one for each maximal subpart as the Encoding Standard has it.
+template <typename Emit>
+void DecodeUtf8Into(std::string_view text, Emit&& emit) {
   size_t i = 0;
   while (i < text.size()) {
     const unsigned char lead = static_cast<unsigned char>(text[i]);
     if (lead < 0x80) {
-      out.push_back(lead);
+      emit(lead);
       ++i;
       continue;
     }
@@ -69,7 +68,7 @@ std::u32string DecodeUtf8(std::string_view text) {
       if (lead == 0xF0) lower = 0x90;
       if (lead == 0xF4) upper = 0x8F;
     } else {
-      out.push_back(0xFFFD);
+      emit(0xFFFD);
       ++i;
       continue;
     }
@@ -85,43 +84,78 @@ std::u32string DecodeUtf8(std::string_view text) {
       upper = 0xBF;
       ++i;
     }
-    out.push_back(ok ? point : 0xFFFD);
+    emit(ok ? point : 0xFFFD);
   }
-  return out;
 }
 
 // Code points of an UTF-8 string, which is what the temporary buffer is.
 template <typename Fn>
 void ForEachCodePoint(const std::string& text, Fn&& fn) {
-  for (char32_t c : DecodeUtf8(text)) fn(c);
+  DecodeUtf8Into(text, fn);
 }
 
 }  // namespace
 
-std::u32string Tokenizer::Normalize(std::string_view markup) {
-  const std::u32string decoded = DecodeUtf8(markup);
-  std::u32string out;
-  out.reserve(decoded.size());
-  // Newlines: CR LF and a lone CR are both a LF.
-  for (size_t i = 0; i < decoded.size(); ++i) {
-    if (decoded[i] == '\r') {
-      out.push_back('\n');
-      if (i + 1 < decoded.size() && decoded[i + 1] == '\n') ++i;
+void CodePoints::Widen(uint8_t width) {
+  if (width_ == 1 && width == 2) {
+    bmp_.reserve(narrow_.capacity());
+    for (char c : narrow_) bmp_.push_back(static_cast<unsigned char>(c));
+  } else {
+    wide_.reserve(size() + size() / 4 + 16);
+    for (size_t i = 0; i < size(); ++i) wide_.push_back((*this)[i]);
+    std::u16string().swap(bmp_);
+  }
+  std::string().swap(narrow_);
+  width_ = width;
+}
+
+void CodePoints::Insert(size_t at, const CodePoints& text) {
+  if (text.width_ > width_) Widen(text.width_);
+  if (width_ == 1) {
+    narrow_.insert(at, text.narrow_);
+  } else if (width_ == 2) {
+    if (text.width_ == 2) {
+      bmp_.insert(at, text.bmp_);
     } else {
-      out.push_back(decoded[i]);
+      std::u16string wider(text.size(), u'\0');
+      for (size_t i = 0; i < text.size(); ++i) wider[i] = static_cast<char16_t>(text[i]);
+      bmp_.insert(at, wider);
+    }
+  } else {
+    if (text.width_ == 4) {
+      wide_.insert(at, text.wide_);
+    } else {
+      std::u32string wider(text.size(), U'\0');
+      for (size_t i = 0; i < text.size(); ++i) wider[i] = text[i];
+      wide_.insert(at, wider);
     }
   }
+}
+
+CodePoints Tokenizer::Normalize(std::string_view markup) {
+  CodePoints out;
+  out.reserve(markup.size());
+  // Newlines: CR LF and a lone CR are both a LF.
+  bool afterCr = false;
+  DecodeUtf8Into(markup, [&](char32_t c) {
+    if (c == '\n' && afterCr) {
+      afterCr = false;
+      return;
+    }
+    afterCr = c == '\r';
+    out.push_back(afterCr ? U'\n' : c);
+  });
   return out;
 }
 
 Tokenizer::Tokenizer(std::string_view markup) : input_(Normalize(markup)) {}
 
-void Tokenizer::Append(std::string_view markup) { input_ += Normalize(markup); }
+void Tokenizer::Append(std::string_view markup) { input_.Append(Normalize(markup)); }
 
 void Tokenizer::InsertAtPosition(std::string_view markup) {
-  const std::u32string text = Normalize(markup);
+  const CodePoints text = Normalize(markup);
   const size_t at = std::min(std::max(insertAt_, pos_), input_.size());
-  input_.insert(at, text);
+  input_.Insert(at, text);
   insertAt_ = at + text.size();
 }
 

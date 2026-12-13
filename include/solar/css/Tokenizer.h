@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -59,6 +60,21 @@ struct Token {
 };
 
 std::vector<Token> Tokenize(std::string_view text);
+
+// The tokens of a text one at a time, for a reader that looks no further than the next one: a sheet of megabytes is not held as a million tokens
+// (a hundred bytes each) at once. `text` must outlive the reader. Gives EndOfFile at the end, and again after it.
+class TokenReader {
+ public:
+  explicit TokenReader(std::string_view text);
+  ~TokenReader();
+  TokenReader(const TokenReader&) = delete;
+  TokenReader& operator=(const TokenReader&) = delete;
+  Token Next();
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 // Appends a code point as UTF-8.
 void AppendUtf8(std::string& out, char32_t c);

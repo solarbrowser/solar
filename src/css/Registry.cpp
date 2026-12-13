@@ -162,8 +162,8 @@ std::map<std::string, RegisteredProperty> RegisteredFromSheets(dom::Document* do
   if (!document) return fromRules;
   for (dom::Node* node = document; node; node = node->NextInTree(document)) {
     dom::Element* element = dom::AsElement(node);
-    if (element && element->styleSheet) {
-      const CssStyleSheet* sheet = static_cast<const CssStyleSheet*>(element->styleSheet);
+    if (element && element->X().styleSheet) {
+      const CssStyleSheet* sheet = static_cast<const CssStyleSheet*>(element->X().styleSheet);
       if (!sheet->disabled) CollectRules(sheet->rules, fromRules);
     }
   }
@@ -195,7 +195,7 @@ std::vector<std::string> RegisteredNames(dom::Document* document) {
   std::map<std::string, RegisteredProperty> fromRules;
   for (dom::Node* node = document; node; node = node->NextInTree(document)) {
     dom::Element* element = dom::AsElement(node);
-    if (element && element->styleSheet) CollectRules(static_cast<const CssStyleSheet*>(element->styleSheet)->rules, fromRules);
+    if (element && element->X().styleSheet) CollectRules(static_cast<const CssStyleSheet*>(element->X().styleSheet)->rules, fromRules);
   }
   for (const auto& [name, property] : fromRules) {
     if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);

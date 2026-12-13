@@ -180,7 +180,7 @@ void Walk(LayoutContext& lc, Box& box) {
   auto letterText = std::make_unique<Box>();
   letterText->kind = Box::Kind::Text;
   letterText->inlineLevel = true;
-  letterText->style = AnonymousStyle(*style, Display::Inline);
+  letterText->style = AnonymousStyle(style, Display::Inline);
   letterText->text = letters;
   letterText->node = textBox.node;
   letterText->textOffset = textBox.textOffset + skip;

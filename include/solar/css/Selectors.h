@@ -38,6 +38,44 @@ enum class PseudoClass : uint8_t {
   Playing, Paused, Muted, Autofill, Past, Current, Future, LocalLink, Host, Open, Closed,
 };
 
+// A name that may be absent, in the room of one name (std::optional took two): absent is a name no style sheet can write.
+class OptionalName {
+ public:
+  OptionalName() = default;
+  OptionalName(const std::optional<dom::Name>& other) : name_(other ? *other : Absent()) {}
+  OptionalName& operator=(const std::optional<dom::Name>& other) {
+    name_ = other ? *other : Absent();
+    return *this;
+  }
+  OptionalName& operator=(const std::optional<std::string>& other) {
+    if (other) name_ = *other;
+    else name_ = Absent();
+    return *this;
+  }
+  OptionalName& operator=(const dom::Name& name) {
+    name_ = name;
+    return *this;
+  }
+  OptionalName& operator=(std::string_view text) {
+    name_ = text;
+    return *this;
+  }
+  OptionalName& operator=(const std::string& text) { return *this = std::string_view(text); }
+  OptionalName& operator=(const char* text) { return *this = std::string_view(text); }
+  explicit operator bool() const { return has_value(); }
+  bool has_value() const { return !(name_ == Absent()); }
+  const dom::Name& operator*() const { return name_; }
+  const dom::Name* operator->() const { return &name_; }
+  void reset() { name_ = Absent(); }
+
+ private:
+  static const dom::Name& Absent() {
+    static const dom::Name absent("\x01(none)");
+    return absent;
+  }
+  dom::Name name_ = Absent();
+};
+
 struct SimpleSelector {
   enum class Kind : uint8_t {
     Type,
@@ -73,9 +111,9 @@ struct SimpleSelector {
   // (Kept once for the whole process, as the names of elements and attributes are: a selector was 224 bytes, and a page has a hundred thousand of them.)
   dom::Name name;
   // A type's or an attribute's namespace: "*" any, "" none, or absent for "any, as no default is declared".
-  std::optional<dom::Name> namespaceName;
+  OptionalName namespaceName;
   // The namespace the prefix (or the default namespace) stands for, once a style sheet has said which: what is matched against.
-  std::optional<dom::Name> namespaceUri;
+  OptionalName namespaceUri;
   RareString value;  // an attribute selector's
   RareStrings languages;
   std::shared_ptr<std::vector<ComplexSelector>> list;  // the arguments of :not(), :is(), :where(), :has(), :nth-child(... of S)

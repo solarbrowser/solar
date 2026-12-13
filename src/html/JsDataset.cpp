@@ -12,7 +12,7 @@
 #include "solar/html/HtmlBindings.h"
 #include "solar/web/DomBindingsInternal.h"
 
-// HTMLElement.dataset, a DOMStringMap (https://html.spec.whatwg.org/multipage/dom.html#domstringmap): the data-* attributes of an
+// HTMLElement.X().dataset, a DOMStringMap (https://html.spec.whatwg.org/multipage/dom.html#domstringmap): the data-* attributes of an
 // element as properties, data-foo-bar as fooBar.
 namespace solar::html {
 
@@ -112,14 +112,14 @@ Value IllegalConstructor(Context& ctx, Value, qe::Args, Value) {
 Value GetDataset(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = dom::ThisElement(ctx, t);
   if (!self) return qe::Undefined();
-  if (!self->dataset) {
+  if (!self->X().dataset) {
     JsDataset* map = Heap::Allocate<JsDataset>();
     map->initialize_prototype(static_cast<Object*>(qe::GetRealmData(ctx, &g_key)));
     map->element = self;
-    self->dataset = map;
+    self->MakeX().dataset = map;
     self->NoteWrite();
   }
-  return qe::FromObject(self->dataset);
+  return qe::FromObject(self->X().dataset);
 }
 
 }  // namespace

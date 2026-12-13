@@ -127,8 +127,8 @@ dom::Element* FocusDelegate(dom::Node* where) {
   for (dom::Node* node = where->NextInTree(where); node; node = node->NextInTree(where)) {
     dom::Element* element = dom::AsElement(node);
     if (!element) continue;
-    if (element->shadowRoot && element->shadowRoot->delegatesFocus) {
-      if (dom::Element* delegate = FocusDelegate(element->shadowRoot)) return delegate;
+    if (element->Shadow() && element->Shadow()->delegatesFocus) {
+      if (dom::Element* delegate = FocusDelegate(element->Shadow())) return delegate;
       continue;
     }
     if (IsFocusable(element)) return element;
@@ -137,7 +137,7 @@ dom::Element* FocusDelegate(dom::Node* where) {
 }
 
 dom::Element* DesignatedFocusableArea(dom::Element* element) {
-  if (element->shadowRoot && element->shadowRoot->delegatesFocus) return FocusDelegate(element->shadowRoot);
+  if (element->Shadow() && element->Shadow()->delegatesFocus) return FocusDelegate(element->Shadow());
   return IsFocusable(element) ? element : nullptr;
 }
 
@@ -204,7 +204,7 @@ Value Focus(Context& ctx, Value t, qe::Args, Value) {
   if (!self || !self->nodeDocument) return qe::Undefined();
   // A host that delegates the focus does not take it from what already has it inside.
   dom::Document* document = self->nodeDocument;
-  if (self->shadowRoot && self->shadowRoot->delegatesFocus && document->focusedElement && InShadowTreeOf(document->focusedElement, self)) return qe::Undefined();
+  if (self->Shadow() && self->Shadow()->delegatesFocus && document->focusedElement && InShadowTreeOf(document->focusedElement, self)) return qe::Undefined();
   dom::Element* target = DesignatedFocusableArea(self);
   if (!target) return qe::Undefined();
   MoveFocus(ctx, target->nodeDocument, target);
@@ -215,7 +215,7 @@ Value Blur(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = ThisHtmlOrSvg(ctx, t);
   if (!self || !self->nodeDocument) return qe::Undefined();
   dom::Element* focused = self->nodeDocument->focusedElement;
-  const bool delegating = self->shadowRoot && self->shadowRoot->delegatesFocus && focused && InShadowTreeOf(focused, self);
+  const bool delegating = self->Shadow() && self->Shadow()->delegatesFocus && focused && InShadowTreeOf(focused, self);
   if (focused == self || delegating) MoveFocus(ctx, self->nodeDocument, nullptr);
   return qe::Undefined();
 }
@@ -226,7 +226,7 @@ Value GetTabIndex(Context& ctx, Value t, qe::Args, Value) {
   if (!self) return qe::Undefined();
   long value = 0;
   if (ParseTabIndex(self, value)) return Value(static_cast<double>(value));
-  return Value(static_cast<double>((NativelyFocusable(self) || (self->shadowRoot && self->shadowRoot->delegatesFocus && false)) ? 0 : -1));
+  return Value(static_cast<double>((NativelyFocusable(self) || (self->Shadow() && self->Shadow()->delegatesFocus && false)) ? 0 : -1));
 }
 
 Value SetTabIndex(Context& ctx, Value t, qe::Args args, Value) {

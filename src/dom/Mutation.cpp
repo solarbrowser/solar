@@ -147,8 +147,8 @@ void Queue(PendingRecord base, bool coalesce = false) {
   };
   std::vector<Interest> interested;
   for (Node* node = base.target; node; node = node->parentNode) {
-    if (!node->registrations) continue;
-    for (const Registration& registration : *node->registrations) {
+    if (!node->Registrations()) continue;
+    for (const Registration& registration : *node->Registrations()) {
       const MutationOptions& options = registration.options;
       if (node != base.target && !options.subtree) continue;
       if (base.type == "attributes") {
@@ -201,8 +201,8 @@ JsMutationObserver* ThisObserver(Context& ctx, const Value& t) {
 }
 
 void RemoveRegistrations(Node* node, const std::function<bool(const Registration&)>& predicate) {
-  if (!node->registrations) return;
-  auto& list = *node->registrations;
+  if (!node->Registrations()) return;
+  auto& list = *node->Registrations();
   const size_t before = list.size();
   std::erase_if(list, predicate);
   g_registrations -= before - list.size();
@@ -240,8 +240,8 @@ Value Notify(Context& ctx, Value, qe::Args, Value) {
     // (And the nodes it was only transiently registered on are not kept: it marks every one of this list, so each node that was taken out of an observed tree stayed as long as the observer, with all that was
     // under it: a page that makes its list again by innerHTML every second kept every list it had made.)
     std::erase_if(observer->nodes, [&](Node* node) {
-      if (!node->registrations) return true;
-      for (const Registration& r : *node->registrations) if (r.observer == observer) return false;
+      if (!node->Registrations()) return true;
+      for (const Registration& r : *node->Registrations()) if (r.observer == observer) return false;
       return true;
     });
     if (records.empty()) continue;
@@ -348,8 +348,7 @@ Value Observe(Context& ctx, Value t, qe::Args args, Value) {
     return qe::Undefined();
   }
 
-  if (!target->registrations) target->registrations = std::make_unique<std::vector<Registration>>();
-  for (Registration& registration : *target->registrations) {
+  for (Registration& registration : target->MakeRegistrations()) {
     if (registration.observer != self || registration.transient) continue;
     for (Node* node : self->nodes) RemoveRegistrations(node, [&](const Registration& r) { return r.transient && r.source == registration.id; });
     registration.options = options;
@@ -359,7 +358,7 @@ Value Observe(Context& ctx, Value t, qe::Args args, Value) {
   registration.observer = self;
   registration.options = options;
   registration.id = g_nextId++;
-  target->registrations->push_back(std::move(registration));
+  target->MakeRegistrations().push_back(std::move(registration));
   ++g_registrations;
   self->nodes.push_back(target);
   self->NoteWrite();
@@ -489,8 +488,8 @@ void QueueCharacterDataRecord(Node* node, const std::string& oldValue, bool coal
   // (The old data is copied for a record only if an observer will want it: a text that grows by the piece, as the parser makes it, would be copied each time.)
   bool observed = false, wantsOld = false;
   for (Node* n = node; n; n = n->parentNode) {
-    if (!n->registrations) continue;
-    for (const Registration& registration : *n->registrations) {
+    if (!n->Registrations()) continue;
+    for (const Registration& registration : *n->Registrations()) {
       if (registration.options.characterData && (n == node || registration.options.subtree)) {
         observed = true;
         if (registration.options.characterDataOldValue) wantsOld = true;
@@ -507,18 +506,18 @@ void QueueCharacterDataRecord(Node* node, const std::string& oldValue, bool coal
 
 void RegisterTransientObservers(Node* node, Node* oldParent) {
   for (Node* ancestor = oldParent; ancestor; ancestor = ancestor->parentNode) {
-    if (!ancestor->registrations) continue;
+    if (!ancestor->Registrations()) continue;
     // Copied: the node's own list may be the one being added to.
-    const std::vector<Registration> registrations = *ancestor->registrations;
+    const std::vector<Registration> registrations = *ancestor->Registrations();
     for (const Registration& registration : registrations) {
       if (!registration.options.subtree || registration.transient) continue;
-      if (!node->registrations) node->registrations = std::make_unique<std::vector<Registration>>();
+
       Registration transient;
       transient.observer = registration.observer;
       transient.options = registration.options;
       transient.transient = true;
       transient.source = registration.id;
-      node->registrations->push_back(std::move(transient));
+      node->MakeRegistrations().push_back(std::move(transient));
       node->NoteWrite();
       ++g_registrations;
       auto* observer = static_cast<JsMutationObserver*>(registration.observer);

@@ -211,7 +211,7 @@ FloatRecord PlaceFloat(LayoutContext& lc, Box& box, double cbLeft, double cbWidt
 void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double& w, double& h, bool ignoreWidth) {
   const BoxStyle& s = *box.style;
   // The natural size and the attributes, but for what size containment says: it has none of its own, and contain-intrinsic-size is the size instead.
-  double nw = box.naturalWidth, nh = box.naturalHeight, nr = box.naturalRatio, aw = box.attrWidth, ah = box.attrHeight;
+  double nw = box.R().naturalWidth, nh = box.R().naturalHeight, nr = box.R().naturalRatio, aw = box.R().attrWidth, ah = box.R().attrHeight;
   if (s.containSizeInline) { nw = s.containIntrinsicWidthSet ? s.containIntrinsicWidth.value : 0; nr = 0; aw = -1; }
   if (s.containSizeBlock) { nh = s.containIntrinsicHeightSet ? s.containIntrinsicHeight.value : 0; nr = 0; ah = -1; }
   const bool contained = s.containSizeInline || s.containSizeBlock;
@@ -225,7 +225,7 @@ void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double
   if (s.height.kind == Length::Kind::Stretch && Known(cbHeight)) cssH = std::max(0.0, cbHeight - MarginOf(s, 0, cbWidth) - MarginOf(s, 2, cbWidth) - extrasV);
   double ratio = nr;
   if (!contained) {
-    if (ratio <= 0 && nw > 0 && nh > 0 && !box.defaultSize) ratio = nw / nh;
+    if (ratio <= 0 && nw > 0 && nh > 0 && !box.R().defaultSize) ratio = nw / nh;
     if (ratio <= 0 && aw > 0 && ah > 0) ratio = aw / ah;
   }
   if (s.aspectRatio > 0 && !s.aspectRatioAuto) ratio = s.aspectRatio;
@@ -286,24 +286,24 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     ReplacedContentSize(box, kNaN, kNaN, w, h);
     box.minContent = box.maxContent = w;
     // (With a ratio alone it can be made as small as its room: a flex or grid track is not held open at 300.)
-    if (box.naturalWidth < 0 && box.naturalHeight < 0 && box.naturalRatio > 0 && s.width.IsAuto() && s.height.IsAuto()) box.minContent = 0;
+    if (box.R().naturalWidth < 0 && box.R().naturalHeight < 0 && box.R().naturalRatio > 0 && s.width.IsAuto() && s.height.IsAuto()) box.minContent = 0;
     return;
   }
   if (s.containSizeInline && (!IsGridDisplay(s.display) || s.gridLanes)) {  // its contents count for nothing
     const dom::Element* element = box.element();
     // (content-visibility: auto keeps the block size it had, not the inline size, as the engines that sized the tests do.)
-    if (s.containIntrinsicWidthAuto && s.skipContents && element && element->lastRenderedWidth >= 0) {
-      box.minContent = box.maxContent = element->lastRenderedWidth;
+    if (s.containIntrinsicWidthAuto && s.skipContents && element && element->X().lastRenderedWidth >= 0) {
+      box.minContent = box.maxContent = element->X().lastRenderedWidth;
       return;
     }
-    box.minContent = box.maxContent = s.containIntrinsicWidthSet ? s.containIntrinsicWidth.value : (box.emptyWidth >= 0 ? box.emptyWidth : 0);
+    box.minContent = box.maxContent = s.containIntrinsicWidthSet ? s.containIntrinsicWidth.value : (box.R().emptyWidth >= 0 ? box.R().emptyWidth : 0);
     return;
   }
   if (box.formControl) {
-    box.minContent = box.maxContent = box.naturalWidth;
+    box.minContent = box.maxContent = box.R().naturalWidth;
     return;
   }
-  if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->rubyRole != 0) {
+  if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->R().rubyRole != 0) {
     RubyContentSizes(lc, box, box.minContent, box.maxContent);
     return;
   }
@@ -332,7 +332,7 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     double extras = ExtrasHorizontal(*child) + MarginOf(cs, 1, 0) + MarginOf(cs, 3, 0);
     double mn = child->minContent, mx = child->maxContent;
     // (The natural width of a text area has the room of a scrollbar in it, which is not there twice when it has one.)
-    if (child->formControl && child->scrollbar.Horizontal() > 0) { mn = std::max(0.0, mn - child->scrollbar.Horizontal()); mx = std::max(0.0, mx - child->scrollbar.Horizontal()); }
+    if (child->formControl && child->Scrollbar().Horizontal() > 0) { mn = std::max(0.0, mn - child->Scrollbar().Horizontal()); mx = std::max(0.0, mx - child->Scrollbar().Horizontal()); }
     const double fixed = ResolveSize(cs.width, kNaN);
     if (Known(fixed)) {
       const double w = cs.boxSizing == BoxSizing::BorderBox ? std::max(0.0, fixed - ExtrasHorizontal(*child)) : fixed;
@@ -560,7 +560,7 @@ namespace {
 
 // The room the scrollbars and gutters of a box take, on the sides they are on: part of its padding (https://www.w3.org/TR/css-overflow-4/#scrollbar-gutter-property).
 void ReserveScrollbars(Box& box) {
-  box.scrollbar = Edges();
+  box.SetScrollbar(Edges());
   if (box.replaced || box.kind != Box::Kind::Block) return;
   const BoxStyle& p = box.style->Physical();
   const auto scrollable = [](Overflow o) { return o != Overflow::Visible && o != Overflow::Clip; };
@@ -590,7 +590,7 @@ void ReserveScrollbars(Box& box) {
   logical[LogicalSideOf(mode, 1)] += right;
   logical[LogicalSideOf(mode, 2)] += bottom;
   logical[LogicalSideOf(mode, 3)] += left;
-  box.scrollbar = {logical[0], logical[1], logical[2], logical[3]};
+  box.SetScrollbar({logical[0], logical[1], logical[2], logical[3]});
   box.padding.top += logical[0];
   box.padding.right += logical[1];
   box.padding.bottom += logical[2];
@@ -627,8 +627,8 @@ static void LayoutBlockLevelDetecting(LayoutContext& lc, Box& box, double cbWidt
   const bool keepOwnFrame = lc.keepOwnFrame;
   dom::Element* const element = box.node && box.node->IsElement() ? static_cast<dom::Element*>(box.node) : nullptr;
   // Without the keyword there is no last remembered size.
-  if (element && element->lastRenderedWidth >= 0 && !box.style->containIntrinsicWidthAuto && !box.style->containIntrinsicHeightAuto && !box.style->contentVisibilityAuto) {
-    element->lastRenderedWidth = element->lastRenderedHeight = -1;
+  if (element && element->X().lastRenderedWidth >= 0 && !box.style->containIntrinsicWidthAuto && !box.style->containIntrinsicHeightAuto && !box.style->contentVisibilityAuto) {
+    if (element->extras) element->extras->lastRenderedWidth = element->extras->lastRenderedHeight = -1;
   }
   box.scrollbarForce[0] = box.scrollbarForce[1] = false;
   if (element && lc.tree.keepScrollbars) {
@@ -666,9 +666,35 @@ namespace {
 bool SameNumber(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
 
 // A box in a block container's flow, whose parent only places it (and does not reach into what is inside it afterwards), outside of multicol containers.
+bool InlineAtomMemoOff() {
+  static const bool off = std::getenv("SOLAR_NO_ATOM_MEMO") != nullptr;
+  return off;
+}
+
 bool MemoEligible(const Box& box) {
-  if (box.kind != Box::Kind::Block || box.inlineLevel || box.outsideMarker || !box.parent || box.parent->kind != Box::Kind::Block) return false;
+  if (box.kind != Box::Kind::Block || box.outsideMarker || !box.parent) return false;
   if (box.style->IsOutOfFlow()) return false;
+  if (box.inlineLevel) {
+    // An atomic inline (an inline-block, inline-flex or inline-grid) is its own formatting context, laid out in the room its line gives it and put where the line says after:
+    // how it is laid out depends on what it is asked alone, as a block's does. (Not a replaced one, which is quick to lay out, nor a table, whose wrapper is laid out by its own rules.)
+    if (InlineAtomMemoOff() || box.replaced) return false;
+    const Display own = box.style->display;
+    if (own != Display::InlineBlock && own != Display::InlineFlowRoot && own != Display::InlineFlex && own != Display::InlineGrid) return false;
+    // (Its width is fit to its contents, which follows the scrollbars of what is in it: not for one with something that scrolls by itself in it, as for a float.)
+    if (!PlacedFromInputsAlone(box) || (box.FeaturesBelow() & Box::kOutOfFlow)) return false;
+    const Box* container = box.parent;
+    while (container && container->kind == Box::Kind::Inline) container = container->parent;
+    if (!container || container->kind != Box::Kind::Block || container->style->writingMode != WritingMode::HorizontalTb) return false;
+    switch (container->style->display) {
+      case Display::Block: case Display::FlowRoot: case Display::ListItem: case Display::InlineBlock: case Display::InlineFlowRoot: break;
+      default: return false;
+    }
+    for (const Box* p = container; p; p = p->parent) {
+      if (p->style->IsMulticol()) return false;
+    }
+    return true;
+  }
+  if (box.parent->kind != Box::Kind::Block) return false;
   // (A float is laid out as a box of its own formatting context, as wide as its contents: how it is laid out does not depend on where it is put, which the parent works out after.)
   if (box.style->IsFloating()) {
     const Display d = box.parent->style->display;
@@ -721,8 +747,6 @@ void ResetStatics(Box& box) {
   }
 }
 
-namespace {
-
 // Whether the box, or one under it, scrolls when its contents overflow (an overflow of auto): the scrollbars an earlier pass found stay in a layout made again (keepScrollbars) for those boxes only.
 bool SubtreeHasAutoOverflow(const Box& box) {
   if (box.autoOverflowBelow >= 0) return box.autoOverflowBelow != 0;
@@ -733,6 +757,8 @@ bool SubtreeHasAutoOverflow(const Box& box) {
   return has;
 }
 
+namespace {
+
 bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
   return memo.valid && memo.shrinkToFit == shrinkToFit && memo.keepOwnFrame == lc.keepOwnFrame && memo.keepScrollbars == (lc.tree.keepScrollbars && SubtreeHasAutoOverflow(box)) &&
          SameNumber(memo.cbWidth, cbWidth) && SameNumber(memo.cbHeight, cbHeight) && SameNumber(memo.forceWidth, lc.forceWidth) && SameNumber(memo.forceHeight, lc.forceHeight) &&
@@ -741,7 +767,7 @@ bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, doub
 
 void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
   box.x = memo.x; box.y = memo.y; box.width = memo.width; box.height = memo.height; box.ownWidth = memo.ownWidth; box.ownHeight = memo.ownHeight;
-  box.margin = memo.margin; box.border = memo.border; box.padding = memo.padding; box.scrollbar = memo.scrollbar;
+  box.margin = memo.margin; box.border = memo.border; box.padding = memo.padding; box.SetScrollbar(memo.scrollbar);
   box.scrollbarForce[0] = memo.scrollbarForce[0]; box.scrollbarForce[1] = memo.scrollbarForce[1];
   box.topPositive = memo.topPositive; box.topNegative = memo.topNegative; box.bottomPositive = memo.bottomPositive; box.bottomNegative = memo.bottomNegative;
   box.collapsedThrough = memo.collapsedThrough;
@@ -754,7 +780,7 @@ void StoreInMemo(LayoutMemo& memo, const LayoutMemo& key, const Box& box) {
   memo = key;
   memo.valid = true;
   memo.x = box.x; memo.y = box.y; memo.width = box.width; memo.height = box.height; memo.ownWidth = box.ownWidth; memo.ownHeight = box.ownHeight;
-  memo.margin = box.margin; memo.border = box.border; memo.padding = box.padding; memo.scrollbar = box.scrollbar;
+  memo.margin = box.margin; memo.border = box.border; memo.padding = box.padding; memo.scrollbar = box.Scrollbar();
   memo.scrollbarForce[0] = box.scrollbarForce[0]; memo.scrollbarForce[1] = box.scrollbarForce[1];
   memo.topPositive = box.topPositive; memo.topNegative = box.topNegative; memo.bottomPositive = box.bottomPositive; memo.bottomNegative = box.bottomNegative;
   memo.collapsedThrough = box.collapsedThrough;
@@ -779,9 +805,9 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) box.memoStrict = true;  // (it was left unsettled before, as another box of the element)
   if (eligible && (floatsEmpty || establishes)) {
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
-    else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot) {
+    else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot && !box.inlineLevel) {  // (an atomic inline is given back only as its contents are: the line may not ask it again)
       for (int j = 0; j < Box::kMemoSlots && hit < 0; ++j) {
-        if (j != box.memoDesc && box.memoStore && MemoMatches(box.memoStore->slot[j], lc, box, cbWidth, cbHeight, shrinkToFit)) hit = j;
+        if (j != box.memoDesc && box.MemoAt(j) && MemoMatches(*box.MemoAt(j), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = j;
       }
     }
   }
@@ -793,8 +819,8 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     } else {
       box.memoInconsistent = false;
     }
-    box.stickyX = box.stickyY = 0;
-    box.hitSerial = lc.tree.serial;
+    box.SetSticky(0, 0);
+    box.hitSerial = static_cast<uint32_t>(lc.tree.serial);
     // (What a layout takes from the context for the box laid out is used up.)
     lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
     lc.keepOwnFrame = false;
@@ -818,9 +844,8 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
       for (int j = 0; j < Box::kMemoSlots; ++j) if (j != slot && oneSlot) box.Memo(j).valid = false;
       StoreInMemo(box.Memo(slot), key, box);
       box.memoDesc = static_cast<int8_t>(slot);
-      box.memoDescSerial = lc.tree.serial;
     } else {
-      if (box.memoStore) for (LayoutMemo& m : box.memoStore->slot) m.valid = false;
+      box.InvalidateMemos();
       box.memoDesc = -1;
     }
   }
@@ -834,7 +859,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
 void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
   const BoxStyle& s = *box.style;
   // (Where the box is is worked out again, without what sticky positioning did to it.)
-  box.stickyX = box.stickyY = 0;
+  box.SetSticky(0, 0);
   double forceWidth = lc.forceWidth, forceHeight = lc.forceHeight, availOverride = lc.availOverride;
   lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
   const bool keepOwnFrame = lc.keepOwnFrame;
@@ -859,7 +884,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
 
   ResolveEdges(box, cbWidth);
   ReserveScrollbars(box);
-  const double extrasH = ExtrasHorizontal(box), sbH = box.scrollbar.Horizontal(), sbV = box.scrollbar.Vertical();
+  const double extrasH = ExtrasHorizontal(box), sbH = box.Scrollbar().Horizontal(), sbV = box.Scrollbar().Vertical();
   const double extrasV = ExtrasVertical(box);
   const bool borderBox = s.boxSizing == BoxSizing::BorderBox;
   const bool autoLeft = s.margin[3].IsAuto(), autoRight = s.margin[1].IsAuto();
@@ -882,8 +907,8 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     width = rw;
     // A height it is given (stretched in a grid) with an automatic width gives the width by the ratio.
     if (Known(forceHeight) && s.width.IsAuto() && !s.containSizeInline) {
-      double ratio = box.naturalRatio;
-      if (ratio <= 0 && box.naturalWidth > 0 && box.naturalHeight > 0) ratio = box.naturalWidth / box.naturalHeight;
+      double ratio = box.R().naturalRatio;
+      if (ratio <= 0 && box.R().naturalWidth > 0 && box.R().naturalHeight > 0) ratio = box.R().naturalWidth / box.R().naturalHeight;
       if (s.aspectRatio > 0 && !s.aspectRatioAuto) ratio = s.aspectRatio;
       if (ratio > 0) width = std::max(0.0, forceHeight) * ratio;
     }
@@ -1025,9 +1050,9 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     ReplacedContentSize(box, cbWidth, cbHeight, rw, rh);
     // (when the width was forced, or is not what the style said once clamped, the height follows the ratio)
     if (Known(forceWidth) || std::fabs(width - rw) > 1e-9) {
-      double ratio = box.naturalRatio;
-      if (ratio <= 0 && box.naturalWidth > 0 && box.naturalHeight > 0) ratio = box.naturalWidth / box.naturalHeight;
-      if (ratio <= 0 && box.attrWidth > 0 && box.attrHeight > 0) ratio = box.attrWidth / box.attrHeight;
+      double ratio = box.R().naturalRatio;
+      if (ratio <= 0 && box.R().naturalWidth > 0 && box.R().naturalHeight > 0) ratio = box.R().naturalWidth / box.R().naturalHeight;
+      if (ratio <= 0 && box.R().attrWidth > 0 && box.R().attrHeight > 0) ratio = box.R().attrWidth / box.R().attrHeight;
       if (s.aspectRatio > 0 && !s.aspectRatioAuto) ratio = s.aspectRatio;
       const bool heightFixed = Known(ResolveSize(s.height, cbHeight)) || s.height.kind == Length::Kind::Stretch ;
       if (!heightFixed && ratio > 0) rh = width / ratio;
@@ -1039,7 +1064,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   // ---- contents ----
   box.collapsedThrough = false;
   box.baseline = -1;
-  if (box.formControl && box.controlAscent >= 0) box.baseline = box.ContentTop() + box.controlAscent;
+  if (box.formControl && box.R().controlAscent >= 0) box.baseline = box.ContentTop() + box.R().controlAscent;
   double contentHeight = 0;
   // align-content other than normal puts the contents of a block container in the room it has, and makes it a formatting context.
   const bool plainBlock = !box.replaced && !IsFlexDisplay(s.display) && !IsGridDisplay(s.display) && !IsTableDisplay(s.display) && s.display != Display::TableCell;
@@ -1079,7 +1104,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   if (box.replaced) {
     contentHeight = Known(specifiedHeight) ? specifiedHeight : 0;
     hasContent = true;
-  } else if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->rubyRole != 0) {
+  } else if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->R().rubyRole != 0) {
     lc.cbX = contentLeftBfc;
     LayoutRuby(lc, box, width, contentHeight);
     hasContent = true;
@@ -1142,8 +1167,8 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   double usedHeight;
   if (Known(specifiedHeight)) usedHeight = specifiedHeight;
   else if (Known(ratioHeight)) usedHeight = ratioHeight;
-  else if (s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) && (s.containIntrinsicHeightAuto || s.contentVisibilityAuto) && s.skipContents && box.element() && box.element()->lastRenderedHeight >= 0) usedHeight = box.element()->lastRenderedHeight;
-  else usedHeight = s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) ? (s.containIntrinsicHeightSet ? s.containIntrinsicHeight.value : (box.emptyHeight >= 0 ? box.emptyHeight : box.formControl ? box.naturalHeight : 0)) : (box.formControl ? box.naturalHeight : contentHeight);
+  else if (s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) && (s.containIntrinsicHeightAuto || s.contentVisibilityAuto) && s.skipContents && box.element() && box.element()->X().lastRenderedHeight >= 0) usedHeight = box.element()->X().lastRenderedHeight;
+  else usedHeight = s.containSizeBlock && (!IsGridDisplay(s.display) || s.gridLanes) ? (s.containIntrinsicHeightSet ? s.containIntrinsicHeight.value : (box.R().emptyHeight >= 0 ? box.R().emptyHeight : box.formControl ? box.R().naturalHeight : 0)) : (box.formControl ? box.R().naturalHeight : contentHeight);
   if (!Known(forceHeight)) {
     const double maxH = ResolveSize(s.maxHeight, cbHeight);
     if (Known(maxH)) usedHeight = std::min(usedHeight, std::max(0.0, maxH - (borderBox ? extrasV : sbV)));
@@ -1285,7 +1310,7 @@ double AbsoluteInset(const Box& box, int side, double viewportWidth, double view
     break;
   }
   (void)holder;
-  const Length& given = (box.anchoredStyle ? box.anchoredStyle->Physical() : box.style->Physical()).inset[side];
+  const Length& given = (box.R().anchoredStyle ? box.R().anchoredStyle->Physical() : box.style->Physical()).inset[side];
   const double basis = side % 2 == 0 ? ch : cw;
   if (!given.IsAuto()) {
     const double v = ResolveSize(given, basis);
@@ -1433,13 +1458,30 @@ double Place(Side side, double start, double end, double outer, double cbSize, b
   return pos;  // (the box is not kept within the containing block, as the engines that sized the tests have it)
 }
 
+}  // namespace
+
+// Whether how a box taken out of the flow is placed comes from what it is placed from alone (see PlacedMemo): not where something in it scrolls (its scrollbars come from the
+// layouts before), sticks, is a frame, or is in another writing mode (what is under it is turned into the physical frame as it is placed).
+bool PlacedFromInputsAlone(const Box& box) {
+  return !(box.FeaturesBelow() & (Box::kScroller | Box::kSticky | Box::kIframe | Box::kVertical)) && !SubtreeHasAutoOverflow(box);
+}
+
+namespace {
+
+bool SamePlacing(const PlacedMemo& a, const PlacedMemo& b) {
+  return a.cbX == b.cbX && a.cbY == b.cbY && a.cbWidth == b.cbWidth && a.cbHeight == b.cbHeight && a.style == b.style && a.staticLeft == b.staticLeft &&
+         a.staticTop == b.staticTop && a.spL == b.spL && a.spR == b.spR && a.spT == b.spT && a.spB == b.spB && a.originX == b.originX && a.originY == b.originY &&
+         a.viewportWidth == b.viewportWidth && a.viewportHeight == b.viewportHeight && a.inlineSide == b.inlineSide && a.blockSide == b.blockSide && a.cbMode == b.cbMode &&
+         a.cbDirection == b.cbDirection && a.orthogonal == b.orthogonal;
+}
+
 void PlaceOneAt(LayoutContext& lc, Box& a);
 
 // An absolutely positioned box: placed in its containing block (with what depends on its anchors worked out first), and, when its margin box
 // does not fit in the containing block the insets leave, with the next of its position-try-fallbacks that does.
 void PlaceOne(LayoutContext& lc, Box& a) {
   if (!NeedsAnchors(*a.style)) {
-    a.anchoredStyle = nullptr;
+    if (a.rare) a.rare->anchoredStyle = nullptr;
     PlaceOneAt(lc, a);
     return;
   }
@@ -1460,7 +1502,7 @@ void PlaceOne(LayoutContext& lc, Box& a) {
     lc.areaKnown = result.area;
     lc.areaX = result.areaX; lc.areaY = result.areaY; lc.areaWidth = result.areaWidth; lc.areaHeight = result.areaHeight;
     PlaceOneAt(lc, a);
-    a.anchoredStyle = result.style;
+    a.W().anchoredStyle = result.style;
     if (!options.empty()) {
       // The margin box must be inside the containing block (the area, when there is one) less the insets.
       double x = result.area ? result.areaX : cb.x, y = result.area ? result.areaY : cb.y, w = result.area ? result.areaWidth : cb.width, h = result.area ? result.areaHeight : cb.height;
@@ -1519,7 +1561,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   bool inGridArea = false;
   const Box* cbGrid = cbPhys.box;
   // Inside a grid container, the grid-placement properties name the area that is the containing block.
-  if (cbPhys.box && IsGridDisplay(cbPhys.box->style->display) && cbPhys.box->gridLines) {
+  if (cbPhys.box && IsGridDisplay(cbPhys.box->style->display) && cbPhys.box->R().gridLines) {
     const Box& g = *cbPhys.box;
     const Edges own = EdgesToFrame(g.Mode(), g.border);
     const double paddingW = g.ownWidth - own.left - own.right, paddingH = g.ownHeight - own.top - own.bottom;
@@ -1534,23 +1576,6 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   // The containing block in the box's own frame: its inline size is the physical extent along the box's lines.
   const bool vertical = IsVertical(mode);
   const double cw = vertical ? cbPhys.height : cbPhys.width, ch = vertical ? cbPhys.width : cbPhys.height;
-  // Trial layout, for the width the contents want and the box's edges.
-  Bfc scratch;
-  lc.bfc = &scratch;
-  lc.cbX = 0;
-  lc.boxY = 0;
-  lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
-  const double left = ResolveSize(s.inset[3], cw), right = ResolveSize(s.inset[1], cw);
-  const double top = ResolveSize(s.inset[0], ch), bottom = ResolveSize(s.inset[2], ch);
-  lc.keepOwnFrame = true;
-  LayoutBlockLevel(lc, a, cw, ch, true);
-  if (BlockDebug()) std::fprintf(stderr, "PlaceOne trial: width %g height %g inline %d children %zu min %g max %g cw %g lines %zu\n", a.width, a.height, (int)a.hasInlineContent, a.children.size(), a.minContent, a.maxContent, cw, a.lines.size());
-  const double extrasH = ExtrasHorizontal(a), extrasV = ExtrasVertical(a);
-  const bool autoMl = s.margin[3].IsAuto(), autoMr = s.margin[1].IsAuto(), autoMt = s.margin[0].IsAuto(), autoMb = s.margin[2].IsAuto();
-  double ml = autoMl ? 0 : s.margin[3].Resolve(cw), mr = autoMr ? 0 : s.margin[1].Resolve(cw);
-  double mt = autoMt ? 0 : s.margin[0].Resolve(cw), mb = autoMb ? 0 : s.margin[2].Resolve(cw);
-  const bool borderBox = s.boxSizing == BoxSizing::BorderBox;
-
   // The static position: the box's parent's physical corner and where in that the box would be, in the containing block's frame.
   double staticLeft = 0, staticTop = 0;
   {
@@ -1585,6 +1610,49 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   const Side inlineSide = StaticSide(a, staticParent, true, cbMode, cbDirection, orthogonalToCb), blockSide = StaticSide(a, staticParent, false, cbMode, cbDirection, orthogonalToCb);
   const Align& inlineSelf = orthogonalToCb ? s.alignSelf : s.justifySelf;
   const Align& blockSelf = orthogonalToCb ? s.justifySelf : s.alignSelf;
+  // Placed before from all the same, with nothing in it changed since (the box was taken over from the tree before, which takes over only a box under which nothing changed): left
+  // as it was. (Not in the rounds that settle a tree, which want what is under it laid out again, nor where scrollbars found before or anchors take part.)
+  static const bool noPlacedMemo = std::getenv("SOLAR_NOMEMO") != nullptr || std::getenv("SOLAR_NO_PLACED_MEMO") != nullptr;
+  const Box* coordinateParent = a.parent;
+  while (coordinateParent && coordinateParent->kind != Box::Kind::Block) coordinateParent = coordinateParent->parent;
+  const Rect origin = coordinateParent ? AbsoluteBorderBox(*coordinateParent) : Rect{0, 0, 0, 0};
+  const bool memoable = !noPlacedMemo && !lc.tree.strictMemo && !a.memoStrict && !lc.tree.keepScrollbars && !lc.anchorKnown && !lc.areaKnown && !s.IsMulticol() &&
+                        !s.containIntrinsicWidthAuto && !s.containIntrinsicHeightAuto && !s.contentVisibilityAuto &&
+                        PlacedFromInputsAlone(a);
+  PlacedMemo key;
+  if (memoable) {
+    key.cbX = cbPhys.x; key.cbY = cbPhys.y; key.cbWidth = cbPhys.width; key.cbHeight = cbPhys.height; key.style = a.style.get();
+    key.staticLeft = staticLeft; key.staticTop = staticTop; key.spL = spL; key.spR = spR; key.spT = spT; key.spB = spB; key.originX = origin.x; key.originY = origin.y;
+    key.viewportWidth = lc.viewportWidth; key.viewportHeight = lc.viewportHeight;
+    key.inlineSide = static_cast<int>(inlineSide); key.blockSide = static_cast<int>(blockSide); key.cbMode = static_cast<int>(cbMode); key.cbDirection = static_cast<int>(cbDirection);
+    key.orthogonal = orthogonalToCb;
+    const PlacedMemo* was = a.memoStore ? a.memoStore->placed.get() : nullptr;
+    if (was && was->out.valid && a.placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
+      const double sx = a.staticX, sy = a.staticY;
+      RestoreFromMemo(a, was->out);
+      a.staticX = sx;
+      a.staticY = sy;
+      lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
+      lc.keepOwnFrame = false;
+      return;
+    }
+  }
+  // Trial layout, for the width the contents want and the box's edges.
+  Bfc scratch;
+  lc.bfc = &scratch;
+  lc.cbX = 0;
+  lc.boxY = 0;
+  lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
+  const double left = ResolveSize(s.inset[3], cw), right = ResolveSize(s.inset[1], cw);
+  const double top = ResolveSize(s.inset[0], ch), bottom = ResolveSize(s.inset[2], ch);
+  lc.keepOwnFrame = true;
+  LayoutBlockLevel(lc, a, cw, ch, true);
+  if (BlockDebug()) std::fprintf(stderr, "PlaceOne trial: width %g height %g inline %d children %zu min %g max %g cw %g lines %zu\n", a.width, a.height, (int)a.hasInlineContent, a.children.size(), a.minContent, a.maxContent, cw, a.lines.size());
+  const double extrasH = ExtrasHorizontal(a), extrasV = ExtrasVertical(a);
+  const bool autoMl = s.margin[3].IsAuto(), autoMr = s.margin[1].IsAuto(), autoMt = s.margin[0].IsAuto(), autoMb = s.margin[2].IsAuto();
+  double ml = autoMl ? 0 : s.margin[3].Resolve(cw), mr = autoMr ? 0 : s.margin[1].Resolve(cw);
+  double mt = autoMt ? 0 : s.margin[0].Resolve(cw), mb = autoMb ? 0 : s.margin[2].Resolve(cw);
+  const bool borderBox = s.boxSizing == BoxSizing::BorderBox;
 
   // ---- inline axis ----
   double W = kNaN;
@@ -1746,15 +1814,22 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   Rect inFrame = {L + ml, T + mt, a.width, a.height};
   Rect physical;
   FrameToPhysical(mode, cw, ch, inFrame.x, inFrame.y, inFrame.width, inFrame.height, physical);
-  const Box* coordinateParent = a.parent;
-  while (coordinateParent && coordinateParent->kind != Box::Kind::Block) coordinateParent = coordinateParent->parent;
-  const Rect origin = coordinateParent ? AbsoluteBorderBox(*coordinateParent) : Rect{0, 0, 0, 0};
   // Make a's fields physical: its own frame's size becomes the physical one, and its contents are converted.
   a.ownWidth = a.width;
   a.ownHeight = a.height;
   ConvertPlaced(a, mode, cw, ch, inFrame);
   a.x = cbPhys.x + physical.x - origin.x;
   a.y = cbPhys.y + physical.y - origin.y;
+  if (memoable) {
+    if (!a.memoStore) a.memoStore = std::make_unique<Box::MemoStore>();
+    if (!a.memoStore->placed) a.memoStore->placed = std::make_unique<PlacedMemo>();
+    PlacedMemo& placed = *a.memoStore->placed;
+    placed = key;
+    StoreInMemo(placed.out, LayoutMemo(), a);
+    a.placedSerial = static_cast<uint32_t>(lc.tree.serial);
+  } else if (a.memoStore && a.memoStore->placed) {
+    a.memoStore->placed->out.valid = false;
+  }
 }
 
 void Walk(LayoutContext& lc, Box& box) {

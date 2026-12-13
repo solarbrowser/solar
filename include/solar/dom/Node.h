@@ -71,6 +71,8 @@ struct Registration {
 struct Node;
 struct Document;
 struct Element;
+struct ShadowRoot;
+struct Attr;
 struct CustomDefinition;
 class DamageTracker;
 }  // namespace solar::dom
@@ -156,6 +158,9 @@ struct Node : web::JsEventTarget {
   ~Node();
 
   NodeType nodeType = NodeType::Element;
+  bool committedOnce = false;  // a commit has taken the node over: until then nothing in the committed view is of it (it is not in the committed tree), and what is changed is not kept
+  bool controlDirty = false;  // a form control: what it shows may have changed, and the script of the window is asked for it again before the next frame
+  uint32_t dirtyIndex = 0;  // where it is in that list (while pendingMask is set), so that a node that dies before it is committed leaves it at once
   Node* parentNode = nullptr;
   Node* firstChild = nullptr;
   Node* lastChild = nullptr;
@@ -174,20 +179,41 @@ struct Node : web::JsEventTarget {
     Element* assignedSlot = nullptr;  // the slot a slottable is assigned to
   };
   Links* committedLinks = nullptr;
-  bool committedOnce = false;  // a commit has taken the node over: until then nothing in the committed view is of it (it is not in the committed tree), and what is changed is not kept
-  bool controlDirty = false;  // a form control: what it shows may have changed, and the script of the window is asked for it again before the next frame
-  uint8_t pendingMask = 0;  // what of it changed since it was committed (kPending...: it is in the list of CommitPending)
-  uint32_t dirtyIndex = 0;  // where it is in that list (while pendingMask is set), so that a node that dies before it is committed leaves it at once
   // The document the node belongs to; null only for a Document itself.
   Document* nodeDocument = nullptr;
-  // What script gets from childNodes and children, which is the same object each time.
-  Quanta::Object* childNodesList = nullptr;
-  Quanta::Object* childrenList = nullptr;
-  // Slottables (elements and text) have a slot they are assigned to, and one a script assigned them to by hand.
-  Element* assignedSlot = nullptr;
-  Element* manualSlot = nullptr;
+  // What only some nodes have: what script got from childNodes and children (the same object each time), the slot a slottable (an element or a text) is assigned
+  // to and the one a script assigned it to by hand, and the mutation observers that watch it. Apart, so that a text node is 192 bytes and not 224, and an element
+  // 432 and not 496 (the heap's size classes).
+  struct Lists {
+    Quanta::Object* childNodesList = nullptr;
+    Quanta::Object* childrenList = nullptr;
+    Element* manualSlot = nullptr;
+    Element* assignedSlot = nullptr;
+    std::unique_ptr<std::vector<Registration>> registrations;
+    // An element's: its shadow root, and as style and layout see it (see CommitPending); its attributes as they see them, when they are not the element's own.
+    ShadowRoot* shadowRoot = nullptr;
+    ShadowRoot* committedShadowRoot = nullptr;
+    std::unique_ptr<std::vector<Attr*>> committedAttributes;
+  };
+  std::unique_ptr<Lists> lists;
+  Lists& MakeLists() {
+    if (!lists) lists = std::make_unique<Lists>();
+    return *lists;
+  }
+  Element* ManualSlot() const { return lists ? lists->manualSlot : nullptr; }
+  Element* AssignedSlot() const { return lists ? lists->assignedSlot : nullptr; }
+  void SetAssignedSlot(Element* slot) {
+    if (slot || lists) MakeLists().assignedSlot = slot;
+  }
   // The mutation observers that watch this node; none for nearly every node.
-  std::unique_ptr<std::vector<Registration>> registrations;
+  std::vector<Registration>* Registrations() const { return lists ? lists->registrations.get() : nullptr; }
+  std::vector<Registration>& MakeRegistrations() {
+    Lists& made = MakeLists();
+    if (!made.registrations) made.registrations = std::make_unique<std::vector<Registration>>();
+    return *made.registrations;
+  }
+  // (Last, so that the fields of an element can sit in the room after it.)
+  uint8_t pendingMask = 0;  // what of it changed since it was committed (kPending...: it is in the list of CommitPending)
 
   void Visit(Quanta::Visitor& visitor);
 
@@ -210,6 +236,7 @@ struct Node : web::JsEventTarget {
   // The next node after this one in tree order, within `root`; null at the end of it.
   Node* NextInTree(const Node* root);
   // The descendant text, concatenated: the textContent of an element or a fragment.
+  bool HasDescendantText() const;  // whether DescendantText() is not empty, without making it
   std::string DescendantText() const;
 };
 
@@ -246,13 +273,17 @@ inline Node* FirstChildOf(const Node* n) { return g_committedViewDepth && n->com
 inline Node* LastChildOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->last : n->lastChild; }
 inline Node* PreviousSiblingOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->previous : n->previousSibling; }
 inline Node* NextSiblingOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->next : n->nextSibling; }
-inline Element* AssignedSlotOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->assignedSlot : n->assignedSlot; }
+inline Element* AssignedSlotOf(const Node* n) { return g_committedViewDepth && n->committedLinks ? n->committedLinks->assignedSlot : n->AssignedSlot(); }
 // The versions of the documents (see DocumentVersion): in a committed view, as they were when it was committed.
 // Takes what script changed into the committed state. Nothing is lost by calling it again; it does nothing when nothing changed.
 void CommitPending();
 // The form controls that may show something else than they did: taken (and forgotten) by whoever asks the script of the window for their state.
 void MarkControlDirty(Element* control);
-std::vector<Element*> TakeDirtyControls();
+// One of the controls of the document that is dirty, taken from the list (and those that left every document dropped), or null when none is left. One at a time,
+// because asking the script runs it, and a collection can run with it: a control still waiting is in the list, which a control that dies leaves, and not in a
+// copy that nothing marks (where it was freed, and given to the script all the same).
+Element* TakeDirtyControl(const Document* document);
+size_t DirtyControlCount();
 // Begins a frame's work on the committed state (and commits what is pending, if this is the outermost one). Where script runs in the middle of
 // it, CommittedViewSuspend puts the pending state back for as long as it lives.
 struct CommittedViewScope {
@@ -277,7 +308,7 @@ struct CharacterData : Node {
   // The data as style and layout see it: the committed one in a committed view.
   const std::string& Data() const { return g_committedViewDepth && committedData_ ? *committedData_ : data; }
   void KeepCommitted();  // before data is changed
-  std::string target;  // a ProcessingInstruction's
+  Name target;  // a ProcessingInstruction's (interned: a text node is a size class smaller without a string of its own here)
 
   void Visit(Quanta::Visitor& visitor) { Node::Visit(visitor); }
 };
@@ -343,45 +374,72 @@ inline uint64_t NextElementSerial() {
 
 struct Element : Node {
   using Parent = Node;
-  uint64_t serial = NextElementSerial();
+  // (The flags first: they sit in the room after the node's own fields, and the element is a size class smaller.)
+  // What makes it a custom element, if it is: its definition, the value of is that went with it, and the callbacks
+  // that are waiting to be called.
+  CustomState customState = CustomState::Uncustomized;
+  signed char contentVisibilityReported = -1;  // the state a contentvisibilityautostatechange event last told: 0 not skipped, 1 skipped, -1 none yet
+  bool contentVisible = false;  // content-visibility: auto: its contents are relevant to the user (on screen, focused...), so they are not skipped
+  bool scrollbarSeen[2] = {false, false};  // the scrollbars the last layout gave it: kept while container queries are settled, so they do not flicker
+  bool layoutMemoStrictFresh = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
+  bool layoutMemoStrict = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
   Name namespaceUri;  // empty: none
   Name prefix;        // empty: none
   Name localName;
   std::vector<Attr*> attributes;
-  std::unique_ptr<std::vector<Attr*>> committedAttributes_;  // the attributes as style and layout see them, when they are not `attributes` (see CharacterData::committedData_)
-  const std::vector<Attr*>& AttributesInView() const { return g_committedViewDepth && committedAttributes_ ? *committedAttributes_ : attributes; }
+  // The attributes as style and layout see them, when they are not `attributes` (see CharacterData::committedData_): with the node's rare lists.
+  std::vector<Attr*>* CommittedAttributes() const { return lists ? lists->committedAttributes.get() : nullptr; }
+  const std::vector<Attr*>& AttributesInView() const {
+    if (g_committedViewDepth) {
+      if (const std::vector<Attr*>* committed = CommittedAttributes()) return *committed;
+    }
+    return attributes;
+  }
   void KeepCommittedAttributes();  // before an attribute is added or taken off
-  // attributes and classList, which are the same object each time.
-  Quanta::Object* attributeMap = nullptr;
-  Quanta::Object* tokenList = nullptr;
-  // A style or link element's sheet, and the CSSStyleDeclaration of the style attribute: both the same object each time.
-  Quanta::Object* styleSheet = nullptr;
-  bool linkExplicitlyEnabled = false;  // a link that had its disabled attribute taken off: an alternate sheet it makes is on
-  Quanta::Object* inlineStyle = nullptr;
-  Quanta::Object* dataset = nullptr;  // HTMLElement.dataset
-  // A template element's contents, which are not its children.
-  DocumentFragment* templateContents = nullptr;
-  ShadowRoot* shadowRoot = nullptr;
-  ShadowRoot* committedShadowRoot = nullptr;  // what style and layout read of the two above and below (see CommitPending)
-  ShadowRoot* ShadowRootInView() const { return g_committedViewDepth ? committedShadowRoot : shadowRoot; }
-  // What makes it a custom element, if it is: its definition, the value of is that went with it, and the callbacks
-  // that are waiting to be called.
-  CustomState customState = CustomState::Uncustomized;
-  // An iframe's nested browsing context: the document in it, and the window (global object) of that document.
-  Document* contentDocument = nullptr;
-  Quanta::Object* contentWindow = nullptr;
-  uint64_t frameLoad = 0;  // which load of the frame is the one that counts
-  // A script element's "already started" and "parser document" flags.
-  bool scriptStarted = false;
-  bool scriptParserInserted = false;
-  bool scriptForceAsync = true;  // a script a page makes is async until its async is set (the parser's is not)
-
-  // The content box of an element that is a size container, as layout found it (negative: not known), for container queries.
-  double containerWidth = -1, containerHeight = -1;
-  signed char contentVisibilityReported = -1;  // the state a contentvisibilityautostatechange event last told: 0 not skipped, 1 skipped, -1 none yet
-  double lastRenderedWidth = -1, lastRenderedHeight = -1;  // the content box it had when its contents were last rendered (contain-intrinsic-size: auto)
-  bool contentVisible = false;  // content-visibility: auto: its contents are relevant to the user (on screen, focused...), so they are not skipped
-  bool scrollbarSeen[2] = {false, false};  // the scrollbars the last layout gave it: kept while container queries are settled, so they do not flicker
+  // What only some elements have (a script asked for their attributes, classList, style or dataset; a style, link, template, iframe or script element; a size container):
+  // kept apart, so that an element is 496 bytes and not 616 (the heap's size classes go 512, 640), on pages of tens of thousands of them. Read through X(), which
+  // gives the defaults where there is none; write through MakeX().
+  struct Extras {
+    // attributes and classList, which are the same object each time.
+    Quanta::Object* attributeMap = nullptr;
+    Quanta::Object* tokenList = nullptr;
+    // A style or link element's sheet, and the CSSStyleDeclaration of the style attribute: both the same object each time.
+    Quanta::Object* styleSheet = nullptr;
+    bool linkExplicitlyEnabled = false;  // a link that had its disabled attribute taken off: an alternate sheet it makes is on
+    // A script element's "already started" and "parser document" flags.
+    bool scriptStarted = false;
+    bool scriptParserInserted = false;
+    bool scriptForceAsync = true;  // a script a page makes is async until its async is set (the parser's is not)
+    Quanta::Object* inlineStyle = nullptr;
+    Quanta::Object* dataset = nullptr;  // HTMLElement.dataset
+    // A template element's contents, which are not its children.
+    DocumentFragment* templateContents = nullptr;
+    // An iframe's nested browsing context: the document in it, and the window (global object) of that document.
+    Document* contentDocument = nullptr;
+    Quanta::Object* contentWindow = nullptr;
+    uint64_t frameLoad = 0;  // which load of the frame is the one that counts
+    // The content box of an element that is a size container, as layout found it (negative: not known), for container queries.
+    double containerWidth = -1, containerHeight = -1;
+    double lastRenderedWidth = -1, lastRenderedHeight = -1;  // the content box it had when its contents were last rendered (contain-intrinsic-size: auto)
+    // The element's entry in the table of styles (Style.cpp), and the generation of the table it is of: a style is asked for property by property, and each time was a look into the table.
+    void* styleEntry = nullptr;
+    uint64_t styleEntryGeneration = 0;
+  };
+  std::unique_ptr<Extras> extras;
+  const Extras& X() const {
+    static const Extras none;
+    return extras ? *extras : none;
+  }
+  Extras& MakeX() {
+    if (!extras) extras = std::make_unique<Extras>();
+    return *extras;
+  }
+  // Its shadow root (kept with the node's rare lists: few elements have one).
+  ShadowRoot* Shadow() const { return lists ? lists->shadowRoot : nullptr; }
+  void SetShadow(ShadowRoot* shadow) {
+    if (shadow || lists) MakeLists().shadowRoot = shadow;
+  }
+  ShadowRoot* ShadowRootInView() const { return g_committedViewDepth ? (lists ? lists->committedShadowRoot : nullptr) : Shadow(); }
   // What changed in and around the element, counted: what layout keeps of its style is good while the counts are what they were.
   uint32_t attrVersion = 0;       // an attribute of it changed
   // Which attribute it was, and what it was and is, for the last few changes (each has the number attrVersion got with it): style looks at them to tell what the elements under
@@ -412,7 +470,6 @@ struct Element : Node {
     // A form control's state: what script's side made of it last (pending), and as committed.
     std::shared_ptr<const ControlState> control, committedControl;
   };
-  std::unique_ptr<Rare> rare;
   Rare& MakeRare() {
     if (!rare) rare = std::make_unique<Rare>();
     return *rare;
@@ -434,11 +491,10 @@ struct Element : Node {
   uint32_t childAttrVersion = 0;  // an attribute of a child of it changed
   uint32_t animVersion = 0;       // what animations give it changed
   uint32_t animInheritVersion = 0;  // ... in a way that is more than itself: a property that is inherited (or one that what is under it is made from) changed
-  bool layoutMemoStrictFresh = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
-  bool layoutMemoStrict = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
   uint32_t subtreeVersion = 0;    // anything in it, or it, changed (counted on it and on every element above)
   uint32_t subtreeSelectorVersion = 0;  // the same, but not for what animations give: what a selector (:has()) can see of the tree
   uint32_t subtreeBuilt = UINT32_MAX;  // the count when layout last built its box (of the committed ones)
+  uint32_t serial = static_cast<uint32_t>(NextElementSerial());  // (32 bits: billions of elements apart)
   // The counts above as they were committed (see CommitPending): what style and layout compare their stamps with.
   struct Versions {
     uint32_t attr = 0, state = 0, children = 0, childAttr = 0, anim = 0, animInherit = 0, subtree = 0, selectorSubtree = 0;
@@ -451,20 +507,20 @@ struct Element : Node {
     return (g_committedViewDepth ? rare->committedControl : rare->control).get();
   }
   // Layout's style of the element (a BoxStyle) and what it was made from.
+  std::unique_ptr<Rare> rare;
   std::shared_ptr<const void> layoutStyle;
-  // The element's entry in the table of styles (Style.cpp), and the generation of the table it is of: a style is asked for property by property, and each time was a look into the table.
-  void* styleEntry = nullptr;
   std::shared_ptr<style::ElementAtoms> styleAtoms;  // its id and classes taken apart (style/Selector.h)
-  uint64_t styleEntryGeneration = 0;
   // What the style it is made from was (the token of the styles that share what was worked out, and the language): a style made from the same is the same one, not another that is equal.
   std::shared_ptr<void> layoutToken;
   Name layoutLang;
+  // (The counts are kept in 32 bits, the low ones of what they count: equal is what is asked of them, and a count that went round to the same is billions of changes away.)
   struct LayoutStamp {
-    uint64_t author = 0, environment = 0;
     const Node* parent = nullptr;
+    uint64_t environment = 0;
+    uint32_t author = 0;
     uint32_t attr = 0, anim = 0, children = 0, parentChildren = 0, parentChildAttr = 0;
-    uint64_t epoch = 0;  // of the style it was made from (see css::StyleEpochOf)
-    uint64_t structEpoch = 0;  // (see css::StructEpochOf)
+    uint32_t epoch = 0;  // of the style it was made from (see css::StyleEpochOf)
+    uint32_t structEpoch = 0;  // (see css::StructEpochOf)
   } layoutStamp;
 
   std::string QualifiedName() const { return prefix.empty() ? localName : prefix + ":" + localName; }
@@ -472,10 +528,17 @@ struct Element : Node {
   // lowering its case.
   Attr* FindAttribute(std::string_view name) const;
   Attr* FindAttribute(std::string_view namespaceUri, std::string_view localName) const;
+  // The same with names the caller keeps (as selectors and style do for id and class): compared by their pointers, not by their texts.
+  Attr* FindAttributeNamed(const Name& namespaceUri, const Name& localName) const;
   bool IsHtml() const { return namespaceUri == kHtmlNamespace; }
   bool IsHtml(std::string_view local) const { return IsHtml() && localName == local; }
   void Visit(Quanta::Visitor& visitor);
 };
+// A page has tens of thousands of these, each in a cell of the script heap, whose size classes go 192, 208, 224, 232, 240, 256, 320, 384, 448, 512: a field more can cost a class.
+static_assert(sizeof(Element) <= 384, "Element grew past its size class");
+static_assert(sizeof(CharacterData) <= 192, "A text node grew past its size class");
+static_assert(sizeof(CharacterData) <= 208, "CharacterData grew past its size class");
+static_assert(sizeof(Attr) <= 232, "Attr grew past its size class");
 
 struct Document : Node {
   using Parent = Node;
@@ -780,6 +843,9 @@ bool IsEqualNode(const Node* a, const Node* b);
 // compareDocumentPosition's bit set.
 constexpr uint16_t kDisconnected = 1, kPreceding = 2, kFollowing = 4, kContains = 8, kContainedBy = 16, kImplementationSpecific = 32;
 uint16_t CompareDocumentPosition(Node* a, Node* b);
+// `a` comes before `b` in tree order (an ancestor before what it holds); nodes of two trees are put in an order of their own, which is fixed. A strict weak order, for sorting:
+// what CompareDocumentPosition(a, b) & kFollowing says, worked out in one walk up from each.
+bool TreeOrderLess(const Node* a, const Node* b);
 
 // ---- Names ----
 // Whether `name` is an XML Name (the Name production), and an NCName (one without a colon).

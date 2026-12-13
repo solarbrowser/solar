@@ -897,17 +897,33 @@ bool ResolveNamespacesImpl(SelectorList& list, const CssStyleSheet* sheet) {
 // Builds the rule `syntax` is, in the context of `sheet` and `parent`; null when it is no valid rule there.
 CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRule* parent);
 
-// Whether a declaration of a style rule says nothing the whole of the rules is looked at for: it is no custom property, takes no var(), is not about animations or transitions, is not
-// content, all, content-visibility or contain-intrinsic-*, and its value is not a keyword that takes the value from elsewhere (those mark the property as one that is inherited).
-bool PlainDeclaration(const std::string& name, const std::string& value) {
-  if (name.empty() || name.starts_with("--") || name == "content" || name == "all" || name == "content-visibility" || name.starts_with("contain-intrinsic")) return false;
-  if (name.starts_with("animation") || name.starts_with("transition") || name.starts_with("-webkit-animation") || name.starts_with("-webkit-transition")) return false;
-  if (name.find('\x1e') != std::string::npos || name.find('\x1f') != std::string::npos || value.find('\x1e') != std::string::npos || value.find('\x1f') != std::string::npos) return false;
-  if (value.find("--") != std::string::npos || value.find('(') != std::string::npos && (value.find("var(") != std::string::npos || value.find("env(") != std::string::npos || value.find("attr(") != std::string::npos)) return false;
+// Whether a declaration of a style rule can be kept as text until the rule is matched or read (-1 when it cannot), and what of it the whole of the rules is looked at for:
+// a custom property or a var() (kNotPlain; with a var() a shorthand is pending on it, which pseudo-elements are looked at for), animations and transitions (kAnimation: they are noted
+// as mentioned now, as making them would), content (kForPseudo). What is made at once: all, content-visibility and contain-intrinsic-*, a value that is a keyword that takes the
+// value from elsewhere (making them marks things of the whole document: an inherited property, content-visibility: auto), and text with the separators of the record in it.
+int PendingKind(const std::string& name, const std::string& value) {
+  if (name.empty() || name == "all" || name == "content-visibility" || name.starts_with("contain-intrinsic")) return -1;
+  if (name.find('\x1e') != std::string::npos || name.find('\x1f') != std::string::npos || value.find('\x1e') != std::string::npos || value.find('\x1f') != std::string::npos) return -1;
   std::string lower;
   for (const char c : value) if (c != ' ' && c != '\t' && c != '\n') lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  if (lower == "inherit" || lower == "unset" || lower == "revert" || lower == "revert-layer" || lower.rfind("inherit!", 0) == 0) return false;
-  return true;
+  if (lower == "inherit" || lower == "unset" || lower == "revert" || lower == "revert-layer" || lower.rfind("inherit!", 0) == 0) return -1;
+  int kind = 0;
+  if (name.starts_with("--") || value.find("--") != std::string::npos) kind |= DeclarationItems::kNotPlain;
+  if (lower.find('(') != std::string::npos && (lower.find("var(") != std::string::npos || lower.find("env(") != std::string::npos || lower.find("attr(") != std::string::npos))
+    kind |= DeclarationItems::kNotPlain | DeclarationItems::kForPseudo;
+  if (name.starts_with("animation") || name.starts_with("transition") || name.starts_with("-webkit-animation") || name.starts_with("-webkit-transition")) {
+    kind |= DeclarationItems::kNotPlain | DeclarationItems::kAnimation;
+    // What can start something, as DeclaresAnimationProperty looks at the declarations made (a name of an animation, a time that is not nothing), told from the text, and
+    // told yes where the text cannot say: a rule that is looked at needlessly is no mistake.
+    const std::string_view bare = std::string_view(name).substr(name.starts_with("-webkit-") ? 8 : 0);
+    if (bare == "animation" || bare == "animation-name") {
+      if (lower != "none") kind |= DeclarationItems::kStartsAnimation;
+    } else if (bare == "transition" || bare == "transition-duration" || bare == "transition-delay") {
+      if (lower.find("var(") != std::string::npos || lower.find_first_of("123456789") != std::string::npos) kind |= DeclarationItems::kStartsAnimation;
+    }
+  }
+  if (name == "content") kind |= DeclarationItems::kNotPlain | DeclarationItems::kForPseudo;
+  return kind;
 }
 
 CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& items, CssRule* owner) {
@@ -917,6 +933,7 @@ CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& it
   static const bool eager = std::getenv("SOLAR_EAGER_DECLARATIONS") != nullptr;
   bool lazy = !eager && owner && owner->kind == RuleKind::Style && !declarations->IsDescriptorBlock();
   std::string pending;
+  uint8_t pendingFlags = 0;
   for (const BlockItem& item : items) {
     if (!item.isDeclaration) { lazy = false; break; }
   }
@@ -930,7 +947,8 @@ CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& it
     if (!NormalizePropertyName(name)) continue;
     if (!name.starts_with("--") && HasBadTokens(item.declaration.value)) continue;
     const std::string source = name.starts_with("--") ? item.declaration.originalText : SerializeTrimmed(item.declaration.value);
-    if (lazy && !PlainDeclaration(name, source)) {
+    const int kind = lazy ? PendingKind(name, source) : -1;
+    if (lazy && kind < 0) {
       // One that is not plain: the ones before it are made, and so is this and the rest.
       lazy = false;
       DeclarationItems& made = declarations->items;
@@ -946,6 +964,9 @@ CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& it
       (void)made;
     }
     if (lazy) {
+      // (What making it would note for the whole document is noted now.)
+      if (kind & DeclarationItems::kAnimation) NoteAnimationMention();
+      pendingFlags |= static_cast<uint8_t>(kind);
       pending += item.declaration.important ? 'i' : 'n';
       pending += name;
       pending += '\x1f';
@@ -957,7 +978,7 @@ CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& it
   }
   if (lazy && !pending.empty()) {
     pending.shrink_to_fit();
-    declarations->items.SetPending(std::move(pending));
+    declarations->items.SetPending(std::move(pending), pendingFlags);
     return declarations;
   }
   // (Grown by doubling as the declarations were added: a rule of 17 of them held room for 32, a hundred and sixty-eight bytes each, and a page has tens of thousands of rules.)

@@ -112,8 +112,8 @@ bool Same(const ComputedStyle& a, const ComputedStyle& b) { return a.Parent() ==
 template <class F>
 void ForEachKey(const dom::Element* element, F&& f) {
   const ElementAtoms& atoms = AtomsOf(element);
-  if (atoms.hasId) f(AncestorFilter::HashOf(AncestorFilter::Key::Id, atoms.id));
-  for (const ElementAtoms::Class& c : atoms.list) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, std::string_view(atoms.classes).substr(c.start, c.length)));
+  if (atoms.hasId) f(AncestorFilter::HashOf(AncestorFilter::Key::Id, atoms.Id()));
+  for (const ElementAtoms::Class& c : atoms.list) f(AncestorFilter::HashOf(AncestorFilter::Key::Class, atoms.Classes().substr(c.start, c.length)));
   f(AncestorFilter::HashOf(AncestorFilter::Key::Name, element->localName.str()));
   for (const dom::Attr* attribute : element->AttributesInView()) f(AncestorFilter::HashOf(AncestorFilter::Key::Attribute, attribute->localName.str()));
 }
@@ -381,7 +381,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
   if (!slot) slot = std::make_shared<ElementStyleSlot>();
 
   // (The rules of the document are looked at by the root, those of a shadow tree by its host: both are above all they are for.)
-  if (slot->rulesAt != version_) {
+  if (slot->Few().rulesAt != version_) {
     if (dom::Node* shadow = element->ShadowRootInView()) CheckRules(element, *slot, shadow);
     else if (!up && element->nodeDocument) CheckRules(element, *slot, element->nodeDocument);
   }
@@ -405,16 +405,16 @@ uint64_t Engine::Ensure(dom::Element* element) {
   };
   if (const ElementStyleSlot* parentSlot = up ? SlotOf(up) : nullptr) {
     keyed = parentSlot->children;
-    ask(element, keys, parentSlot->childrenOf);
+    ask(element, keys, parentSlot->Few().childrenOf);
   }
   for (const dom::Element* child = element; const dom::Element* parentElement = Above(child); child = parentElement) {
     const ElementStyleSlot* parentSlot = SlotOf(parentElement);
     if (!parentSlot) continue;
-    ask(element, keys, parentSlot->belowOf);
+    ask(element, keys, parentSlot->Few().belowOf);
     // (What a parent says of the trees of its children is asked of the child the element is, or is under.)
     keyed = std::max(keyed, parentSlot->childTrees);
     others.clear();
-    ask(child, others, parentSlot->childTreesOf);
+    ask(child, others, parentSlot->Few().childTreesOf);
   }
   const uint32_t animations = element->VersionsInView().anim;
   // (Another style above is nothing to this one while what it takes from there is as it was.)
@@ -451,13 +451,15 @@ uint64_t Engine::Ensure(dom::Element* element) {
     slot->matched = clock_;
     // (A class can change what is made for a pseudo-element and nothing of the element: those that were made are made again, to be told.)
     static const PropertyId content = PropertyIdOf("content");
-    std::erase_if(slot->pseudos, [&](const ElementStyleSlot::Pseudo& kept) {
+    static std::vector<ElementStyleSlot::Pseudo> noPseudos;
+    std::vector<ElementStyleSlot::Pseudo>& pseudos = slot->seldom ? slot->seldom->pseudos : noPseudos;
+    std::erase_if(pseudos, [&](const ElementStyleSlot::Pseudo& kept) {
       if (kept.name != "before" && kept.name != "after") return false;
       const auto& winners = kept.computed->Winners();
       if (std::any_of(winners.begin(), winners.end(), [](const Won& w) { return w.property == content; })) return false;
       return !AnyContentRule(element);
     });
-    for (ElementStyleSlot::Pseudo& kept : slot->pseudos) {
+    for (ElementStyleSlot::Pseudo& kept : pseudos) {
       css::MatchContext context;
       context.pseudoElement = &kept.name;
       std::shared_ptr<const ComputedStyle> now = Match(element, context, slot->computed);
@@ -467,7 +469,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
       changed = changed || other;
     }
     if (changed) Changed(element, *slot);
-    for (ElementStyleSlot::Pseudo& kept : slot->pseudos) kept.epoch = slot->epoch;
+    for (ElementStyleSlot::Pseudo& kept : pseudos) kept.epoch = slot->epoch;
   } else {
     // (What it matches is as it was: only what it inherits, what animations give, or what comes from outside, may be another.)
     Outside();
@@ -641,24 +643,24 @@ bool Engine::AnyContentRule(dom::Element* element) {
 std::shared_ptr<const ComputedStyle> Engine::PseudoStyleOf(dom::Element* element, const std::string& pseudo) {
   const std::shared_ptr<const ComputedStyle> own = StyleOf(element);
   ElementStyleSlot& slot = *SlotOf(element);
-  for (const ElementStyleSlot::Pseudo& kept : slot.pseudos) {
+  for (const ElementStyleSlot::Pseudo& kept : slot.Few().pseudos) {
     if (kept.name == pseudo && kept.epoch == slot.epoch && !kept.always) return kept.computed;
   }
   css::MatchContext context;
   context.pseudoElement = &pseudo;
   bool asked = false;
   std::shared_ptr<const ComputedStyle> made = Match(element, context, own, &asked);
-  std::erase_if(slot.pseudos, [&](const ElementStyleSlot::Pseudo& kept) { return kept.name == pseudo; });
-  slot.pseudos.push_back({pseudo, slot.epoch, asked, made});
+  std::erase_if(slot.MakeFew().pseudos, [&](const ElementStyleSlot::Pseudo& kept) { return kept.name == pseudo; });
+  slot.MakeFew().pseudos.push_back({pseudo, slot.epoch, asked, made});
   return made;
 }
 
 void Engine::CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree) {
-  slot.rulesAt = version_;
+  slot.MakeFew().rulesAt = version_;
   const RuleSet* set = Rules(tree, false);
   static const auto none = std::make_shared<const std::vector<RuleSet::Entry>>();
   const std::shared_ptr<const std::vector<RuleSet::Entry>> now = set ? set->Signature() : none;
-  std::shared_ptr<const std::vector<RuleSet::Entry>> before = std::exchange(slot.rules, now);
+  std::shared_ptr<const std::vector<RuleSet::Entry>> before = std::exchange(slot.MakeFew().rules, now);
   // (A style made before there were any rules to ask for, a shadow tree's that came after, was made with none; one not made yet is made with these.)
   if (!before) before = slot.computed ? none : now;
   if (before == now) return;
@@ -713,7 +715,7 @@ void Engine::Put(ElementStyleSlot& slot, Which which, const std::shared_ptr<cons
     (which == Which::Below ? slot.below : which == Which::Children ? slot.children : slot.childTrees) = now;
     return;
   }
-  auto& stamps = which == Which::Below ? slot.belowOf : which == Which::Children ? slot.childrenOf : slot.childTreesOf;
+  auto& stamps = which == Which::Below ? slot.MakeFew().belowOf : which == Which::Children ? slot.MakeFew().childrenOf : slot.MakeFew().childTreesOf;
   for (ElementStyleSlot::Stamped& stamp : stamps) {
     if (stamp.keys == keys) {
       stamp.at = now;
@@ -833,7 +835,7 @@ void Engine::Committed() {
     again(slot->below, true);
     again(slot->children, true);
     again(slot->childTrees, true);
-    for (auto* stamps : {&slot->belowOf, &slot->childrenOf, &slot->childTreesOf}) {
+    if (slot->seldom) for (auto* stamps : {&slot->seldom->belowOf, &slot->seldom->childrenOf, &slot->seldom->childTreesOf}) {
       for (ElementStyleSlot::Stamped& stamp : *stamps) again(stamp.at, true);
     }
     MarkDirty(entry.element, underneath);
@@ -915,7 +917,7 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
     }
     ApplyHas(element, true);
     // (Which slot a child is assigned to, and what a slot's name gives it, may be another.)
-    if (element->shadowRoot || element->IsHtml("slot")) Apply(element, subtree);
+    if (element->Shadow() || element->IsHtml("slot")) Apply(element, subtree);
   }
   bool has = false;
   const auto apply = [&](const Invalidation::Effect* effect) {

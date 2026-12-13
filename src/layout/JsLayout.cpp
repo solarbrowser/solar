@@ -5,6 +5,7 @@
  */
 
 // The natives under the geometry APIs of elements (getBoundingClientRect, offsetWidth, clientWidth...), which are written in script over them.
+#include <array>
 #include <cmath>
 #include <iostream>
 
@@ -78,8 +79,8 @@ Value Metrics(Context& ctx, Value, qe::Args args, Value) {
   const Rect abs = AbsoluteBorderBox(*box);
   const bool isRoot = ViewportElement(element->nodeDocument) == element;
   const bool inlineBox = box->kind != Box::Kind::Block;
-  double clientWidth = inlineBox ? 0 : box->width - box->border.Horizontal() - box->scrollbar.Horizontal();
-  double clientHeight = inlineBox ? 0 : box->height - box->border.Vertical() - box->scrollbar.Vertical();
+  double clientWidth = inlineBox ? 0 : box->width - box->border.Horizontal() - box->Scrollbar().Horizontal();
+  double clientHeight = inlineBox ? 0 : box->height - box->border.Vertical() - box->Scrollbar().Vertical();
   if (isRoot) {
     clientWidth = tree->viewportWidth;
     clientHeight = tree->viewportHeight;
@@ -94,8 +95,8 @@ Value Metrics(Context& ctx, Value, qe::Args args, Value) {
     scrollWidth = std::max(clientWidth, overflow.width);
     scrollHeight = std::max(clientHeight, overflow.height);
   }
-  push(inlineBox ? 0 : box->border.top + box->scrollbar.top);
-  push(inlineBox ? 0 : box->border.left + box->scrollbar.left);
+  push(inlineBox ? 0 : box->border.top + box->Scrollbar().top);
+  push(inlineBox ? 0 : box->border.left + box->Scrollbar().left);
   push(clientWidth);
   push(clientHeight);
   push(inlineBox ? 0 : scrollWidth);
@@ -132,9 +133,81 @@ Value ClientRectsNative(Context& ctx, Value, qe::Args args, Value) {
   return out;
 }
 
+// Whether a text has something in it that String.prototype.trim keeps: a character that is not white space or a line end.
+bool HasVisibleText(std::string_view text) {
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      if (c != ' ' && (c < 0x09 || c > 0x0D)) return true;
+      ++i;
+      continue;
+    }
+    // (WTF-8: a lead byte and its continuation bytes.)
+    const size_t length = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+    uint32_t cp = c & (length == 2 ? 0x1F : length == 3 ? 0x0F : 0x07);
+    for (size_t k = 1; k < length && i + k < text.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+    const bool space = cp == 0xA0 || cp == 0xFEFF || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+    if (!space) return true;
+    i += length;
+  }
+  return false;
+}
+
+// __solarLargestContent(body, viewport width, viewport height): [element, area] of the element with the most of it in the viewport among those the Largest Contentful Paint looks at
+// (a picture, a video, an svg or a canvas, and the other elements of the list that hold text and no element), or null. In script this was, for each of the tens of thousands of
+// elements of a long page, a collection of its children, its text as a string and a rectangle object (a second, of a page that took two).
+Value LargestContent(Context& ctx, Value, qe::Args args, Value) {
+  dom::Element* body = ElementArg(args);
+  const double viewportWidth = args.size() > 1 ? qe::ToNumber(ctx, args[1]) : 0, viewportHeight = args.size() > 2 ? qe::ToNumber(ctx, args[2]) : 0;
+  Tree* tree = TreeFor(ctx, body);
+  if (!tree) return qe::Null();
+  static const std::array<std::string_view, 4> media = {"img", "video", "svg", "canvas"};
+  static const std::array<std::string_view, 9> texts = {"h1", "h2", "h3", "p", "a", "li", "td", "span", "div"};
+  dom::Element* best = nullptr;
+  double area = 0;
+  dom::Node* node = body->firstChild;
+  while (node) {
+    if (node->IsElement()) {
+      dom::Element* element = static_cast<dom::Element*>(node);
+      const std::string_view name = element->localName;
+      const bool isMedia = std::find(media.begin(), media.end(), name) != media.end();
+      if (isMedia || std::find(texts.begin(), texts.end(), name) != texts.end()) {
+        bool take = true;
+        if (!isMedia) {
+          bool hasText = false;
+          for (dom::Node* child = element->firstChild; child && take; child = child->nextSibling) {
+            if (child->IsElement()) take = false;
+            else if (!hasText && child->IsText()) hasText = HasVisibleText(static_cast<dom::CharacterData*>(child)->data);
+          }
+          take = take && hasText;
+        }
+        if (take) {
+          const std::vector<Rect> rects = ClientRects(*tree, element);
+          if (!rects.empty()) {
+            double l = rects[0].x, t = rects[0].y, r = rects[0].Right(), b = rects[0].Bottom();
+            for (const Rect& q : rects) { l = std::min(l, q.x); t = std::min(t, q.y); r = std::max(r, q.Right()); b = std::max(b, q.Bottom()); }
+            const double visible = std::max(0.0, std::min(r, viewportWidth) - std::max(l, 0.0)) * std::max(0.0, std::min(b, viewportHeight) - std::max(t, 0.0));
+            if (visible > area) { area = visible; best = element; }
+          }
+        }
+      }
+    }
+    // The next in tree order under the body.
+    if (node->firstChild) { node = node->firstChild; continue; }
+    while (node && node != body && !node->nextSibling) node = dom::ParentOf(node);
+    if (!node || node == body) break;
+    node = node->nextSibling;
+  }
+  if (!best) return qe::Null();
+  Value out = qe::NewArray(ctx);
+  qe::ArrayPush(ctx, out, dom::NodeValue(best));
+  qe::ArrayPush(ctx, out, qe::FromNumber(std::round(area)));
+  return out;
+}
+
 // The parent in the flat tree: the slot a slottable is assigned to, the host of a shadow root.
 dom::Node* FlatParentOf(dom::Node* node) {
-  if (node->IsElement() && static_cast<dom::Element*>(node)->assignedSlot) return static_cast<dom::Element*>(node)->assignedSlot;
+  if (node->IsElement() && node->AssignedSlot()) return node->AssignedSlot();
   dom::Node* p = dom::ParentOf(node);
   if (p && p->IsFragment() && static_cast<dom::DocumentFragment*>(p)->isShadowRoot) return static_cast<dom::DocumentFragment*>(p)->host;
   return p;
@@ -302,7 +375,7 @@ Value RangeRects(Context& ctx, Value, qe::Args args, Value) {
         for (const font::Glyph& g : item.text.glyphs) {
           const size_t processed = item.text.begin + g.cluster;
           const double width = g.advance * item.text.fontSize;
-          const size_t source = processed < box->processedSource.size() ? box->processedSource[processed] + box->textOffset : box->textOffset + box->text.size();
+          const size_t source = processed < box->SourceCount() ? box->SourceByte(processed) + box->textOffset : box->textOffset + box->text.size();
           if (source >= from && source < to) {
             if (!any) low = pen;
             any = true;
@@ -390,12 +463,12 @@ class Clippers {
           width = tree.viewportWidth;
           height = tree.viewportHeight;
         } else if (box->kind == Box::Kind::Block) {
-          width = box->width - box->border.Horizontal() - box->scrollbar.Horizontal();
-          height = box->height - box->border.Vertical() - box->scrollbar.Vertical();
+          width = box->width - box->border.Horizontal() - box->Scrollbar().Horizontal();
+          height = box->height - box->border.Vertical() - box->Scrollbar().Vertical();
         }
         if (box->kind == Box::Kind::Block) {
-          left = box->border.left + box->scrollbar.left;
-          top = box->border.top + box->scrollbar.top;
+          left = box->border.left + box->Scrollbar().left;
+          top = box->border.top + box->Scrollbar().top;
         }
       }
       at->second.left = r.left + std::round(left);
@@ -562,12 +635,12 @@ Value CvTake(Context& ctx, Value, qe::Args, Value) {
     if (box.kind == Box::Kind::Block && box.node && box.node->IsElement() && box.style && !box.style->skipContents &&
         (box.style->containIntrinsicWidthAuto || box.style->containIntrinsicHeightAuto || box.style->contentVisibilityAuto)) {
       dom::Element* element = static_cast<dom::Element*>(box.node);
-      element->lastRenderedWidth = std::max(0.0, box.width - box.border.Horizontal() - box.padding.Horizontal());
-      element->lastRenderedHeight = std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical());
+      element->MakeX().lastRenderedWidth = std::max(0.0, box.width - box.border.Horizontal() - box.padding.Horizontal());
+      element->MakeX().lastRenderedHeight = std::max(0.0, box.height - box.border.Vertical() - box.padding.Vertical());
     }
     // Without the keyword there is nothing to remember: what was remembered is gone.
     if (box.kind == Box::Kind::Block && box.node && box.node->IsElement() && box.style && !box.style->containIntrinsicWidthAuto && !box.style->containIntrinsicHeightAuto && !box.style->contentVisibilityAuto) {
-      static_cast<dom::Element*>(box.node)->lastRenderedWidth = static_cast<dom::Element*>(box.node)->lastRenderedHeight = -1;
+      if (auto& x = static_cast<dom::Element*>(box.node)->extras) x->lastRenderedWidth = x->lastRenderedHeight = -1;
     }
     if (box.kind == Box::Kind::Block && box.node && box.node->IsElement() && box.style && box.style->contentVisibilityAuto) {
       dom::Element* element = static_cast<dom::Element*>(box.node);
@@ -604,7 +677,7 @@ bool BeingRendered(dom::Element* element) {
 void ForgetRenderedSizes(dom::Node* node) {
   if (!css::g_contentVisibilityAutoMentioned) return;
   for (dom::Node* n = node; n; n = n->NextInTree(node)) {
-    if (dom::Element* e = dom::AsElement(n)) e->lastRenderedWidth = e->lastRenderedHeight = -1;
+    if (dom::Element* e = dom::AsElement(n); e && e->extras) e->extras->lastRenderedWidth = e->extras->lastRenderedHeight = -1;
   }
 }
 
@@ -627,6 +700,7 @@ void InstallLayoutNatives(Context& ctx) {
     if (std::find(document->wheelBlockers.begin(), document->wheelBlockers.end(), element) == document->wheelBlockers.end() && document->wheelBlockers.size() < 256) document->wheelBlockers.push_back(element);
   };
   qe::DefineGlobalFunction(ctx, "__solarLayoutRects", ClientRectsNative, 1);
+  qe::DefineGlobalFunction(ctx, "__solarLargestContent", LargestContent, 3);
   qe::DefineGlobalFunction(ctx, "__solarLayoutOffsetParent", OffsetParent, 1);
   qe::DefineGlobalFunction(ctx, "__solarLayoutScroll", Scroll, 4);
   qe::DefineGlobalFunction(ctx, "__solarLayoutElementsAt", ElementsAt, 2);

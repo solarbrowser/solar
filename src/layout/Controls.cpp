@@ -74,19 +74,19 @@ bool ControlSize(LayoutContext& lc, dom::Element* element, Box& box) {
   const double gap = face ? face->metrics().lineGap * size : 0;
   const double lineHeight = box.style->lineHeight.IsAuto() ? ascent + descent + gap : box.style->lineHeight.value;
   const double average = face ? std::max(widthOf("0"), 1.0) : size * 0.5;
-  box.naturalRatio = 0;
+  box.W().naturalRatio = 0;
   box.formControl = true;
-  box.controlAscent = ascent + (lineHeight - ascent - descent) / 2;
+  box.W().controlAscent = ascent + (lineHeight - ascent - descent) / 2;
   if (name == "progress") {
-    box.naturalWidth = 160;
-    box.naturalHeight = 16;
-    box.controlAscent = -1;
+    box.W().naturalWidth = 160;
+    box.W().naturalHeight = 16;
+    box.W().controlAscent = -1;
     return true;
   }
   if (name == "meter") {
-    box.naturalWidth = 80;
-    box.naturalHeight = 16;
-    box.controlAscent = -1;
+    box.W().naturalWidth = 80;
+    box.W().naturalHeight = 16;
+    box.W().controlAscent = -1;
     return true;
   }
   // field-sizing: content: the text of the control (its value, or its placeholder when it has none) is what makes its size.
@@ -106,15 +106,15 @@ bool ControlSize(LayoutContext& lc, dom::Element* element, Box& box) {
       at = end + 1;
       if (!multiline) break;
     }
-    box.naturalWidth = std::round(widest) + (multiline ? 0 : 2);
-    box.naturalHeight = (multiline ? lines : 1) * lineHeight;
+    box.W().naturalWidth = std::round(widest) + (multiline ? 0 : 2);
+    box.W().naturalHeight = (multiline ? lines : 1) * lineHeight;
   };
   if (name == "textarea") {
     if (box.style->fieldSizingContent) { contentSized(true); return true; }
     const long cols = PositiveInt(Attr(element, "cols"), 20), rows = PositiveInt(Attr(element, "rows"), 2);
     // (The width is that of a scrollbar more.)
-    box.naturalWidth = std::round(cols * average) + 15;
-    box.naturalHeight = rows * lineHeight;
+    box.W().naturalWidth = std::round(cols * average) + 15;
+    box.W().naturalHeight = rows * lineHeight;
     return true;
   }
   if (name == "select") {
@@ -139,10 +139,10 @@ bool ControlSize(LayoutContext& lc, dom::Element* element, Box& box) {
     };
     walk(element);
     const double extra = rows > 1 || multiple ? 15 : 20;  // the scrollbar of a list, the arrow of a drop-down
-    box.naturalWidth = std::round(widest) + extra;
-    box.naturalHeight = rows * lineHeight;
-    box.emptyWidth = extra;
-    box.emptyHeight = rows * lineHeight;
+    box.W().naturalWidth = std::round(widest) + extra;
+    box.W().naturalHeight = rows * lineHeight;
+    box.W().emptyWidth = extra;
+    box.W().emptyHeight = rows * lineHeight;
     return true;
   }
   const std::string type = Lower(Attr(element, "type"));
@@ -151,39 +151,39 @@ bool ControlSize(LayoutContext& lc, dom::Element* element, Box& box) {
     return false;
   }
   if (type == "checkbox" || type == "radio") {
-    box.naturalWidth = box.naturalHeight = 13;
-    box.controlAscent = -1;
+    box.W().naturalWidth = box.W().naturalHeight = 13;
+    box.W().controlAscent = -1;
     return true;
   }
   if (type == "range") {
-    box.naturalWidth = 129;
-    box.naturalHeight = 16;
-    box.controlAscent = -1;
+    box.W().naturalWidth = 129;
+    box.W().naturalHeight = 16;
+    box.W().controlAscent = -1;
     return true;
   }
   if (type == "color") {
-    box.naturalWidth = 44;
-    box.naturalHeight = 23;
-    box.controlAscent = -1;
+    box.W().naturalWidth = 44;
+    box.W().naturalHeight = 23;
+    box.W().controlAscent = -1;
     return true;
   }
   if (type == "button" || type == "submit" || type == "reset") {
     std::string label = Attr(element, "value");
     if (label.empty() && type != "button") label = type == "submit" ? "Submit" : "Reset";
-    box.naturalWidth = std::round(widthOf(Collapsed(label)));
-    box.naturalHeight = lineHeight;
+    box.W().naturalWidth = std::round(widthOf(Collapsed(label)));
+    box.W().naturalHeight = lineHeight;
     return true;
   }
   if (type == "file") {
-    box.naturalWidth = std::round(widthOf("Choose File")) + std::round(widthOf("No file chosen")) + 8;
-    box.naturalHeight = lineHeight;
+    box.W().naturalWidth = std::round(widthOf("Choose File")) + std::round(widthOf("No file chosen")) + 8;
+    box.W().naturalHeight = lineHeight;
     return true;
   }
   // Text and the kinds that look like it.
   if (box.style->fieldSizingContent) { contentSized(false); return true; }
   const long chars = PositiveInt(Attr(element, "size"), 20);
-  box.naturalWidth = std::round(chars * average);
-  box.naturalHeight = lineHeight;
+  box.W().naturalWidth = std::round(chars * average);
+  box.W().naturalHeight = lineHeight;
   return true;
 }
 
