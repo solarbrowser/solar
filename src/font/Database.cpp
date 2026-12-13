@@ -8,11 +8,13 @@
 #include "solar/font/Database.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <thread>
 
 namespace solar::font {
 
@@ -118,7 +120,8 @@ void WriteCache(const std::map<std::string, std::vector<Record>>& cache) {
   if (file.empty()) return;
   std::error_code error;
   std::filesystem::create_directories(std::filesystem::path(file).parent_path(), error);
-  const std::string temporary = file + ".tmp";
+  // (A name of its own: the processes of the browser may write it at once, and one is not to write into the other's.)
+  const std::string temporary = file + "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id()) ^ static_cast<size_t>(std::chrono::steady_clock::now().time_since_epoch().count())) + ".tmp";
   {
     std::ofstream out(temporary, std::ios::trunc);
     if (!out) return;
@@ -220,7 +223,6 @@ void Database::EnsureScanned() {
       if (known != cache.end() && !known->second.empty() && known->second[0].size == size && known->second[0].modified == modified) {
         records = known->second;
       } else {
-        changed = true;
         // The names of the faces in the file; a collection is opened face by face until one is not.
         const std::string extension = Lower(it->path().extension().string());
         const bool collection = extension == ".ttc" || extension == ".otc";
@@ -246,8 +248,10 @@ void Database::EnsureScanned() {
           r.blocks = face->CoveredBlocks();
           records.push_back(std::move(r));
         }
+        // (A file that has no face that can be read is not kept, and is tried again: only one that was read is news for the cache.)
+        if (!records.empty()) changed = true;
       }
-      fresh[path] = records;
+      if (!records.empty()) fresh[path] = records;
       for (const Record& r : records) {
         const unsigned index = r.index;
         const auto add = [&](const std::string& family) {
@@ -274,6 +278,14 @@ void Database::EnsureScanned() {
         if (r.legacyFamily != r.family) add(r.legacyFamily);
       }
     }
+  }
+  // (The cache is the machine's, and other databases keep theirs in it too, of other directories: what this one did not look under is kept as it was. Each wrote only its own,
+  // and the next took the fonts of the system for new and opened every one of them again, on the first text of every page.)
+  for (auto& [path, records] : cache) {
+    if (fresh.count(path)) continue;
+    const bool mine = std::any_of(roots.begin(), roots.end(), [&](const std::string& root) { return path.rfind(root, 0) == 0; });
+    if (mine) changed = true;  // (gone from a directory that was looked under)
+    else fresh.emplace(path, std::move(records));
   }
   if (changed || fresh.size() != cache.size()) WriteCache(fresh);
   scanned_ = true;
