@@ -495,6 +495,13 @@
     for (let i = 0; i < candidates.length; i += 2) add(candidates[i], candidates[i + 1]);
     for (const el of tracked.keys()) add(el, 15);
     if (S.transitionElements) for (const el of S.transitionElements()) add(el, 15);
+    // The elements the engine saw to on their first look (nothing to start, no animations): noted, and gone through only where script has animations of them.
+    const firstSeen = N.firstSeen ? N.firstSeen() : [];
+    for (let i = 0; i < firstSeen.length; i += 3) {
+      const el = firstSeen[i];
+      if (tracked.has(el) || S.registry.has(el)) add(el, 1);
+      else if (firstSeen[i + 2] && S.transitionsSeenByEngine) S.transitionsSeenByEngine(el, '', firstSeen[i + 1]);
+    }
     const live = new Set();
     for (const [el, mask] of work) {
       for (const [bit, pseudo] of [[1, ''], [2, 'before'], [4, 'after'], [8, 'marker']]) {

@@ -19,6 +19,7 @@
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/style/Computed.h"
+#include "solar/style/RuleSet.h"
 
 namespace solar::css {
 
@@ -247,6 +248,7 @@ Value RegisterExpansion(Context& ctx, Value, qe::Args args, Value) {
 struct IdleParams {
   std::vector<style::PropertyId> names;
   bool hasDisplay = false;
+  bool hasCustom = false;  // transition-property names a custom property (which `names` leaves out)
   std::string key;  // the texts of the lists they come from: alike are the same times for every property
 };
 
@@ -349,9 +351,23 @@ std::shared_ptr<const IdleParams> IdleParamsOf(const style::ComputedStyle& style
       IdleParams made;
       for (std::string name : properties) {
         for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (name.rfind("--", 0) == 0) continue;
+        if (name.rfind("--", 0) == 0) {
+          made.hasCustom = true;
+          continue;
+        }
         const auto found = Expansions().find(name);
-        if (found == Expansions().end() || !found->second.usable) return nullptr;
+        if (found == Expansions().end()) {
+          // (Not told by script yet: a longhand is itself, a name that is no property is nothing, as script makes them; a shorthand, and all, are script's to tell.)
+          if (name == "all") return nullptr;
+          const PropertyDefinition* definition = FindProperty(name);
+          if (!definition) continue;
+          if (IsShorthand(*definition)) return nullptr;
+          const style::PropertyId id = style::PropertyIdOf(name);
+          if (id == style::kNoProperty) return nullptr;
+          made.names.push_back(id);
+          continue;
+        }
+        if (!found->second.usable) return nullptr;
         made.names.insert(made.names.end(), found->second.properties.begin(), found->second.properties.end());
       }
       std::sort(made.names.begin(), made.names.end());
@@ -394,6 +410,44 @@ std::optional<bool> HasBox(dom::Element* element) {
 // `touched` is null where nothing animates the element, else the names of the properties that animations have hold of (what a transition is not started from). `running` is null where
 // no transition runs on the pair, else [property, end value, ...] of those that do (all of them still running: script has seen to those that have ended). False is "go through it":
 // a property may have another value than it was compared with, the style says too little, or this is the first look.
+// The first look at an element with transitions, where script would start none: there is no style before this one to come from (none was seen or read, and no sheet has
+// @starting-style). What script would keep of it is kept here: what each property is, to tell later what changed, and to start a transition from. (A page has hundreds of
+// elements with a transition, and each was a pass of script with a call for every property, on the first style of the page.)
+bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, const style::ComputedStyle& style, const std::shared_ptr<const IdleParams>& params) {
+  static const bool oldEngine = std::getenv("SOLAR_STYLE_OLD") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
+  if (oldEngine || style::RuleSet::AnyStarting() || params->hasCustom) return false;
+  if (element->rare) {
+    const auto read = element->rare->lastRead.find(pseudo);
+    if (read != element->rare->lastRead.end() && !read->second.empty()) return false;
+    const auto seen = element->rare->transitionSeen.find(pseudo);
+    if (seen != element->rare->transitionSeen.end() && !seen->second.empty()) return false;
+  }
+  std::unordered_map<std::string, uint64_t> hashes;
+  std::unordered_map<std::string, std::string> seen;
+  for (const style::PropertyId id : params->names) {
+    const std::string& name = style::Definition(id).name;
+    const PropertyDefinition* definition = FindProperty(name);
+    if (!definition || IsShorthand(*definition)) return false;
+    // (As __solarAnimChanged hashes it, and as __solarAnimComputed gives it.)
+    const std::string after = ValueWithoutAnimations(ctx, element, name, pseudo);
+    const std::optional<style::Value> value = style.Get(id);
+    hashes.emplace(name, value ? HashOfValue(*value) : std::hash<std::string>()(after));
+    if (!after.empty()) seen.emplace(name, after);
+  }
+  auto& compared = ComparedValues();
+  if (compared.size() > 20000) compared.clear();
+  Compared& kept = compared[element];
+  if (kept.serial != element->serial) kept = {element->serial, {}, {}, {}};
+  kept.lastParams[pseudo] = params;
+  kept.handed[pseudo] = params;
+  kept.pseudos[pseudo] = std::move(hashes);
+  if (!seen.empty()) {
+    auto& mine = element->MakeRare().transitionSeen[pseudo];
+    for (auto& [name, text] : seen) mine[name] = std::move(text);
+  }
+  return true;
+}
+
 Value TransitionsIdle(Context& ctx, Value, qe::Args args, Value) {
   static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr;
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
@@ -485,6 +539,7 @@ Value TransitionsIdle(Context& ctx, Value, qe::Args args, Value) {
   }
   const auto found = compared.find(element);
   if (found == compared.end() || found->second.serial != element->serial) {
+    if (FirstLook(ctx, element, pseudo, *style, params)) return qe::FromInt32(2);
     // (The first look: script goes through it, and says what it was given.)
     if (compared.size() > 20000) compared.clear();
     Compared& kept = compared[element];
@@ -659,6 +714,9 @@ Value Read(Context& ctx, Value, qe::Args args, Value) {
 Value Starting(Context& ctx, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
   if (!element || args.size() < 3) return qe::Null();
+  // (Where no sheet has @starting-style, an element has no starting style to come from: what script would compare is the style it has, which starts nothing.)
+  static const bool oldEngine = std::getenv("SOLAR_STYLE_OLD") != nullptr;
+  if (!oldEngine && !style::RuleSet::AnyStarting()) return qe::Null();
   const std::string pseudo = StringArg(ctx, args, 1);
   NoStyleFlush noFlush;
   // (Layout is brought up to date first, as it is made of the styles that are not the starting ones.)
@@ -709,7 +767,8 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
   const char* names[] = {"", "before", "after", "marker"};
   for (int i = 0; i < (pseudos ? 4 : 1); ++i) {
     const std::string pseudo = names[i];
-    if (!MayDeclareAnimation(element, pseudo)) continue;
+    // (For the element itself DeclaresAnimation reads the style that is made already, or asks this itself.)
+    if (i > 0 && !MayDeclareAnimation(element, pseudo)) continue;
     if (i > 0 && !HasPseudoStyle(element, pseudo)) continue;
     if (!DeclaresAnimation(element, pseudo)) continue;
     const std::string name = ComputedValue(ctx, element, "animation-name", pseudo);
@@ -719,6 +778,45 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
     }
   }
   return mask;
+}
+
+// The elements the last walk saw to itself (see FirstSight), with the epochs of their styles, and whether what was kept of their transitions is the engine's now.
+struct FirstSeen {
+  dom::Element* element;
+  uint64_t epoch;
+  bool kept;
+};
+std::vector<FirstSeen>& FirstSeenList() {
+  static std::vector<FirstSeen> list;
+  return list;
+}
+
+// The first look at an element (not its pseudo-elements) that asks for transitions and has no animations, where script would start nothing: what it would keep is kept here, and
+// script is told of the element in a list of its own, without going through it. (Most of the elements of a page with transitions are such, and each was a pass of script on the
+// first style of the page.) False where script is to look at it as it did.
+bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
+  static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
+  if (off || !dom::ShadowIncludingRoot(element)->IsDocument()) return false;
+  const std::shared_ptr<const style::ComputedStyle> style = StillStyleOf(element, "");
+  if (!style) return false;
+  static const style::PropertyId animationName = style::PropertyIdOf("animation-name");
+  if (animationName == style::kNoProperty) return false;
+  for (const std::string& raw : ListOf(*style, animationName)) {
+    std::string lower = raw;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower != "none") return false;
+  }
+  const std::shared_ptr<const IdleParams> params = IdleParamsOf(*style);
+  if (!params || params->hasCustom) return false;
+  kept = false;
+  if (params->names.empty()) return true;
+  if (!params->hasDisplay) {
+    const std::optional<bool> box = HasBox(element);
+    if (!box) return false;
+    if (!*box) return true;
+  }
+  kept = FirstLook(ctx, element, "", *style, params);
+  return kept;
 }
 
 // What the walk saw of an element the last time: the elements whose styles were not made again since, with nothing around them that changed, are not looked at again (a walk of every element
@@ -764,9 +862,15 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
       if (delivered.size() > 200000) delivered.clear();
       uint64_t& last = pseudos ? delivered[element].second : delivered[element].first;
       if (epoch == 0 || last != epoch || everything) {
+        const bool first = last == 0;
         last = epoch;
-        qe::ArrayPush(ctx, out, qe::FromObject(element));
-        qe::ArrayPush(ctx, out, qe::FromInt32(mask));
+        bool kept = false;
+        if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
+          FirstSeenList().push_back({element, epoch, kept});
+        } else {
+          qe::ArrayPush(ctx, out, qe::FromObject(element));
+          qe::ArrayPush(ctx, out, qe::FromInt32(mask));
+        }
       }
     }
     // (Everything under an element whose style is not what it was is looked at: they are styled by it. The children of an element whose children, or what they are told by, are not what they were are
@@ -787,7 +891,21 @@ Value Candidates(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
   if (!document) return out;
   NoStyleFlush noFlush;
+  FirstSeenList().clear();
   CollectCandidates(ctx, document, args.size() > 0 && qe::ToBoolean(args[0]), out, StyleEnvironmentStamp(document), false, false);
+  return out;
+}
+
+// __solarAnimFirstSeen(): [element, epoch, kept, ...] of the elements the last __solarAnimCandidates saw to itself (see FirstSight): script notes them, and goes through
+// them no further. `kept`: what was kept of their transitions, as script keeps it of an element it went through.
+Value FirstSeenNative(Context& ctx, Value, qe::Args, Value) {
+  Value out = qe::NewArray(ctx);
+  for (const FirstSeen& each : FirstSeenList()) {
+    qe::ArrayPush(ctx, out, qe::FromObject(each.element));
+    qe::ArrayPush(ctx, out, qe::FromNumber(static_cast<double>(each.epoch)));
+    qe::ArrayPush(ctx, out, qe::FromBool(each.kept));
+  }
+  FirstSeenList().clear();
   return out;
 }
 
@@ -866,6 +984,7 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimMentions", Mentions, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimOnWake", OnWake, 1);
   qe::DefineGlobalFunction(ctx, "__solarAnimCandidates", Candidates, 1);
+  qe::DefineGlobalFunction(ctx, "__solarAnimFirstSeen", FirstSeenNative, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimEpoch", Epoch, 1);
   qe::DefineGlobalFunction(ctx, "__solarAnimPseudoPossible", PseudoPossible, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimLastRead", LastRead, 3);
