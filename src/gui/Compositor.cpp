@@ -60,6 +60,7 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
   bool gliding = false;
   Clock::time_point lastGlide = Clock::now();
   Clock::time_point scrollActive = Clock::now() - std::chrono::seconds(10);
+  Clock::time_point lastDrawn = Clock::now();
   // The scrollbar of the window floats over the page: it shows while the page is scrolled (and under the pointer), then fades; it can be dragged.
   bool barDrag = false, barHover = false;
   float lockedAtX = 0, lockedAtY = 0;  // (where the pointer was when it was locked: it goes back there)
@@ -141,9 +142,17 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
   };
   applyGeometry(shared.initialGeometry);
   while (running && !shared.quit.load()) {
-    const bool animating = solar::media::PlayingCount() > 0 || gliding || (std::chrono::duration<double>(Clock::now() - scrollActive).count() < 1.5 && frame.maxY > 0.5);
+    // A video that plays is drawn when its next picture is due (and a few times a second besides, for the time that its controls show), not at every refresh of the
+    // screen: the same picture drawn again costs the drawing, the GPU's process and the read back all the same.
+    double pictureIn = 1e9;
+    if (solar::media::PlayingCount() > 0) {
+      pictureIn = solar::media::NextPictureIn();
+      const double sinceDrawn = std::chrono::duration<double>(Clock::now() - lastDrawn).count();
+      pictureIn = std::min(pictureIn, std::max(0.0, 0.25 - sinceDrawn));
+    }
+    const bool animating = pictureIn <= 0 || gliding || (std::chrono::duration<double>(Clock::now() - scrollActive).count() < 1.5 && frame.maxY > 0.5);
     // (It waits for the window, the page, or the test script to tell it something, or for a time to pass: a frame is due only while something moves.)
-    if (!dirty && !animating) shared.WaitCompositor(std::chrono::milliseconds(50));
+    if (!dirty && !animating) shared.WaitCompositor(std::chrono::microseconds(std::clamp<int64_t>(static_cast<int64_t>(pictureIn * 1e6), 1000, 50000)));
     else if (stalledForBuffer) shared.WaitCompositor(std::chrono::milliseconds(4));
     for (Shared::CompositorInput& input : shared.TakeCompositor()) {
       if (input.kind == Shared::CompositorInput::Kind::Released) {
@@ -303,6 +312,7 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
     }
     if (!dirty && !animating) continue;
     dirty = false;
+    lastDrawn = Clock::now();
 
     const int pixelW = shared.pixelWidth.load(), pixelH = shared.pixelHeight.load();
     if (pixelW <= 0 || pixelH <= 0) continue;
