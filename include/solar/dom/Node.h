@@ -269,6 +269,8 @@ void MarkPending(Node* node, uint8_t kinds);
 // The elements that have been destroyed since style last looked: it keeps what it worked out by the address of an element, and drops it for these (an element dies when the collector finds it
 // unreachable, which is not when it left the tree). Taken by style at a point where nothing holds a reference into what it keeps.
 std::vector<Element*>& DeadElements();
+// Told of each element as it is destroyed, when set (by css, for what it keeps of elements by their address).
+inline void (*g_elementGone)(const void* element) = nullptr;
 // How many nodes have been moved by moveBefore, which runs neither the removing steps nor the insertion ones.
 uint64_t MoveCount();
 extern thread_local int g_committedViewDepth;
@@ -377,6 +379,52 @@ inline uint64_t NextElementSerial() {
   return ++last;
 }
 
+// A map that takes no room until something is put in it: a pointer, where the map is six times as much (an element's rare fields have several that most elements
+// that have the rare fields at all never use).
+template <typename M>
+struct LazyMap {
+  std::unique_ptr<M> held;
+  static const M& Empty() {
+    static const M empty;
+    return empty;
+  }
+  static M& Spare() {  // (an empty one to give the iterators of when nothing is held: nothing is ever put in it)
+    static M spare;
+    return spare;
+  }
+  M& Made() {
+    if (!held) held = std::make_unique<M>();
+    return *held;
+  }
+  const M& Get() const { return held ? *held : Empty(); }
+  LazyMap() = default;
+  LazyMap(const LazyMap& other) : held(other.held && !other.held->empty() ? std::make_unique<M>(*other.held) : nullptr) {}
+  LazyMap& operator=(const LazyMap& other) {
+    if (this != &other) {
+      if (other.held && !other.held->empty()) Made() = *other.held;
+      else held.reset();
+    }
+    return *this;
+  }
+  LazyMap(LazyMap&&) noexcept = default;
+  LazyMap& operator=(LazyMap&&) noexcept = default;
+  operator const M&() const { return Get(); }
+  bool empty() const { return !held || held->empty(); }
+  size_t size() const { return held ? held->size() : 0; }
+  template <typename K> auto find(const K& key) const { return Get().find(key); }
+  template <typename K> auto find(const K& key) { return held ? held->find(key) : Spare().find(key); }
+  auto begin() const { return Get().begin(); }
+  auto end() const { return Get().end(); }
+  auto begin() { return held ? held->begin() : Spare().begin(); }
+  auto end() { return held ? held->end() : Spare().end(); }
+  template <typename K> size_t count(const K& key) const { return Get().count(key); }
+  template <typename K> auto& operator[](K&& key) { return Made()[std::forward<K>(key)]; }
+  template <typename... A> auto emplace(A&&... args) { return Made().emplace(std::forward<A>(args)...); }
+  template <typename K> auto erase(K&& what) { return Made().erase(std::forward<K>(what)); }
+  void clear() { held.reset(); }
+  bool operator==(const LazyMap& other) const { return Get() == other.Get(); }
+};
+
 struct Element : Node {
   using Parent = Node;
   // (The flags first: they sit in the room after the node's own fields, and the element is a size class smaller.)
@@ -464,13 +512,13 @@ struct Element : Node {
     std::optional<std::string> isValue;
     std::vector<CustomReaction> reactions;
     // What animations give to properties of the element (pseudo-element name → property → value), which the cascade takes over the declared ones; and as committed.
-    std::map<std::string, std::map<std::string, std::string>> animatedValues, committedAnimatedValues;
+    LazyMap<std::map<std::string, std::map<std::string, std::string>>> animatedValues, committedAnimatedValues;
     // The computed values script last read (pseudo-element name → property → value): the style from before a change, for transitions.
-    std::map<std::string, std::map<std::string, std::string>> lastRead;
+    LazyMap<std::map<std::string, std::map<std::string, std::string>>> lastRead;
     // The values the transitions of the element were last seen to be at (pseudo-element name -> property -> value): what a change of style is a change from.
-    std::map<std::string, std::map<std::string, std::string>> transitionSeen;
+    LazyMap<std::map<std::string, std::map<std::string, std::string>>> transitionSeen;
     // What the animations of the element (pseudo-element name -> a text of what animation-* said and of the sheets) were last given, and what they are about to be.
-    std::map<std::string, std::string> animationSeen, animationPending;
+    LazyMap<std::map<std::string, std::string>> animationSeen, animationPending;
     std::vector<AttrChange> attrLog;
     // A form control's state: what script's side made of it last (pending), and as committed.
     std::shared_ptr<const ControlState> control, committedControl;
@@ -490,7 +538,7 @@ struct Element : Node {
   CustomDefinition* CustomDefinitionOf() const { return rare ? rare->customDefinition : nullptr; }
   const std::optional<std::string>& IsValue() const { return RareOrEmpty().isValue; }
   const std::vector<AttrChange>& AttrLog() const { return RareOrEmpty().attrLog; }
-  const std::map<std::string, std::map<std::string, std::string>>& AnimatedValuesInView() const { return g_committedViewDepth ? RareOrEmpty().committedAnimatedValues : RareOrEmpty().animatedValues; }
+  const std::map<std::string, std::map<std::string, std::string>>& AnimatedValuesInView() const { return g_committedViewDepth ? RareOrEmpty().committedAnimatedValues.Get() : RareOrEmpty().animatedValues.Get(); }
   uint32_t stateVersion = 0;      // a state of it (hover, focus, pressed), or of an element under it, changed
   uint32_t childrenVersion = 0;   // its children changed, or the text in them
   uint32_t childAttrVersion = 0;  // an attribute of a child of it changed

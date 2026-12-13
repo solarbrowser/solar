@@ -579,7 +579,10 @@ std::vector<Element*>& DeadElements() {
 Node::~Node() {
   delete committedLinks;
   --g_liveNodes;
-  if (nodeType == NodeType::Element) DeadElements().push_back(static_cast<Element*>(this));
+  if (nodeType == NodeType::Element) {
+    DeadElements().push_back(static_cast<Element*>(this));
+    if (g_elementGone) g_elementGone(this);
+  }
   if (!InNameIndex().empty()) ForgetDestroyedNode(this);
   if (g_mediaAttached.load(std::memory_order_relaxed) > 0 && g_mediaDetach) g_mediaDetach(this);
   if (g_canvasAttached.load(std::memory_order_relaxed) > 0 && g_canvasDetach) g_canvasDetach(this);
