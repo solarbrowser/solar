@@ -228,6 +228,11 @@ class Tokenizer {
   // Whether "<![CDATA[" opens a CDATA section: when the adjusted current node is in another namespace than HTML's.
   void SetCdataAllowed(bool allowed) { cdataAllowed_ = allowed; }
 
+  // In text, or that of a script, a style sheet, a title or a textarea: the characters that come next and are only text, which would each be a character token of
+  // their own, added to out at once, with nothing else of the input taken (false: there were none). The tree builder puts them in its text node in one go,
+  // instead of one character at a time (a script of megabytes was millions of tokens, each a change of the document noted for style and layout).
+  bool TakeText(std::string& out);
+
   // The parse errors met so far, by the names the standard gives them ("eof-in-tag"), in order.
   const std::vector<std::string>& errors() const { return errors_; }
   // Reports one the tree builder found, to keep the errors in the order they happened.

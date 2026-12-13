@@ -76,8 +76,9 @@ class SystemResolver final : public Resolver {
  public:
   SystemResolver(Loop& loop, SystemResolverOptions options)
       : loop_(loop), options_(std::move(options)), shared_(std::make_shared<Shared>(loop, options_.cacheTtl)) {
-    const size_t count = options_.threads == 0 ? 1 : options_.threads;
-    for (size_t i = 0; i < count; ++i) workers_.emplace_back([this] { Work(); });
+    // (The threads are started as lookups come, up to the number: each one costs the memory of its stack and of its copy of the thread-local data, which
+    // was 32 threads at the start of every process that made a client, whether or not it ever looked a name up.)
+    limit_ = options_.threads == 0 ? 1 : options_.threads;
   }
 
   ~SystemResolver() override {
@@ -120,6 +121,7 @@ class SystemResolver final : public Resolver {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       jobs_.push_back(Job{id, host, port, family});
+      if (idle_ < jobs_.size() && workers_.size() < limit_) workers_.emplace_back([this] { Work(); });
     }
     wake_.notify_one();
     return id;
@@ -190,7 +192,9 @@ class SystemResolver final : public Resolver {
       Job job;
       {
         std::unique_lock<std::mutex> lock(mutex_);
+        ++idle_;
         wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+        --idle_;
         if (stopping_) return;
         job = std::move(jobs_.front());
         jobs_.pop_front();
@@ -209,6 +213,8 @@ class SystemResolver final : public Resolver {
   std::condition_variable wake_;
   std::deque<Job> jobs_;
   bool stopping_ = false;
+  size_t idle_ = 0;   // the threads waiting for a lookup
+  size_t limit_ = 1;  // how many there may be
   std::vector<std::thread> workers_;
 };
 

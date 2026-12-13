@@ -478,23 +478,26 @@ void LayoutTable(LayoutContext& lc, Box& table, double contentWidth, double heig
     cell.baseline = b.firstBaseline >= 0 ? b.firstBaseline : -1;
   }
   // ---- Row heights ----
+  // (The cells of one row, in their order, by the row: each row looked at every cell of the table, which for a listing of four thousand lines was 64 million looks.)
+  std::vector<std::vector<const Cell*>> cellsOfRow(static_cast<size_t>(std::max(nrows, 0)));
+  for (const Cell& cell : model.cells) {
+    if (cell.rowSpan == 1 && cell.rowIndex >= 0 && cell.rowIndex < nrows) cellsOfRow[static_cast<size_t>(cell.rowIndex)].push_back(&cell);
+  }
   for (int r = 0; r < nrows; ++r) {
     RowInfo& row = model.rows[r];
     const double rowHeight = ResolveSize(row.box->style->height, heightBasis);
     row.requested = Known(rowHeight) ? rowHeight : 0;
     row.height = row.requested;
     double above = 0;
-    for (const Cell& cell : model.cells) {
-      if (cell.rowIndex != r || cell.rowSpan != 1) continue;
-      row.height = std::max(row.height, cell.height);
-      if (cell.box->style->verticalAlign == VerticalAlign::Baseline && cell.baseline >= 0) above = std::max(above, cell.baseline);
+    for (const Cell* cell : cellsOfRow[static_cast<size_t>(r)]) {
+      row.height = std::max(row.height, cell->height);
+      if (cell->box->style->verticalAlign == VerticalAlign::Baseline && cell->baseline >= 0) above = std::max(above, cell->baseline);
     }
     row.baseline = above;
     // Baseline-aligned cells push the row taller when their baselines differ.
     double below = 0;
-    for (const Cell& cell : model.cells) {
-      if (cell.rowIndex != r || cell.rowSpan != 1) continue;
-      if (cell.box->style->verticalAlign == VerticalAlign::Baseline && cell.baseline >= 0) below = std::max(below, cell.height - cell.baseline);
+    for (const Cell* cell : cellsOfRow[static_cast<size_t>(r)]) {
+      if (cell->box->style->verticalAlign == VerticalAlign::Baseline && cell->baseline >= 0) below = std::max(below, cell->height - cell->baseline);
     }
     if (above > 0 || below > 0) row.height = std::max(row.height, above + below);
   }

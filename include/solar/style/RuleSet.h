@@ -58,8 +58,16 @@ class RuleSet {
   bool InUse() const { return matching_ != 0; }
   // The rules that are for the element, in cascade order. `container` says whether the condition of an @container rule holds for it. `above`, where it is given,
   // has what the elements above the element have.
+  // `notes`, where it is given, is told what of the answer is not settled by the names and attributes of the element and those above it: the selectors that are not
+  // CompiledSelector::Pure, with what each came to, and whether anything else (an @scope) was looked at.
+  struct Notes {
+    std::vector<std::pair<uint32_t, bool>> impure;  // (into the selectors, for SelectorMatches)
+    bool other = false;
+  };
   void Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
-             const AncestorFilter* above = nullptr, bool starting = false) const;
+             const AncestorFilter* above = nullptr, bool starting = false, Notes* notes = nullptr) const;
+  // What one selector (as Notes numbers it) answers for the element.
+  bool SelectorMatches(uint32_t selector, const dom::Element* element, const css::MatchContext& context) const { return selectors_[selector].compiled->Matches(element, context); }
   // Whether a rule that can be for a pseudo-element of the element, going by its id, classes and name, declares `content`.
   bool MayGiveContent(const dom::Element* element) const;
   // What the set is made of, one entry for each selector of each rule, in order: a number that is another when the rule, its declarations, its layer or what it is
@@ -69,6 +77,8 @@ class RuleSet {
     uint32_t key;
   };
   std::shared_ptr<const std::vector<Entry>> Signature() const { return signature_; }
+  // Whether any set made so far had a rule in @starting-style: where none had, the style an element comes from is the one it has.
+  static bool AnyStarting();
   // Another for each set that is made.
   uint64_t Serial() const { return serial_; }
   // What its selectors look at.

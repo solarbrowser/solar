@@ -5,7 +5,10 @@
  */
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <unordered_map>
 #include <string>
 
 #include "solar/dom/NodeBindingsInternal.h"
@@ -130,6 +133,27 @@ bool ValidityQuery(const dom::Element* element, int which) {
   return !qe::IsUndefined(result) && qe::ToBoolean(result);
 }
 
+// One state for all the controls that are alike (a page's buttons are mostly the same few: a "Reply", a "Share", a vote), as each is held as a const one.
+static std::shared_ptr<const dom::ControlState> SharedControlState(std::shared_ptr<dom::ControlState> state) {
+  static std::unordered_map<std::string, std::shared_ptr<const dom::ControlState>> shared;
+  std::string key;
+  const auto add = [&](const std::string& text) { key.append(std::to_string(text.size())).push_back(':'); key.append(text); };
+  add(state->kind); add(state->type); add(state->value); add(state->placeholder); add(state->label);
+  key.push_back(static_cast<char>('0' + state->checked + 2 * state->indeterminate + 4 * state->disabled + 8 * state->readOnly + 16 * state->multiple));
+  for (const size_t n : {state->start, state->end, state->rows, state->top}) add(std::to_string(n));
+  char fraction[32];
+  std::snprintf(fraction, sizeof fraction, "%a", state->fraction);
+  add(fraction);
+  for (const dom::ControlState::Option& o : state->options) {
+    add(o.label);
+    key.push_back(static_cast<char>('0' + o.selected + 2 * o.disabled + 4 * o.group + 8 * o.indented));
+  }
+  if (shared.size() > 4096) std::erase_if(shared, [](const auto& each) { return each.second.use_count() == 1; });
+  auto [slot, fresh] = shared.try_emplace(std::move(key));
+  if (fresh) slot->second = std::move(state);
+  return slot->second;
+}
+
 void RefreshControls(dom::Document* document) {
   if (!document || !document->context) return;
   Context& ctx = *document->context;
@@ -182,7 +206,7 @@ void RefreshControls(dom::Document* document) {
         at = end + 1;
       }
     }
-    element->MakeRare().control = std::move(state);
+    element->MakeRare().control = SharedControlState(std::move(state));
     dom::MarkPending(element, dom::kPendingControl);
   }
 }

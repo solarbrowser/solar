@@ -31,12 +31,23 @@ struct StringHash {
 }  // namespace
 
 const std::string& Name::Interned(std::string_view text) {
-  // Nodes are made by the one thread that owns the page, but workers and the network service share the process: a lock costs nothing against the lookup it guards.
+  // Nodes are made by the one thread that owns the page, but workers and the network service share the process: the table is behind a lock. The names a thread
+  // has looked up lately are kept in a little table of its own first (the texts are never let go, so what it points at stays): a page of thirty thousand elements
+  // asks for a few dozen names, most of the time the one it asked for last, and took the lock and hashed twice each time.
+  struct Recent {
+    const std::string* entries[64] = {};
+  };
+  thread_local Recent recent;
+  const size_t size = text.size();
+  const size_t mix = size == 0 ? 0 : size * 31 + static_cast<unsigned char>(text[0]) * 7 + static_cast<unsigned char>(text[size / 2]) * 3 + static_cast<unsigned char>(text[size - 1]);
+  const std::string*& slot = recent.entries[(mix ^ (mix >> 6)) & 63];
+  if (slot && *slot == text) return *slot;
   static std::mutex lock;
   static std::unordered_set<std::string, StringHash, std::equal_to<>>* table = new std::unordered_set<std::string, StringHash, std::equal_to<>>();
   std::lock_guard<std::mutex> guard(lock);
   auto it = table->find(text);
   if (it == table->end()) it = table->emplace(text).first;
+  slot = &*it;
   return *it;
 }
 
@@ -568,7 +579,10 @@ std::vector<Element*>& DeadElements() {
 Node::~Node() {
   delete committedLinks;
   --g_liveNodes;
-  if (nodeType == NodeType::Element) DeadElements().push_back(static_cast<Element*>(this));
+  if (nodeType == NodeType::Element) {
+    DeadElements().push_back(static_cast<Element*>(this));
+    if (g_elementGone) g_elementGone(this);
+  }
   if (!InNameIndex().empty()) ForgetDestroyedNode(this);
   if (g_mediaAttached.load(std::memory_order_relaxed) > 0 && g_mediaDetach) g_mediaDetach(this);
   if (g_canvasAttached.load(std::memory_order_relaxed) > 0 && g_canvasDetach) g_canvasDetach(this);

@@ -14,6 +14,9 @@
 #include <cstdlib>
 #include <unordered_map>
 
+#include "include/codec/SkAndroidCodec.h"
+#include "include/codec/SkCodec.h"
+#include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkData.h"
@@ -182,8 +185,14 @@ struct SkiaPainter::Impl {
     float width = 0, height = 0;  // its own size; 0 where it has none (an SVG with no width and height)
     float ratio = 0;
     std::map<std::pair<int, int>, sk_sp<SkImage>> rendered;  // an SVG at the sizes it was drawn at
+    // A raster image drawn much smaller than it is: decoded at about the size it is drawn at (by how many of its pixels are taken: 2, 4, 8...), not whole. A
+    // picture of 1920 by 1080 drawn as a thumbnail of 320 by 180 takes 8 MB decoded and a third more for its smaller copies, and a page of them hundreds.
+    std::map<int, sk_sp<SkImage>> sampled;
+    bool unsampled = false;  // it cannot be decoded smaller (a format that does not, a turned picture): it is drawn from the whole one
     bool failed = false;
   };
+  size_t sampledBytes = 0;  // of all the images' smaller decodes
+  static constexpr size_t kSampledBudget = 96u << 20;
   std::unordered_map<const ImageData*, Decoded> images;
 
   Decoded& DecodedOf(const ImageRef& source) {
@@ -233,7 +242,7 @@ struct SkiaPainter::Impl {
 
   // The picture drawn at a size in pixels: the image itself, or an SVG made into one.
   sk_sp<SkImage> At(Decoded& decoded, int width, int height) {
-    if (decoded.raster) return decoded.raster;
+    if (decoded.raster) return Sampled(decoded, width, height);
     if (!decoded.svg || width <= 0 || height <= 0 || width > 8192 || height > 8192) return nullptr;
     if (decoded.rendered.size() > 6 && !decoded.rendered.count({width, height})) decoded.rendered.clear();
     auto& slot = decoded.rendered[{width, height}];
@@ -248,6 +257,47 @@ struct SkiaPainter::Impl {
     return slot;
   }
 
+
+  // The raster image to draw at a size in pixels: one decoded smaller when it is drawn at half its size or less, else the image itself (decoded whole by Skia
+  // when it is first drawn: an image that is not on the screen is never decoded).
+  sk_sp<SkImage> Sampled(Decoded& decoded, int width, int height) {
+    const sk_sp<SkImage>& whole = decoded.raster;
+    if (decoded.unsampled || !whole->isLazyGenerated() || width <= 0 || height <= 0 || width * 2 > whole->width() || height * 2 > whole->height()) return whole;
+    if (std::getenv("SOLAR_IMAGE_WHOLE")) return whole;
+    const std::string& bytes = *decoded.source->bytes;
+    std::unique_ptr<SkAndroidCodec> codec = SkAndroidCodec::MakeFromData(SkData::MakeWithoutCopy(bytes.data(), bytes.size()));
+    // (The whole image is turned the way its file says; a smaller decode is not: such a one is drawn from the whole.)
+    if (!codec || codec->codec()->getOrigin() != kTopLeft_SkEncodedOrigin || codec->getInfo().width() != whole->width() || codec->getInfo().height() != whole->height()) {
+      decoded.unsampled = true;
+      return whole;
+    }
+    SkISize wanted = SkISize::Make(width, height);
+    const int sample = codec->computeSampleSize(&wanted);
+    if (sample <= 1) return whole;
+    if (const auto found = decoded.sampled.find(sample); found != decoded.sampled.end()) return found->second;
+    const SkColorType type = codec->computeOutputColorType(kN32_SkColorType);
+    const SkAlphaType alpha = codec->computeOutputAlphaType(false);
+    const SkImageInfo info = SkImageInfo::Make(codec->getSampledDimensions(sample), type, alpha, codec->computeOutputColorSpace(type, nullptr));
+    if (sampledBytes + info.computeMinByteSize() > kSampledBudget) {
+      for (auto& [key, each] : images) each.sampled.clear();
+      sampledBytes = 0;
+    }
+    SkBitmap bitmap;
+    if (!bitmap.tryAllocPixels(info)) return whole;
+    SkAndroidCodec::AndroidOptions options;
+    options.fSampleSize = sample;
+    const SkCodec::Result result = codec->getAndroidPixels(info, bitmap.getPixels(), bitmap.rowBytes(), &options);
+    if (result != SkCodec::kSuccess && result != SkCodec::kIncompleteInput && result != SkCodec::kErrorInInput) {
+      decoded.unsampled = true;
+      return whole;
+    }
+    bitmap.setImmutable();
+    sk_sp<SkImage> image = bitmap.asImage();
+    if (!image) return whole;
+    sampledBytes += info.computeMinByteSize();
+    if (std::getenv("SOLAR_PAINT_DEBUG")) std::fprintf(stderr, "decode %s at 1/%d: %dx%d for %dx%d\n", decoded.source->url.c_str(), sample, image->width(), image->height(), width, height);
+    return decoded.sampled[sample] = image;
+  }
 
   // ---- Gradients ----
 
@@ -358,6 +408,7 @@ struct SkiaPainter::Impl {
   void DrawLayer(SkCanvas& canvas, const ImageLayer& layer) {
     Decoded* decoded = nullptr;
     if (layer.image && layer.image->bytes) {
+      if (canvas.quickReject(ToSk(layer.clip).getBounds())) return;  // (off the screen: not even looked at, let alone decoded)
       decoded = &DecodedOf(layer.image);
       if (decoded->failed) return;
     } else if (!layer.gradient) {
@@ -792,6 +843,7 @@ struct SkiaPainter::Impl {
 
   void DrawElementImage(SkCanvas& canvas, const DrawImage& item) {
     if (!item.image || !item.image->bytes) return;
+    if (canvas.quickReject(ToSk(item.clip).getBounds())) return;  // (off the screen: not even looked at, let alone decoded)
     Decoded& decoded = DecodedOf(item.image);
     if (decoded.failed) return;
     const SkRRect clip = ToSk(item.clip);
@@ -846,6 +898,7 @@ struct SkiaPainter::Impl {
 
 void SkiaPainter::Forget() {
   impl_->images.clear();
+  impl_->sampledBytes = 0;
   impl_->typefaces.clear();
 }
 
@@ -955,7 +1008,10 @@ void DrawBorderSide(SkCanvas& canvas, const DrawBorder& b, int side, const SkRRe
 void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas) { Draw(list, canvas, list.scrollX, list.scrollY); }
 
 void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas, double scrollX, double scrollY) {
-  if (impl_->images.size() > 700) impl_->images.clear();
+  if (impl_->images.size() > 700) {
+    impl_->images.clear();
+    impl_->sampledBytes = 0;
+  }
   // The document is moved by how far the viewport is scrolled.
   canvas.save();
   canvas.translate(static_cast<float>(-scrollX), static_cast<float>(-scrollY));

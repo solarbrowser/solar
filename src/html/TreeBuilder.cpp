@@ -7,6 +7,7 @@
 #include "solar/html/TreeBuilder.h"
 
 #include "solar/dom/CustomElements.h"
+#include "solar/dom/Mutation.h"
 
 #include <algorithm>
 
@@ -891,12 +892,24 @@ void TreeBuilder::AfterHead(Token& token) {
 
 void TreeBuilder::InBody(Token& token) {
   switch (token.type) {
-    case Token::Type::Character:
+    case Token::Type::Character: {
       if (IsNullCharacter(token)) return;
       ReconstructFormatting();
+      bool whitespace = IsWhitespaceCharacter(token);
+      // (The text that follows in the body is taken with it, as in TextMode: each character would come here again and do the same.)
+      if (mode_ == Mode::InBody && !dom::WantsOldCharacterData(CurrentNode())) {
+        const size_t first = token.data.size();
+        if (tokenizer_.TakeText(token.data)) {
+          for (size_t i = first; i < token.data.size() && whitespace; ++i) {
+            const char c = token.data[i];
+            whitespace = c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
+          }
+        }
+      }
       InsertCharacter(token.data);
-      if (!IsWhitespaceCharacter(token)) framesetOk_ = false;
+      if (!whitespace) framesetOk_ = false;
       return;
+    }
     case Token::Type::Comment:
       InsertComment(token);
       return;
@@ -1318,6 +1331,9 @@ void TreeBuilder::InBodyAnyOtherEndTag(Token& token) {
 
 void TreeBuilder::TextMode(Token& token) {
   if (token.type == Token::Type::Character) {
+    // (The text that follows is taken with it, unless a mutation observer wants what the text was before each piece the parser adds: the records of the
+    // others are one for the whole text anyway.)
+    if (!dom::WantsOldCharacterData(CurrentNode())) tokenizer_.TakeText(token.data);
     InsertCharacter(token.data);
     return;
   }

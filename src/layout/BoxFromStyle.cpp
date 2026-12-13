@@ -67,6 +67,11 @@ using Apply = void (*)(BoxStyle&, const Value&, Together&);
 
 bool Something(const std::string& value) { return !value.empty() && value != "none"; }
 
+std::string Trimmed(const std::string& text) {
+  const size_t b = text.find_first_not_of(" \t\n");
+  return b == std::string::npos ? std::string() : text.substr(b, text.find_last_not_of(" \t\n") - b + 1);
+}
+
 Align AlignOf(const Value& value) {
   std::string room;
   std::string v = Word(value, room);
@@ -249,6 +254,12 @@ const std::vector<Apply>& Appliers() {
     FIELD("word-break", s.wordBreak = Pick<WordBreak>(Word(v, room), {{"break-all", WordBreak::BreakAll}, {"keep-all", WordBreak::KeepAll}, {"break-word", WordBreak::BreakWord}}, WordBreak::Normal));
     FIELD("tab-size", s.tabSize = static_cast<int>(NumberOf(v, 8)));
     FIELD("line-break", const std::string& l = Word(v, room); s.lineBreak = l == "loose" ? 1 : l == "strict" ? 2 : l == "anywhere" ? 3 : 0);
+    FIELD("background-image", s.backgroundImageNone = !Something(Trimmed(v.Text())));
+    FIELD("mask-image", s.maskImageNone = !Something(Trimmed(v.Text())));
+    FIELD("border-top-left-radius", s.maybeRadius = true); FIELD("border-top-right-radius", s.maybeRadius = true);
+    FIELD("border-bottom-right-radius", s.maybeRadius = true); FIELD("border-bottom-left-radius", s.maybeRadius = true);
+    FIELD("box-shadow", s.maybeBoxShadow = true);
+    FIELD("outline-style", s.maybeOutline = true);
     TEXT("color", color); TEXT("background-color", backgroundColor); TEXT("font-family", fontFamily); TEXT("z-index", zIndex); TEXT("content", content);
     FIELD("field-sizing", s.fieldSizingContent = Word(v, room) == "content");
     FIELD("pointer-events", s.pointerEventsNone = Word(v, room) == "none");

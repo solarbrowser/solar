@@ -70,6 +70,11 @@ class TokenReader {
   TokenReader(const TokenReader&) = delete;
   TokenReader& operator=(const TokenReader&) = delete;
   Token Next();
+  // Just after the { of a block: the text up to the } that ends it, which is read past, when that text is plain enough to be read as declarations straight from it
+  // (no string, comment, escape, block, bracket or at-rule; ASCII). False, with nothing read, otherwise.
+  bool TakeSimpleBlock(std::string_view& out);
+  // The same for any block (of rules, say), when nothing in it could hide a bracket from a count of them: no string, comment or url(); ASCII.
+  bool TakeBalancedBlock(std::string_view& out);
 
  private:
   struct Impl;

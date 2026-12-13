@@ -7,6 +7,7 @@
 #include "solar/style/RuleSet.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -14,6 +15,13 @@
 #include "solar/css/Cssom.h"
 
 namespace solar::style {
+
+namespace {
+std::atomic<bool> g_anyStarting{false};
+}  // namespace
+
+bool RuleSet::AnyStarting() { return g_anyStarting.load(std::memory_order_relaxed); }
+
 
 namespace {
 
@@ -258,6 +266,7 @@ void RuleSet::Walk(const std::vector<css::CssRule*>& rules, const Place& place, 
         break;
       }
       case css::RuleKind::StartingStyle: {
+        g_anyStarting.store(true, std::memory_order_relaxed);
         Place inside = place;
         inside.starting = true;
         Walk(rule->rules, inside, layers);
@@ -334,9 +343,9 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     for (const SimpleSelector& simple : selector.compounds.back().simples) pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
     Index& index = index_[pseudo];
     if (pseudo && rule.style) {
-      // (Looked at without the declarations being made: a rule left as text has none of these.)
-      if (rule.style->items.Lazy()) selectors_.back().content = true;
-      else if (rule.style->items.Pending()) selectors_.back().content = rule.style->items.PendingFlags() & css::DeclarationItems::kForPseudo;
+      // (Looked at without the declarations being made: a rule left as text says whether it has a content declaration. A var() in it gives no content: no shorthand
+      // but all, which is never left as text, has content in it.)
+      if (rule.style->items.Pending()) selectors_.back().content = rule.style->items.PendingFlags() & css::DeclarationItems::kContent;
       else selectors_.back().content = std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
     }
     if (!PutByKey(index, selector.compounds.back(), at)) index.any.push_back(at);
@@ -445,11 +454,11 @@ bool RuleSet::MayGiveContent(const dom::Element* element) const {
       if (at(index.byAttribute, attr->localName.str())) return true;
     }
   }
-  return std::any_of(atoms.list.begin(), atoms.list.end(), [&](const ElementAtoms::Class& c) { return at(index.byClass, atoms.Classes().substr(c.start, c.length)); });
+  return std::any_of(atoms.List().begin(), atoms.List().end(), [&](const ElementAtoms::Class& c) { return at(index.byClass, atoms.Classes().substr(c.start, c.length)); });
 }
 
 void RuleSet::Match(const dom::Element* element, const css::MatchContext& context, const std::function<bool(const css::CssRule&)>& container, std::vector<MatchedRule>& out,
-                    const AncestorFilter* above, bool starting) const {
+                    const AncestorFilter* above, bool starting, Notes* notes) const {
   const Matching matching(*this);
   const Index& index = index_[context.pseudoElement != nullptr];
   // The lists of the selectors the element may match, by what it is.
@@ -470,7 +479,7 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
   };
   const ElementAtoms& atoms = AtomsOf(element);
   if (atoms.hasId) take(index.byId, atoms.Id());
-  for (const ElementAtoms::Class& c : atoms.list) take(index.byClass, atoms.Classes().substr(c.start, c.length));
+  for (const ElementAtoms::Class& c : atoms.List()) take(index.byClass, atoms.Classes().substr(c.start, c.length));
   take(index.byName, element->localName.str());
   if (!index.byAttribute.empty()) {
     for (const dom::Attr* attr : element->AttributesInView()) take(index.byAttribute, attr->localName.str());
@@ -539,10 +548,21 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
     numbers.push_back(number);
     out.push_back({rule.rule, specificity, rule.layer, proximity});
   };
+  if (notes && !bare_.empty()) notes->other = true;
   for (const uint32_t at : candidates) {
     const Selector& selector = selectors_[at];
-    if (above && !selector.compiled->CanMatch(*above)) continue;
     const Rule& rule = rules_[selector.rule];
+    if (notes) {
+      if (rule.starting && !starting) continue;
+      if (rule.scope >= 0) notes->other = true;
+      else {
+        const bool yes = (!above || selector.compiled->CanMatch(*above)) && selector.compiled->Matches(element, context);
+        if (!selector.compiled->Pure()) notes->impure.push_back({at, yes});
+        if (yes && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
+        continue;
+      }
+    }
+    if (above && !selector.compiled->CanMatch(*above)) continue;
     if (rule.starting && !starting) continue;
     if (rule.scope < 0) {
       if (selector.compiled->Matches(element, context) && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);

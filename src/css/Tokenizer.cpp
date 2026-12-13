@@ -108,6 +108,87 @@ class Lexer {
   }
   Token Next() { return ConsumeToken(); }
 
+  // See TokenReader::TakeSimpleBlock.
+  bool TakeSimpleBlock(std::string_view& out) {
+    if constexpr (!std::is_same_v<typename S::value_type, char>) {
+      (void)out;
+      return false;
+    } else {
+      const char* data = input_.data();
+      const size_t size = input_.size();
+      // Parentheses are counted as every ( and ) is: never fewer open than the tokens have (a bad url's ( is counted, and its ) is one), so a } met with none open is
+      // the block's own. Whatever could hide a } or a ( from the count (a string, a comment, an escape) or make the block more than declarations (a block, an at-rule, a
+      // bracket) leaves the block to the tokens.
+      int depth = 0;
+      for (size_t i = pos_; i < size; ++i) {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        switch (c) {
+          case '}':
+            if (depth != 0) return false;
+            out = std::string_view(data + pos_, i - pos_);
+            pos_ = i + 1;
+            return true;
+          case '(': ++depth; break;
+          case ')': if (depth != 0) --depth; break;
+          case '{': case '[': case ']': case '"': case '\'': case '\\': case '@': case '<': return false;
+          case '/':
+            if (i + 1 < size && data[i + 1] == '*') return false;
+            break;
+          default:
+            if (c >= 0x80 || c == 0x7F || (c < 0x20 && c != '\t' && c != '\n')) return false;
+        }
+      }
+      return false;
+    }
+  }
+
+  // See TokenReader::TakeBalancedBlock.
+  bool TakeBalancedBlock(std::string_view& out) {
+    if constexpr (!std::is_same_v<typename S::value_type, char>) {
+      (void)out;
+      return false;
+    } else {
+      const char* data = input_.data();
+      const size_t size = input_.size();
+      // With no string, comment or url() in the way, every bracket that is not escaped is one the tokens have, and they close as the blocks of the component values do.
+      std::string open;
+      for (size_t i = pos_; i < size; ++i) {
+        const char c = data[i];
+        switch (c) {
+          case '{': case '(': case '[': open += c; break;
+          case '}':
+            if (open.empty()) {
+              out = std::string_view(data + pos_, i - pos_);
+              pos_ = i + 1;
+              return true;
+            }
+            [[fallthrough]];
+          case ')': case ']': {
+            if (open.empty()) break;  // a stray ) or ] is a token of its own
+            const char want = c == '}' ? '{' : c == ')' ? '(' : '[';
+            if (open.back() != want) return false;
+            open.pop_back();
+            break;
+          }
+          case '\\':
+            // An escape: what follows it is a part of a name (an escaped newline is not an escape, and a newline is nothing to the count either).
+            ++i;
+            break;
+          case '"': case '\'': case 0: return false;
+          case '/':
+            if (i + 1 < size && data[i + 1] == '*') return false;
+            break;
+          case 'u': case 'U':
+            if (i + 3 < size && (data[i + 1] | 32) == 'r' && (data[i + 2] | 32) == 'l' && data[i + 3] == '(') return false;
+            break;
+          default:
+            if (static_cast<unsigned char>(c) >= 0x80) return false;
+        }
+      }
+      return false;
+    }
+  }
+
  private:
   char32_t At(size_t i) const { return static_cast<char32_t>(static_cast<std::make_unsigned_t<typename S::value_type>>(input_[i])); }
   char32_t Peek(size_t ahead = 0) const { return pos_ + ahead < input_.size() ? At(pos_ + ahead) : kEof; }
@@ -478,6 +559,14 @@ TokenReader::~TokenReader() = default;
 
 Token TokenReader::Next() {
   return std::visit([](auto& lexer) { return lexer.Next(); }, impl_->lexer);
+}
+
+bool TokenReader::TakeSimpleBlock(std::string_view& out) {
+  return std::visit([&](auto& lexer) { return lexer.TakeSimpleBlock(out); }, impl_->lexer);
+}
+
+bool TokenReader::TakeBalancedBlock(std::string_view& out) {
+  return std::visit([&](auto& lexer) { return lexer.TakeBalancedBlock(out); }, impl_->lexer);
 }
 
 std::string EscapeIdentifier(std::string_view text) {

@@ -85,7 +85,8 @@ class DeclarationItems {
   using Vec = std::vector<DeclarationEntry>;
   explicit DeclarationItems(CssDeclarations* owner) : owner_(owner) {}
   // What a block kept as text holds that the whole of the rules is looked at for (see PendingKind in Cssom.cpp).
-  enum : uint8_t { kNotPlain = 1, kAnimation = 2, kForPseudo = 4, kStartsAnimation = 8 };
+  // (kContent: a content declaration, what ::before and ::after are made for; kForPseudo is that or a var(), which a shorthand may be pending on.)
+  enum : uint8_t { kNotPlain = 1, kAnimation = 2, kForPseudo = 4, kStartsAnimation = 8, kContent = 16 };
   // Whether the declarations are still the text they were given as, which looking at them would make.
   bool Pending() const { return pending_ != nullptr; }
   // Kept as text, and plain: nothing in it is anything the whole of the rules is looked at for (no custom property, var(), animation or content).

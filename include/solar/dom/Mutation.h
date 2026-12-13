@@ -18,6 +18,8 @@ namespace solar::dom {
 
 // Whether any node has an observer at all, which is what makes everything below worth doing.
 bool HasMutationObservers();
+// Whether an observer wants the old data of text added under parent, at its end: each piece the parser adds is then a record of its own.
+bool WantsOldCharacterData(const Node* parent);
 
 // "queue a tree mutation record": a change of the children of `target`.
 void QueueChildListRecord(Node* target, const std::vector<Node*>& added, const std::vector<Node*>& removed, Node* previousSibling, Node* nextSibling);

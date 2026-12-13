@@ -383,6 +383,22 @@ void Tokenizer::ReferenceEnd() {
 
 // ---- The states ----
 
+bool Tokenizer::TakeText(std::string& out) {
+  if (!queue_.empty() || finished_) return false;
+  const bool rcdata = state_ == State::Rcdata || state_ == State::Data;
+  if (state_ != State::ScriptData && state_ != State::Rawtext && state_ != State::Plaintext && !rcdata) return false;
+  const size_t end = Available();
+  const size_t start = pos_;
+  while (pos_ < end) {
+    const char32_t c = input_[pos_];
+    if (c == '<' || c == 0 || (rcdata && c == '&')) break;
+    CheckNextInput();
+    AppendUtf8(out, c);
+    ++pos_;
+  }
+  return pos_ != start;
+}
+
 void Tokenizer::CheckNextInput() {
   if (pos_ >= input_.size() || pos_ < reported_) return;
   reported_ = pos_ + 1;

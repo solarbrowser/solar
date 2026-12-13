@@ -9,6 +9,7 @@
 #include "solar/css/WatchedAttributes.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 
 namespace solar::css {
@@ -55,6 +56,18 @@ class Stream {
     return pos_ < size_ ? data_[pos_++] : eof_;
   }
   bool AtEnd() const { return Peek().type == T::EndOfFile; }
+  // Raw blocks (Rule::raw) are taken only where the rule is given out at once, while the text is there: ParseStylesheetContentsEach.
+  void AllowRawBlocks() { allowRaw_ = reader_ != nullptr; }
+  bool TakeRawRuleList(std::string_view& out) {
+    if (!allowRaw_ || current_.type != T::LeftBrace || !reader_->TakeBalancedBlock(out)) return false;
+    current_ = reader_->Next();
+    return true;
+  }
+  bool TakeRawBlock(std::string_view& out) {
+    if (!allowRaw_ || current_.type != T::LeftBrace || !reader_->TakeSimpleBlock(out)) return false;
+    current_ = reader_->Next();
+    return true;
+  }
   size_t Mark() const { return pos_; }
   void Reset(size_t mark) { pos_ = mark; }
   void SkipWhitespace() {
@@ -97,6 +110,7 @@ class Stream {
   size_t size_ = 0;
   size_t pos_ = 0;
   TokenReader* reader_ = nullptr;
+  bool allowRaw_ = false;
   Token current_, previous_;
   Token eof_;
 };
@@ -262,6 +276,16 @@ ComponentValues ConsumeBlockBody(Stream& in) {
   return std::move(block.children);
 }
 
+// The at-rules whose block the CSSOM reads as a list of rules alone (see FillGroup), which a raw block may stand for.
+bool RawGroupName(const std::string& name) {
+  const auto is = [&](std::string_view want) {
+    if (name.size() != want.size()) return false;
+    for (size_t i = 0; i < want.size(); ++i) if ((name[i] | 32) != want[i]) return false;
+    return true;
+  };
+  return is("media") || is("supports") || is("container") || is("layer") || is("starting-style");
+}
+
 bool ConsumeAtRule(Stream& in, bool nested, Rule& out) {
   Rule rule;
   rule.isAtRule = true;
@@ -278,7 +302,9 @@ bool ConsumeAtRule(Stream& in, bool nested, Rule& out) {
       continue;
     }
     if (type == T::LeftBrace) {
-      rule.block = ConsumeBlockBody(in);
+      // The block of a grouping rule that holds rules and nothing else (when it is not in a style rule) may be kept as its text.
+      if (!nested && RawGroupName(rule.name) && in.TakeRawRuleList(rule.rawBlock)) rule.raw = true;
+      else rule.block = ConsumeBlockBody(in);
       rule.hasBlock = true;
       break;
     }
@@ -304,7 +330,8 @@ bool ConsumeQualifiedRule(Stream& in, bool nested, T stop, Rule& out) {
         else ConsumeSimpleBlock(in);
         return false;
       }
-      rule.block = ConsumeBlockBody(in);
+      if (!nested && in.TakeRawBlock(rule.rawBlock)) rule.raw = true;
+      else rule.block = ConsumeBlockBody(in);
       rule.hasBlock = true;
       out = std::move(rule);
       return true;
@@ -341,6 +368,8 @@ std::vector<Rule> ParseStylesheetContents(std::string_view text) {
 void ParseStylesheetContentsEach(std::string_view text, const std::function<void(const Rule&)>& each) {
   TokenReader reader(text);
   Stream in(reader);
+  static const bool noRaw = std::getenv("SOLAR_NO_RAW_BLOCKS") != nullptr;
+  if (!noRaw) in.AllowRawBlocks();
   for (;;) {
     const T type = in.Peek().type;
     if (type == T::EndOfFile) break;
@@ -467,6 +496,34 @@ std::vector<BlockItem> ParseBlockContents(std::string_view text) {
   Stream in(tokens);
   // Not inside a block: a } is not the end of anything here.
   return ConsumeBlockContents(in, true);
+}
+
+void ParseRawRuleListEach(std::string_view text, const std::function<void(const Rule&)>& each) {
+  TokenReader reader(text);
+  Stream in(reader);
+  in.AllowRawBlocks();
+  // As ConsumeRuleList reads: CDO and CDC are not skipped here.
+  for (;;) {
+    const T type = in.Peek().type;
+    if (type == T::EndOfFile) break;
+    if (type == T::Whitespace) {
+      in.Next();
+      continue;
+    }
+    Rule rule;
+    if (type == T::AtKeyword) {
+      if (ConsumeAtRule(in, false, rule)) each(rule);
+    } else if (ConsumeQualifiedRule(in, false, T::EndOfFile, rule)) {
+      each(rule);
+    }
+  }
+}
+
+std::vector<BlockItem> ParseRawBlockContents(std::string_view text) {
+  const std::vector<Token> tokens = Tokenize(text);
+  Stream in(tokens);
+  // Inside a block, as the block's component values are read (no } is in the text).
+  return ConsumeBlockContents(in);
 }
 
 bool ParseDeclaration(std::string_view text, Declaration& out) {

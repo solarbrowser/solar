@@ -276,7 +276,8 @@ double Face::Advance(char32_t codePoint) const {
 std::vector<Glyph> Face::Shape(std::string_view text, const ShapeOptions& options) const {
   static const bool noCache = std::getenv("SOLAR_NO_SHAPE_CACHE") != nullptr;
   std::string key;
-  const bool cacheable = !noCache && text.size() <= 256 && options.features.empty();
+  // (Up to 1 KB: a paragraph of a comment is measured for its min and max content and again for its lines.)
+  const bool cacheable = !noCache && text.size() <= 1024 && options.features.empty();
   if (cacheable) {
     key.reserve(text.size() + options.script.size() + options.language.size() + 16);
     key.push_back(options.rightToLeft ? 'r' : 'l');

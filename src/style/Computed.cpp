@@ -136,6 +136,29 @@ bool UsesContainerUnits(const css::ComponentValues& values) {
   return false;
 }
 
+bool UsesViewportUnits(const css::ComponentValues& values) {
+  for (const css::ComponentValue& value : values) {
+    if (value.kind != css::ComponentValue::Kind::Token) {
+      if (UsesViewportUnits(value.children)) return true;
+    } else if (value.token.type == css::Token::Type::Dimension) {
+      // (vw vh vi vb vmin vmax, and the same with s, l or d before them.)
+      const std::string& unit = value.token.value;
+      size_t at = 0;
+      if (unit.size() >= 3 && (unit[0] | 0x20) != 'v') at = 1;
+      if (unit.size() > at + 1 && (unit[at] | 0x20) == 'v') {
+        const char next = unit[at + 1] | 0x20;
+        if (next == 'w' || next == 'h' || next == 'i' || next == 'b' || next == 'm') return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool UsesViewportUnits(const Value& value) {
+  if (value.kind == Value::Kind::Dimension) return value.unit >= Unit::Vw && value.unit <= Unit::Dvmax;
+  return value.tokens && UsesViewportUnits(*value.tokens);
+}
+
 bool UsesContainerUnits(const Value& value) {
   if (value.kind == Value::Kind::Dimension) return value.unit >= Unit::Cqw && value.unit <= Unit::Cqmax;
   return value.tokens && UsesContainerUnits(*value.tokens);
@@ -283,6 +306,10 @@ ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclare
   // (One own custom with such a unit, or a var() under one that may bring it in, or the unit written out.)
   contained_ = std::any_of(winners_.begin(), winners_.end(), [&](const Won& won) {
     return UsesContainerUnits(won.declared.value) || (containerCustom_ && won.declared.value.kind == Value::Kind::Pending);
+  });
+  viewportCustom_ = (parent_ && parent_->viewportCustom_) || std::any_of(custom_.begin(), custom_.end(), [](const CustomDeclared& each) { return UsesViewportUnits(*each.tokens); });
+  viewported_ = !animated_.empty() || std::any_of(winners_.begin(), winners_.end(), [&](const Won& won) {
+    return UsesViewportUnits(won.declared.value) || (viewportCustom_ && won.declared.value.kind == Value::Kind::Pending);
   });
   asksParent_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& won) { return TakesFromParent(won.property, won.declared.value); }) ||
                 std::any_of(animated_.begin(), animated_.end(), [](const Animated& each) { return TakesFromParent(each.property, each.value); });

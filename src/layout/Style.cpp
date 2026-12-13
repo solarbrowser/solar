@@ -689,6 +689,19 @@ std::shared_ptr<const BoxStyle> ReadStyle(Quanta::Context& ctx, dom::Element* el
   if (DECLARED("color")) s.color = get("color");
   else s.color = parent->color;
   if (DECLARED("background-color")) s.backgroundColor = get("background-color");
+  if (DECLARED("background-image")) {
+    const std::string images = get("background-image");
+    const size_t start = images.find_first_not_of(" \t\n"), end = images.find_last_not_of(" \t\n");
+    s.backgroundImageNone = start == std::string::npos || images.compare(start, end - start + 1, "none") == 0;
+  }
+  if (DECLARED("border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius")) s.maybeRadius = true;
+  if (DECLARED("box-shadow")) s.maybeBoxShadow = true;
+  if (DECLARED("outline-style")) s.maybeOutline = true;
+  if (DECLARED("mask-image")) {
+    const std::string images = get("mask-image");
+    const size_t start = images.find_first_not_of(" \t\n"), end = images.find_last_not_of(" \t\n");
+    s.maskImageNone = start == std::string::npos || images.compare(start, end - start + 1, "none") == 0;
+  }
   if (DECLARED("font-family")) s.fontFamily = get("font-family");
   else s.fontFamily = parent->fontFamily;
   if (DECLARED("z-index")) s.zIndex = get("z-index");
