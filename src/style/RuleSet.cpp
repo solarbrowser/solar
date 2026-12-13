@@ -343,9 +343,9 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
     for (const SimpleSelector& simple : selector.compounds.back().simples) pseudo = pseudo || simple.kind == SimpleSelector::Kind::PseudoElement;
     Index& index = index_[pseudo];
     if (pseudo && rule.style) {
-      // (Looked at without the declarations being made: a rule left as text has none of these.)
-      if (rule.style->items.Lazy()) selectors_.back().content = true;
-      else if (rule.style->items.Pending()) selectors_.back().content = rule.style->items.PendingFlags() & css::DeclarationItems::kForPseudo;
+      // (Looked at without the declarations being made: a rule left as text says whether it has a content declaration. A var() in it gives no content: no shorthand
+      // but all, which is never left as text, has content in it.)
+      if (rule.style->items.Pending()) selectors_.back().content = rule.style->items.PendingFlags() & css::DeclarationItems::kContent;
       else selectors_.back().content = std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
     }
     if (!PutByKey(index, selector.compounds.back(), at)) index.any.push_back(at);

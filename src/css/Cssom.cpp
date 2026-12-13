@@ -922,7 +922,7 @@ int PendingKind(const std::string& name, const std::string& value) {
       if (lower.find("var(") != std::string::npos || lower.find_first_of("123456789") != std::string::npos) kind |= DeclarationItems::kStartsAnimation;
     }
   }
-  if (name == "content") kind |= DeclarationItems::kNotPlain | DeclarationItems::kForPseudo;
+  if (name == "content") kind |= DeclarationItems::kNotPlain | DeclarationItems::kForPseudo | DeclarationItems::kContent;
   return kind;
 }
 
@@ -986,6 +986,172 @@ CssDeclarations* DeclarationsFrom(Context& ctx, const std::vector<BlockItem>& it
   return declarations;
 }
 
+namespace raw {
+
+bool Letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+bool Digit(char c) { return c >= '0' && c <= '9'; }
+bool NameChar(char c) { return Letter(c) || Digit(c) || c == '-'; }
+bool Space(char c) { return c == ' ' || c == '\t' || c == '\n'; }
+
+bool IdentStart(std::string_view s, size_t i) {
+  if (i >= s.size()) return false;
+  if (Letter(s[i])) return true;
+  return s[i] == '-' && i + 1 < s.size() && (Letter(s[i + 1]) || s[i + 1] == '-');
+}
+
+// Whether `word` (a run of text between white space, commas, slashes, stars and parentheses) is read as one token, an identifier (or the name of a function), a
+// number, a percentage, a dimension or a hash, or is a + or - alone: then the tokens of a value written this way are written back as it is, with no comment put
+// between two of them (see NeedsComment) and nothing escaped.
+bool OneToken(std::string_view word) {
+  size_t i = 0;
+  const size_t n = word.size();
+  if (n == 1 && (word[0] == '+' || word[0] == '-')) return true;
+  if (IdentStart(word, 0)) {
+    while (i < n && NameChar(word[i])) ++i;
+    return i == n;
+  }
+  if (word[0] == '#') {
+    if (n < 2 || word[1] == '-') return false;
+    for (i = 1; i < n; ++i) if (!NameChar(word[i])) return false;
+    return true;
+  }
+  // A number: [+-]? (digits (. digits)? | . digits) (e [+-]? digits)?, then % or a unit.
+  if (word[i] == '+' || word[i] == '-') ++i;
+  bool digits = false;
+  while (i < n && Digit(word[i])) ++i, digits = true;
+  if (i + 1 < n && word[i] == '.' && Digit(word[i + 1])) {
+    ++i;
+    while (i < n && Digit(word[i])) ++i;
+    digits = true;
+  }
+  if (!digits) return false;
+  if (i < n && (word[i] == 'e' || word[i] == 'E') &&
+      ((i + 1 < n && Digit(word[i + 1])) || (i + 2 < n && (word[i + 1] == '+' || word[i + 1] == '-') && Digit(word[i + 2])))) {
+    i += 2;
+    while (i < n && Digit(word[i])) ++i;
+  }
+  if (i == n) return true;
+  if (word[i] == '%') return i + 1 == n;
+  if (!IdentStart(word, i)) return false;
+  while (i < n && NameChar(word[i])) ++i;
+  return i == n;
+}
+
+// A value as SerializeTrimmed would write its tokens: white space made one space and trimmed. False when it is not written that way for certain.
+bool Value(std::string_view text, std::string& out) {
+  out.clear();
+  size_t i = 0;
+  const size_t n = text.size();
+  while (i < n) {
+    const char c = text[i];
+    if (Space(c)) {
+      while (i < n && Space(text[i])) ++i;
+      if (!out.empty() && i < n) out += ' ';
+      continue;
+    }
+    if (c == ',' || c == '/' || c == '*' || c == '(' || c == ')') {
+      out += c;
+      ++i;
+      continue;
+    }
+    size_t end = i;
+    while (end < n) {
+      const char d = text[end];
+      if (Space(d) || d == ',' || d == '/' || d == '*' || d == '(' || d == ')') break;
+      if (!NameChar(d) && d != '.' && d != '#' && d != '%' && d != '+') return false;
+      ++end;
+    }
+    const std::string_view word = text.substr(i, end - i);
+    if (!OneToken(word)) return false;
+    // (attr() is noted as it is read into component values, and url() is a token of its own.)
+    if (end < n && text[end] == '(' && word.size() >= 3) {
+      const auto is = [&](std::string_view name) {
+        if (word.size() != name.size()) return false;
+        for (size_t k = 0; k < name.size(); ++k) if ((word[k] | 32) != name[k]) return false;
+        return true;
+      };
+      if (is("attr") || is("url") || is("src")) return false;
+    }
+    out.append(word);
+    i = end;
+  }
+  return !out.empty();
+}
+
+}  // namespace raw
+
+// The declarations of a style rule's raw block (Rule::raw) when each is a plain one that is kept as text (see DeclarationsFrom), read from the text: what
+// DeclarationsFrom would make of the block's component values, without making them. Null when the block is not that, for the component values to be read.
+CssDeclarations* DeclarationsFromRaw(Context& ctx, std::string_view block, CssRule* owner) {
+  static const bool eager = std::getenv("SOLAR_EAGER_DECLARATIONS") != nullptr;
+  if (eager || !owner || owner->kind != RuleKind::Style) return nullptr;
+  std::string pending, name, value;
+  uint8_t pendingFlags = 0;
+  int animations = 0;
+  int depth = 0;
+  size_t start = 0;
+  for (size_t i = 0; i <= block.size(); ++i) {
+    if (i < block.size()) {
+      const char c = block[i];
+      if (c == '(') ++depth;
+      else if (c == ')') {
+        if (depth == 0) return nullptr;
+        --depth;
+      }
+      if (c != ';') continue;
+      if (depth != 0) return nullptr;
+    } else if (depth != 0) {
+      return nullptr;
+    }
+    std::string_view item = block.substr(start, i - start);
+    start = i + 1;
+    size_t at = 0;
+    while (at < item.size() && raw::Space(item[at])) ++at;
+    if (at == item.size()) continue;
+    if (!raw::IdentStart(item, at)) return nullptr;
+    const size_t nameStart = at;
+    while (at < item.size() && raw::NameChar(item[at])) ++at;
+    name.assign(item.substr(nameStart, at - nameStart));
+    while (at < item.size() && raw::Space(item[at])) ++at;
+    if (at == item.size() || item[at] != ':') return nullptr;
+    std::string_view text = item.substr(at + 1);
+    bool important = false;
+    if (const size_t bang = text.find('!'); bang != std::string_view::npos) {
+      size_t k = bang + 1;
+      while (k < text.size() && raw::Space(text[k])) ++k;
+      static constexpr std::string_view kImportant = "important";
+      if (text.size() - k < kImportant.size()) return nullptr;
+      for (size_t m = 0; m < kImportant.size(); ++m) if ((text[k + m] | 32) != kImportant[m]) return nullptr;
+      k += kImportant.size();
+      while (k < text.size() && raw::Space(text[k])) ++k;
+      if (k != text.size()) return nullptr;
+      important = true;
+      text = text.substr(0, bang);
+    }
+    if (!raw::Value(text, value)) return nullptr;
+    if (!NormalizePropertyName(name)) continue;
+    const int kind = PendingKind(name, value);
+    if (kind < 0) return nullptr;
+    if (kind & DeclarationItems::kAnimation) ++animations;
+    pendingFlags |= static_cast<uint8_t>(kind);
+    pending += important ? 'i' : 'n';
+    pending += name;
+    pending += '\x1f';
+    pending += value;
+    pending += '\x1e';
+  }
+  CssDeclarations* declarations = NewDeclarations(ctx);
+  declarations->parentRule = owner;
+  for (int i = 0; i < animations; ++i) NoteAnimationMention();
+  if (pending.empty()) {
+    declarations->items.shrink_to_fit();
+    return declarations;
+  }
+  pending.shrink_to_fit();
+  declarations->items.SetPending(std::move(pending), pendingFlags);
+  return declarations;
+}
+
 void AddChild(CssRule* parent, CssRule* child) {
   parent->rules.push_back(child);
   parent->NoteWrite();
@@ -1021,7 +1187,7 @@ const CssRule* NestingRuleOf(const CssRule* parent) {
 void FillGroup(Context& ctx, CssRule* group, const Rule& syntax, CssStyleSheet* sheet, int mode) {
   if (!syntax.hasBlock) return;
   if (mode == 2) {
-    std::vector<BlockItem> items = ParseBlockContents(syntax.block);
+    std::vector<BlockItem> items = syntax.raw ? ParseRawBlockContents(syntax.rawBlock) : ParseBlockContents(syntax.block);
     std::vector<BlockItem> run;
     const auto flush = [&] {
       if (run.empty()) return;
@@ -1046,7 +1212,13 @@ void FillGroup(Context& ctx, CssRule* group, const Rule& syntax, CssStyleSheet* 
   if (mode == 1) {
     // A style rule: declarations and nested rules, in order. The declarations before the first nested rule are the
     // rule's own; the rest are wrapped in nested declarations rules.
-    std::vector<BlockItem> items = ParseBlockContents(syntax.block);
+    if (syntax.raw) {
+      if (CssDeclarations* declarations = DeclarationsFromRaw(ctx, syntax.rawBlock, group)) {
+        group->style = declarations;
+        return;
+      }
+    }
+    std::vector<BlockItem> items = syntax.raw ? ParseRawBlockContents(syntax.rawBlock) : ParseBlockContents(syntax.block);
     std::vector<BlockItem> own;
     std::vector<BlockItem> run;
     bool seenRule = false;
@@ -1078,6 +1250,12 @@ void FillGroup(Context& ctx, CssRule* group, const Rule& syntax, CssStyleSheet* 
       nested->style = DeclarationsFrom(ctx, run, nested);
       AddChild(group, nested);
     }
+    return;
+  }
+  if (syntax.raw) {
+    ParseRawRuleListEach(syntax.rawBlock, [&](const Rule& inner) {
+      if (CssRule* rule = BuildRule(ctx, inner, sheet, group)) AddChild(group, rule);
+    });
     return;
   }
   for (const Rule& inner : ParseRuleList(syntax.block)) {

@@ -52,6 +52,11 @@ struct Rule {
   bool hasBlock = false;
   // The block of an at-rule or qualified rule, as the component values between its braces.
   ComponentValues block;
+  // A style rule's block of plain declarations, or the rule list of a grouping rule (@media, @supports, @container, @layer, @starting-style), read by
+  // ParseStylesheetContentsEach, is kept as the text between its braces instead (rawBlock, and block is empty): it is read from the text, and the component
+  // values are not made. The text is the sheet's, and lives as long as the rule is being given.
+  bool raw = false;
+  std::string_view rawBlock;
 };
 
 // What a block holds: declarations and, in a nested context, rules, in the order they were written.
@@ -74,6 +79,10 @@ bool ParseRule(std::string_view text, Rule& out);
 // "parse a block's contents" as the declarations and rules of a style rule's block, or of a style attribute.
 std::vector<BlockItem> ParseBlockContents(const ComponentValues& block);
 std::vector<BlockItem> ParseBlockContents(std::string_view text);
+// The same for a raw block (Rule::rawBlock): what is between a block's braces.
+std::vector<BlockItem> ParseRawBlockContents(std::string_view text);
+// "parse a list of rules" over a raw block of a grouping rule (Rule::raw on an at-rule), each rule given as it is read, as ParseStylesheetContentsEach gives them.
+void ParseRawRuleListEach(std::string_view text, const std::function<void(const Rule&)>& each);
 // "parse a list of declarations": a style attribute's or cssText's; what is not a declaration is skipped, rules included.
 std::vector<BlockItem> ParseDeclarationItems(std::string_view text);
 // "parse a declaration": exactly one declaration. False if it is not one.
