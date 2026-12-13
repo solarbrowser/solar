@@ -40,6 +40,7 @@ struct ElementStyleSlot {
   uint64_t taken = 0;        // the parent's, as the style was made
   uint64_t stamped = 0;  // when something under it, or its children, was last stamped
   uint64_t dirty = 0;    // when something in it was last stamped: where the pass before layout has to go
+  uint64_t upBound = 0;  // the latest of the stamps of those above it that its matching asks (found when it was last checked): none later than its matching is nothing to it
   bool uncommitted = false;  // stamped since the last commit, and on the engine's list of those
   bool inSizeContainer = false;  // it, or one above it in the flat tree, is a size container
   bool always = false;   // a rule asked something that changes without a word (a container's size)

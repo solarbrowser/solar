@@ -159,7 +159,7 @@ class Shared {
     }
     compositorCv_.notify_all();
   }
-  void WaitCompositor(std::chrono::milliseconds wait) {
+  void WaitCompositor(std::chrono::microseconds wait) {
     std::unique_lock<std::mutex> lock(compositorMutex_);
     if (wait.count() > 0) compositorCv_.wait_for(lock, wait, [&] { return compositorWoken_; });
     compositorWoken_ = false;

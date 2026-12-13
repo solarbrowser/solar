@@ -432,6 +432,15 @@ bool ReplacedSize(dom::Element* element, Box& box) {
 
 long g_visited = 0, g_recomputed = 0, g_reused = 0;
 
+// A replaced element whose box is made from its own nodes and the cache of pictures alone: an outer svg, or an img whose picture is its src alone (not one with
+// candidates for the size of the window or its density, srcset, nor one in a picture element, whose sources go by media queries).
+bool BoxFromOwnNodes(const dom::Element* element) {
+  if (element->namespaceUri == dom::kSvgNamespace && element->localName == "svg") return true;
+  if (!element->IsHtml("img") || element->FindAttribute("srcset")) return false;
+  const dom::Node* parent = dom::ParentOf(element);
+  return !(parent && parent->IsElement() && static_cast<const dom::Element*>(parent)->localName == "picture");
+}
+
 class Builder {
  public:
   Builder(LayoutContext& lc, Tree* previous) : lc_(lc), previous_(previous) {}
@@ -1175,7 +1184,11 @@ class Builder {
       Box* raw = parent.AddChild(std::move(box));
       Register(raw);
       sealed = raw;
-      ++volatileEvents_;  // (what a replaced element shows is not in the document's nodes)
+      // (What a replaced element shows is not in the document's nodes: what is above it is made again each time. Not for a picture of one source, nor an svg: the
+      // box of a picture is made from its address and what the cache knows of that picture, and a picture that comes marks its element changed (the window does), as
+      // a change of its attributes does; the box of an svg is made from its own attributes, and what is in it is drawn from the document when the page is drawn. A
+      // page of comments, each with an avatar and the icons of its buttons, or of thumbnails, was otherwise made again whole each time anything was added to it.)
+      if (!BoxFromOwnNodes(element)) ++volatileEvents_;
       return;
     }
     // A control is atomic in a line, and its options and the like are not boxes of their own.

@@ -226,6 +226,10 @@ int CanPlayType(const std::string& mime, const std::string& codecs);
 // The picture that was last drawn and the number of pictures that are playing (the window keeps drawing while there are some).
 int PlayingCount();
 uint64_t FrameCounter();  // changes when any player has a new picture
+// How long until a player that is playing has a picture to show that is not shown yet, in seconds: 0 when one is due now (or a live source is playing, whose pictures come
+// when they come), a large number when none is. The window draws a playing video when its next picture is due, not at every refresh of the screen (a 30 fps video on a
+// 165 Hz screen was drawn 165 times a second, the same picture five times over).
+double NextPictureIn();
 
 // The player of an element (the document's video or audio), for layout and painting to look at; set by the script's natives.
 void AttachPlayer(const void* element, std::shared_ptr<Player> player);
