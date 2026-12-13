@@ -31,12 +31,23 @@ struct StringHash {
 }  // namespace
 
 const std::string& Name::Interned(std::string_view text) {
-  // Nodes are made by the one thread that owns the page, but workers and the network service share the process: a lock costs nothing against the lookup it guards.
+  // Nodes are made by the one thread that owns the page, but workers and the network service share the process: the table is behind a lock. The names a thread
+  // has looked up lately are kept in a little table of its own first (the texts are never let go, so what it points at stays): a page of thirty thousand elements
+  // asks for a few dozen names, most of the time the one it asked for last, and took the lock and hashed twice each time.
+  struct Recent {
+    const std::string* entries[64] = {};
+  };
+  thread_local Recent recent;
+  const size_t size = text.size();
+  const size_t mix = size == 0 ? 0 : size * 31 + static_cast<unsigned char>(text[0]) * 7 + static_cast<unsigned char>(text[size / 2]) * 3 + static_cast<unsigned char>(text[size - 1]);
+  const std::string*& slot = recent.entries[(mix ^ (mix >> 6)) & 63];
+  if (slot && *slot == text) return *slot;
   static std::mutex lock;
   static std::unordered_set<std::string, StringHash, std::equal_to<>>* table = new std::unordered_set<std::string, StringHash, std::equal_to<>>();
   std::lock_guard<std::mutex> guard(lock);
   auto it = table->find(text);
   if (it == table->end()) it = table->emplace(text).first;
+  slot = &*it;
   return *it;
 }
 

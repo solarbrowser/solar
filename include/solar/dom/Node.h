@@ -108,7 +108,7 @@ inline constexpr std::string_view kXmlNamespace = "http://www.w3.org/XML/1998/na
 // (and an element has three of them, an attribute three too). Two of them are equal when their pointers are, which is also what makes comparing them quick.
 class Name {
  public:
-  Name() : text_(&Interned(std::string_view())) {}
+  Name() : text_(&Empty()) {}
   explicit Name(std::string_view text) : text_(&Interned(text)) {}
   explicit Name(const std::string& text) : text_(&Interned(text)) {}
   explicit Name(const char* text) : text_(&Interned(text)) {}
@@ -146,6 +146,11 @@ class Name {
 
  private:
   static const std::string& Interned(std::string_view text);
+  // (Every node, attribute and box starts with one: it is looked up once.)
+  static const std::string& Empty() {
+    static const std::string& empty = Interned(std::string_view());
+    return empty;
+  }
   const std::string* text_;
 };
 
