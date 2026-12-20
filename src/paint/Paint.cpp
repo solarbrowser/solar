@@ -2110,6 +2110,132 @@ class Painter {
     }
   }
 
+  // `clip-path` of a box over its border box: the basic shapes a rounded rectangle can be (inset(), circle(), ellipse()). Any other value (polygon(), path(), a url) clips nothing.
+  static std::vector<std::string> ShapeWords(const std::string& text) {
+    std::vector<std::string> words;
+    std::string word;
+    for (const char c : text) {
+      if (c == ' ' || c == ',' || c == '\t') {
+        if (!word.empty()) words.push_back(std::move(word));
+        word.clear();
+      } else {
+        word += c;
+      }
+    }
+    if (!word.empty()) words.push_back(std::move(word));
+    return words;
+  }
+
+  static bool ShapeLength(const std::string& word, float basis, float& out) {
+    char* end = nullptr;
+    const float value = std::strtof(word.c_str(), &end);
+    if (end == word.c_str()) return false;
+    const std::string unit(end);
+    if (unit.empty() || unit == "px") out = value;
+    else if (unit == "%") out = value * basis / 100;
+    else return false;
+    return true;
+  }
+
+  // `at` positions of circle() and ellipse(): keywords and lengths, x then y.
+  static bool ShapePosition(const std::vector<std::string>& words, size_t from, const RectF& area, float& x, float& y) {
+    x = area.width / 2;
+    y = area.height / 2;
+    std::vector<std::string> rest(words.begin() + static_cast<std::ptrdiff_t>(from), words.end());
+    if (rest.empty()) return true;
+    const auto horizontal = [&](const std::string& w, float& out) {
+      if (w == "left") { out = 0; return true; }
+      if (w == "right") { out = area.width; return true; }
+      if (w == "center") { out = area.width / 2; return true; }
+      return ShapeLength(w, area.width, out);
+    };
+    const auto vertical = [&](const std::string& w, float& out) {
+      if (w == "top") { out = 0; return true; }
+      if (w == "bottom") { out = area.height; return true; }
+      if (w == "center") { out = area.height / 2; return true; }
+      return ShapeLength(w, area.height, out);
+    };
+    if (rest.size() == 1) return horizontal(rest[0], x);
+    if (rest.size() == 2) {
+      if (rest[0] == "top" || rest[0] == "bottom") return vertical(rest[0], y) && horizontal(rest[1], x);
+      return horizontal(rest[0], x) && vertical(rest[1], y);
+    }
+    return false;
+  }
+
+  static bool ClipPathShape(const std::string& value, const RectF& area, RoundedRect& out) {
+    const size_t open = value.find('(');
+    const size_t close = value.rfind(')');
+    if (open == std::string::npos || close == std::string::npos || close < open) return false;
+    const std::string name = value.substr(0, open);
+    const std::string inside = value.substr(open + 1, close - open - 1);
+    if (name == "inset") {
+      const size_t roundAt = inside.find("round");
+      const std::vector<std::string> sides = ShapeWords(roundAt == std::string::npos ? inside : inside.substr(0, roundAt));
+      if (sides.empty() || sides.size() > 4) return false;
+      float edge[4];  // top right bottom left
+      const auto pickSide = [&](size_t i) -> size_t { return sides.size() == 1 ? 0 : sides.size() == 2 ? i % 2 : sides.size() == 3 ? (i == 3 ? 1 : i) : i; };
+      for (size_t i = 0; i < 4; ++i) {
+        if (!ShapeLength(sides[pickSide(i)], (i % 2) ? area.width : area.height, edge[i])) return false;
+      }
+      out.rect = RectF{area.x + edge[3], area.y + edge[0], std::max(0.0f, area.width - edge[1] - edge[3]), std::max(0.0f, area.height - edge[0] - edge[2])};
+      if (roundAt != std::string::npos) {
+        std::string radiiText = inside.substr(roundAt + 5);
+        if (const size_t slash = radiiText.find('/'); slash != std::string::npos) radiiText = radiiText.substr(0, slash);
+        const std::vector<std::string> radii = ShapeWords(radiiText);
+        if (radii.empty() || radii.size() > 4) return false;
+        for (size_t corner = 0; corner < 4; ++corner) {  // top left, top right, bottom right, bottom left
+          const size_t pick = radii.size() == 1 ? 0 : radii.size() == 2 ? corner % 2 : radii.size() == 3 ? (corner == 3 ? 1 : corner) : corner;
+          float rx = 0, ry = 0;
+          if (!ShapeLength(radii[pick], area.width, rx) || !ShapeLength(radii[pick], area.height, ry)) return false;
+          out.radii[corner * 2] = std::max(0.0f, rx);
+          out.radii[corner * 2 + 1] = std::max(0.0f, ry);
+        }
+      }
+      return true;
+    }
+    if (name == "circle" || name == "ellipse") {
+      const std::vector<std::string> words = ShapeWords(inside);
+      size_t at = words.size();
+      for (size_t i = 0; i < words.size(); ++i) {
+        if (words[i] == "at") { at = i; break; }
+      }
+      float cx = 0, cy = 0;
+      if (!ShapePosition(words, at == words.size() ? at : at + 1, area, cx, cy)) return false;
+      const float left = cx, right = area.width - cx, top = cy, bottom = area.height - cy;
+      const auto radius = [&](const std::string& w, float closest, float farthest, float basis, float& r) {
+        if (w == "closest-side") { r = closest; return true; }
+        if (w == "farthest-side") { r = farthest; return true; }
+        return ShapeLength(w, basis, r);
+      };
+      float rx = 0, ry = 0;
+      if (name == "circle") {
+        const float closest = std::min({std::fabs(left), std::fabs(right), std::fabs(top), std::fabs(bottom)});
+        const float farthest = std::max({std::fabs(left), std::fabs(right), std::fabs(top), std::fabs(bottom)});
+        const float reference = std::sqrt((area.width * area.width + area.height * area.height) / 2);
+        if (at > 1) return false;
+        if (at == 0) rx = closest;
+        else if (!radius(words[0], closest, farthest, reference, rx)) return false;
+        ry = rx;
+      } else {
+        const float closestX = std::min(std::fabs(left), std::fabs(right)), farthestX = std::max(std::fabs(left), std::fabs(right));
+        const float closestY = std::min(std::fabs(top), std::fabs(bottom)), farthestY = std::max(std::fabs(top), std::fabs(bottom));
+        if (at != 0 && at != 2) return false;
+        if (at == 0) { rx = closestX; ry = closestY; }
+        else if (!radius(words[0], closestX, farthestX, area.width, rx) || !radius(words[1], closestY, farthestY, area.height, ry)) return false;
+      }
+      rx = std::max(0.0f, rx);
+      ry = std::max(0.0f, ry);
+      out.rect = RectF{area.x + cx - rx, area.y + cy - ry, rx * 2, ry * 2};
+      for (size_t corner = 0; corner < 4; ++corner) {
+        out.radii[corner * 2] = rx;
+        out.radii[corner * 2 + 1] = ry;
+      }
+      return true;
+    }
+    return false;
+  }
+
   // The effects of a box on what is painted of it, then the box as a stacking context (its own, or for the purpose of the one it is in).
   void PaintStackingChild(const Box& box, bool pseudo = false) {
     if (!box.style || box.kind != Box::Kind::Block) return;
@@ -2163,6 +2289,14 @@ class Painter {
         stickyUndo = true;
       }
     }
+    bool shapeClipped = false;
+    if (!box.style->clipPath.empty() && box.style->clipPath != "none") {
+      PushClip shape;
+      if (ClipPathShape(box.style->clipPath, ToRectF(absolute), shape.rect)) {
+        list_->items.push_back(shape);
+        shapeClipped = true;
+      }
+    }
     std::vector<ImageLayer> masks;
     {
       const RectF area = ToRectF(absolute);
@@ -2178,6 +2312,7 @@ class Painter {
       popped.layers = std::move(masks);
       list_->items.push_back(std::move(popped));
     }
+    if (shapeClipped) list_->items.push_back(PopClip{});
     if (stickyUndo) {
       list_->items.push_back(PopTransform{});
       --transformDepth_;

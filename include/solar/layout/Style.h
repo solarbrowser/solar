@@ -187,6 +187,7 @@ struct BoxStyle {
   bool stackingContext = false;
   double opacity = 1;
   bool filtered = false;  // `filter` is not none
+  std::string clipPath;   // the computed `clip-path` (empty or none: no clip)
   bool pointerEventsNone = false;
 
   // Flexible boxes (css-flexbox) and box alignment (css-align).

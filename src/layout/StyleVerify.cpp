@@ -81,6 +81,7 @@ const char* FirstDifference(const BoxStyle& a, const BoxStyle& b) {
   if (!(a.stackingContext == b.stackingContext)) return "stackingContext";
   if (!(a.opacity == b.opacity)) return "opacity";
   if (!(a.filtered == b.filtered)) return "filtered";
+  if (!(a.clipPath == b.clipPath)) return "clipPath";
   if (!(a.pointerEventsNone == b.pointerEventsNone)) return "pointerEventsNone";
   if (!(a.flexDirection == b.flexDirection)) return "flexDirection";
   if (!(a.flexWrap == b.flexWrap)) return "flexWrap";

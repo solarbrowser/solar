@@ -250,6 +250,7 @@ bool RefreshDrawn(Quanta::Context& ctx, dom::Document* document, Tree& tree, con
         auto copy = std::make_shared<BoxStyle>(old);
         copy->opacity = fresh->opacity;
         copy->filtered = fresh->filtered;
+        copy->clipPath = fresh->clipPath;
         copy->transform = fresh->transform;
         copy->translate = fresh->translate;
         copy->rotate = fresh->rotate;

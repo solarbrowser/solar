@@ -1290,7 +1290,7 @@ const TypeDefinition kTypeDefinitions[] = {
     {"calc-interpolate()", "calc-interpolate( [ <progress-source> && [ by <easing-function> ]? && <easing-function>? ] , <input-position>{1,2} : <calc-sum> , [ <easing-function>? , <input-position>{1,2} : <calc-sum> ]#? )"},
     {"calc-mix()", "calc-mix( [ <calc-sum> <percentage [0,100]>? ]# )"},
     {"calc-size()", "calc-size( <calc-size-basis>, <calc-sum> )"},
-    {"circle()", "circle( <radial-size>? [ at <position> ]? )"},
+    {"circle()", "circle( [ <length-percentage [0,∞]> | closest-side | farthest-side ]? [ at <position> ]? )"},
     {"clamp()", "clamp( [ <calc-sum> | none ], <calc-sum>, [ <calc-sum> | none ] )"},
     {"color()", "color( [from <color>]? <colorspace-params> [ / [ <alpha-value> | none ] ]? )"},
     {"color-interpolate()", "color-interpolate( [ <progress-source> && [ by <easing-function> ]? && <easing-function>? && <color-interpolation-method>? ] , <input-position>{1,2} : <color>, [ [ <easing-function> || <color-interpolation-method> ]?, <input-position>{1,2} : <color> ]#? )"},

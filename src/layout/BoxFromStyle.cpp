@@ -268,7 +268,7 @@ const std::vector<Apply>& Appliers() {
     FIELD("backdrop-filter", t.backdrop = Something(v.Text()));
     FIELD("isolation", t.isolate = Word(v, room) == "isolate");
     FIELD("mix-blend-mode", t.blend = Word(v, room) != "normal");
-    FIELD("clip-path", t.clip = Something(v.Text()));
+    FIELD("clip-path", s.clipPath = v.Text(); t.clip = Something(s.clipPath));
     FIELD("mask-image", t.mask = Something(v.Text()));
     FIELD("contain", t.contain = v.Text());
     FIELD("container-type", t.containerType = v.Text());
