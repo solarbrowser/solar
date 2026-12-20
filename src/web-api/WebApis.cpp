@@ -62,7 +62,8 @@ std::string TraceEpilogue() {
   const nativeFetch = window.fetch;
   if (typeof nativeFetch === "function") {
     window.fetch = function (input, init) {
-      const url = String(input && input.url || input).slice(0, 110);
+      const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+      const url = method + " " + String(input && input.url || input).slice(0, 110);
       const r = nativeFetch.apply(this, arguments);
       r.then((res) => console.log("[net] " + who() + " fetch " + url + " -> " + res.status), (err) => console.log("[net] " + who() + " fetch " + url + " FAILED " + err));
       return r;

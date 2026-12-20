@@ -3079,6 +3079,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     std::reverse(script.begin(), script.end());
   }
   int scriptQuiet = 0;
+  Clock::time_point scriptNotBefore;  // (s:ms in the script: nothing more is done before then, for something the page puts up late.)
   int wheelLeft = std::getenv("SOLAR_GUI_WHEEL") ? std::atoi(std::getenv("SOLAR_GUI_WHEEL")) : 0;
   Clock::time_point lastWheel = Clock::now(), wheelDone;
   const bool scrollTest = autoScroll > 0;
@@ -3810,12 +3811,14 @@ int PageMain(Shared& shared, int argc, char** argv) {
       if (tourAt < tour.size()) navigate(AddressOf(tour[tourAt++]));
       else running = false;
     }
-    if (!script.empty() && Clock::now() - programStart > std::chrono::milliseconds(400)) {
+    if (!script.empty() && Clock::now() - programStart > std::chrono::milliseconds(400) && Clock::now() >= scriptNotBefore) {
       const std::string step = script.back();
       script.pop_back();
       scriptQuiet = 0;
       SDL_Event e{};
-      if (step.rfind("r:", 0) == 0) {
+      if (step.rfind("s:", 0) == 0) {
+        scriptNotBefore = Clock::now() + std::chrono::milliseconds(std::atoi(step.c_str() + 2));
+      } else if (step.rfind("r:", 0) == 0) {
         // (r:dx,dy: the mouse moves by that much, as with the pointer locked.)
         float dx = 0, dy = 0;
         std::sscanf(step.c_str() + 2, "%f,%f", &dx, &dy);
@@ -4040,7 +4043,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     // SOLAR_GUI_SHOT=file.png: the frame is written to a file by the window, and the program ends (for looking at what it paints without a screen).
     // (SOLAR_GUI_SETTLE=ms: not before the pictures had that long to come.)
     const char* settle = std::getenv("SOLAR_GUI_SETTLE");
-    if (autoScroll > 0 || (std::getenv("SOLAR_GUI_SCRIPT") && (!script.empty() || scriptQuiet < 6))) {
+    if (autoScroll > 0 || (std::getenv("SOLAR_GUI_SCRIPT") && (!script.empty() || scriptQuiet < 6 || Clock::now() < scriptNotBefore))) {
     } else if (settle && std::getenv("SOLAR_GUI_SHOT") && Clock::now() - programStart < std::chrono::milliseconds(std::atoi(settle))) {
       dirty = true;  // (again, until the time is up)
     } else if (const char* shot = settle && Clock::now() - programStart < std::chrono::milliseconds(std::atoi(settle)) ? nullptr : std::getenv("SOLAR_GUI_SHOT")) {
