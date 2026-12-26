@@ -166,6 +166,7 @@ class RuleSet {
   bool layered_ = false;  // some rule names a cascade layer
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;
+  uint32_t contentSelectors_ = 0;  // of those, the ones for a pseudo-element whose rule declares content
   // The selectors (into selectors_) by what an element must have: those for elements, and apart from them those for a pseudo-element.
   struct Index {
     std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;

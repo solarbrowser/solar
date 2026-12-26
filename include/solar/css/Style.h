@@ -76,6 +76,9 @@ struct ViewportAuto {
 };
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos = nullptr);
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo = "");
+// What ComputedValue does before it reads a value (animations brought up to date, the sizes of containers found, the style made), without reading one.
+void PrepareStyle(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo = "");
+const std::string& PrepareProperty();
 // With the new engine (the default): the style the element (or its pseudo-element) has without what animations give; null where the engine has none to say.
 std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo);
 // ... and the style it has, what animations give included; null where the engine has none to say.

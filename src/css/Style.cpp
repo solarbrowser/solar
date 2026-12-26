@@ -22,6 +22,7 @@
 #include "solar/css/Logical.h"
 
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <climits>
 #include <cstdio>
@@ -3314,9 +3315,14 @@ style::Engine& DocumentEngine(dom::Element* element) {
     }
   };
   sources.version = [document] {
-    const MediaEnvironment media = EnvironmentFor(document);
-    return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
-           std::hash<std::string>()(media.type);
+    const auto of = [](const MediaEnvironment& media) {
+      return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
+             std::hash<std::string>()(media.type);
+    };
+    // (Asked at every style asked for: the environment of a document that is not a frame's is the current one, not a copy of it.)
+    const dom::Element* frame = document->frameElement;
+    if (!frame || !frame->nodeDocument || !frame->nodeDocument->context || frame->nodeDocument == document) return of(CurrentMediaEnvironment());
+    return of(EnvironmentFor(document));
   };
   sources.page = [document]() -> const std::string& { return document->url; };
   engine = std::make_unique<style::Engine>(std::move(sources));
@@ -5988,9 +5994,16 @@ bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {
     style::Engine& engine = DocumentEngine(element);
     if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element)) return false;  // (no box, nothing to animate)
     const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
+    // (Which properties are of animations, known by their numbers: the names were compared for every winner of every element.)
+    static std::array<int8_t, 4096> animating{};
     for (const style::Won& won : mine->Winners()) {
-      const std::string_view name = style::Definition(won.property).name;
-      if (name.starts_with("animation") || name.starts_with("transition")) return true;
+      int8_t known = won.property < animating.size() ? animating[won.property] : 0;
+      if (!known) {
+        const std::string_view name = style::Definition(won.property).name;
+        known = name.starts_with("animation") || name.starts_with("transition") ? 2 : 1;
+        if (won.property < animating.size()) animating[won.property] = known;
+      }
+      if (known == 2) return true;
     }
     return false;
   }
@@ -6137,7 +6150,16 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
   // (The style is made from the tree as it was committed, however script changes it meanwhile.)
   dom::CommittedViewScope view;
   Resolver resolver(ctx);
-  std::string result = resolver.Compute(element, property, pseudo);
+  // (Only the style made, with what goes with it, and no value: see PrepareStyle. The engine's style of an element of the document is made by asking for it.)
+  const bool prepareOnly = &property == &PrepareProperty();
+  std::string result;
+  if (prepareOnly && NewEngine() && element && InDocumentTree(element) && (pseudo.empty() || pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
+    style::Engine& engine = DocumentEngine(element);
+    if (pseudo.empty()) engine.StyleOf(element);
+    else engine.PseudoStyleOf(element, pseudo);
+  } else {
+    result = resolver.Compute(element, prepareOnly ? std::string("display") : property, pseudo);
+  }
   if (document && document->containerQueriesSeen && g_layoutHook && !inLayoutHook && depth == 1) {
     // (The first time a rule asks for a container's size, the size is not known yet: layout finds it and the style is made again.)
     static std::set<const dom::Document*> asked;
@@ -6167,6 +6189,13 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
   }
   return result;
 }
+
+const std::string& PrepareProperty() {
+  static const std::string name = "display";
+  return name;
+}
+
+void PrepareStyle(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo) { ComputedValue(ctx, element, PrepareProperty(), pseudo); }
 
 std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element) {
   ComputedValue(ctx, element, "color-scheme");  // (what a style flush has to do is done)
