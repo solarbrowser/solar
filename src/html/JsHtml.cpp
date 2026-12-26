@@ -1098,6 +1098,17 @@ const char* const kWindowScript = R"JS(
   delete globalThis.__solarNavigate;
   // window.location: the address of the document, as the parts of a URL. Going to another document is asked of the program.
   const url = () => new URL(getDocument().URL);
+  // (What the getters read: the parts of the document's address, parsed again only when it has changed. Nothing is given a copy to change.)
+  let seenAddress = null, seenParts = null;
+  const parts = () => {
+    const address = getDocument().URL;
+    if (address !== seenAddress) {
+      const u = new URL(address);
+      seenParts = { href: u.href, origin: u.origin, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash };
+      seenAddress = address;
+    }
+    return seenParts;
+  };
   const fragmentOnly = (next, replace) => {
     const current = url();
     let target;
@@ -1108,15 +1119,15 @@ const char* const kWindowScript = R"JS(
   };
   const location = {};
   for (const name of ["origin", "protocol", "host", "hostname", "port", "pathname", "search"]) {
-    Object.defineProperty(location, name, { get() { return url()[name]; }, set(value) {}, enumerable: true, configurable: false });
+    Object.defineProperty(location, name, { get() { return parts()[name]; }, set(value) {}, enumerable: true, configurable: false });
   }
-  Object.defineProperty(location, "href", { get() { return url().href; }, set(value) { fragmentOnly(String(value)); }, enumerable: true, configurable: false });
-  Object.defineProperty(location, "hash", { get() { return url().hash; }, set(value) { const next = url(); next.hash = value; if (next.href !== url().href) fragmentNavigate(next.href); }, enumerable: true, configurable: false });
+  Object.defineProperty(location, "href", { get() { return parts().href; }, set(value) { fragmentOnly(String(value)); }, enumerable: true, configurable: false });
+  Object.defineProperty(location, "hash", { get() { return parts().hash; }, set(value) { const next = url(); next.hash = value; if (next.href !== parts().href) fragmentNavigate(next.href); }, enumerable: true, configurable: false });
   for (const name of ["assign", "replace"]) {
     Object.defineProperty(location, name, { value: function (next) { fragmentOnly(String(next), name === "replace"); }, writable: false, enumerable: true, configurable: false });
   }
   Object.defineProperty(location, "reload", { value: function () { reloadNow(); }, writable: false, enumerable: true, configurable: false });
-  Object.defineProperty(location, "toString", { value: function () { return url().href; }, writable: false, enumerable: true, configurable: false });
+  Object.defineProperty(location, "toString", { value: function () { return parts().href; }, writable: false, enumerable: true, configurable: false });
   Object.defineProperty(globalThis, "location", { get() { return location; }, set(value) { fragmentOnly(String(value)); }, enumerable: true, configurable: false });
   Object.defineProperty(Document.prototype, "location", { get() { return this === getDocument() ? location : null; }, set(value) { if (this === getDocument()) fragmentOnly(String(value)); }, enumerable: true, configurable: true });
   Object.defineProperty(globalThis, "document", { get: getDocument, set: undefined, enumerable: true, configurable: true });

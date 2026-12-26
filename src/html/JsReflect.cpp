@@ -22,7 +22,18 @@ const char* const kReflectScript = R"JS(
   const numberOr = (text, fallback) => { const n = Number.parseInt(text, 10); return Number.isFinite(n) ? n : fallback; };
   const floatOr = (text, fallback) => { const n = Number.parseFloat(text); return Number.isFinite(n) ? n : fallback; };
   const baseOf = (element) => { try { return element.baseURI || document.URL; } catch (e) { return document.URL; } };
-  const resolve = (element, value) => { try { return new URL(value, baseOf(element)).href; } catch (e) { return value; } };
+  // (What an address and a base resolve to is remembered: a page reads link.href and img.src again and again, and a URL parsed each time was most of a read.
+  // The entries are strings only, so nothing a page holds is kept; the list is emptied when it is long.)
+  const resolved = new Map();
+  const remember = (key, value) => { if (resolved.size >= 1024) resolved.clear(); resolved.set(key, value); return value; };
+  const resolve = (element, value) => {
+    const base = baseOf(element), key = base + "\n" + value;
+    const known = resolved.get(key);
+    if (known !== undefined) return known;
+    let href;
+    try { href = new URL(value, base).href; } catch (e) { href = value; }
+    return remember(key, href);
+  };
 
   // Kinds: s string, u URL (resolved against the document), b boolean, l long, ul unsigned long, f double, n nullable string.
   const reflectors = {
@@ -69,13 +80,25 @@ const char* const kReflectScript = R"JS(
     if (value === null) return null;
     try { return new URL(value, baseOf(element)); } catch (e) { return null; }
   };
+  // The parts of a link's address, for the getters (the setters change a URL of their own): remembered as resolve's are.
+  const partNames = ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
+  const linkParts = (element) => {
+    const value = element.getAttribute("href");
+    if (value === null) return null;
+    const key = "\u0001" + baseOf(element) + "\n" + value;
+    const known = resolved.get(key);
+    if (known !== undefined) return known;
+    let parts = null;
+    try { const url = new URL(value, baseOf(element)); parts = {}; for (const name of partNames) parts[name] = url[name]; } catch (e) {}
+    return remember(key, parts);
+  };
   const utils = {
-    href: { get() { const v = this.getAttribute("href"); if (v === null) return ""; const url = linkUrl(this); return url ? url.href : v; }, set(v) { this.setAttribute("href", String(v)); } },
-    origin: { get() { const url = linkUrl(this); return url ? url.origin : ""; } },
-    protocol: { get() { const url = linkUrl(this); return url ? url.protocol : ":"; }, set(v) { const url = linkUrl(this); if (url) { url.protocol = v; this.setAttribute("href", url.href); } } },
+    href: { get() { const v = this.getAttribute("href"); if (v === null) return ""; const url = linkParts(this); return url ? url.href : v; }, set(v) { this.setAttribute("href", String(v)); } },
+    origin: { get() { const url = linkParts(this); return url ? url.origin : ""; } },
+    protocol: { get() { const url = linkParts(this); return url ? url.protocol : ":"; }, set(v) { const url = linkUrl(this); if (url) { url.protocol = v; this.setAttribute("href", url.href); } } },
   };
   for (const part of ["username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) {
-    utils[part] = { get() { const url = linkUrl(this); return url ? url[part] : ""; }, set(v) { const url = linkUrl(this); if (url) { url[part] = v; this.setAttribute("href", url.href); } } };
+    utils[part] = { get() { const url = linkParts(this); return url ? url[part] : ""; }, set(v) { const url = linkUrl(this); if (url) { url[part] = v; this.setAttribute("href", url.href); } } };
   }
   for (const interfaceName of ["HTMLAnchorElement", "HTMLAreaElement"]) {
     const target = proto(interfaceName);
