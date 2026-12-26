@@ -96,17 +96,30 @@ bool ReadFile(const std::string& path, std::string& out) {
   return true;
 }
 
-// The JSON files as one script that defines globalThis.__resources. JSON text is valid
-// JavaScript, so the data loads as literals and the runner needs no host function to read files.
+// The JSON files, for the URL tests that fetch them: globalThis.__resources has one getter for each, which parses the file the first time it is read. (They
+// were one script of JSON literals that every page ran, three quarters of a megabyte and a tenth of the time of a page that never reads them.)
+std::map<std::string, std::string>& ResourceTexts() {
+  static std::map<std::string, std::string> texts;
+  return texts;
+}
+Quanta::Value ResourceText(Quanta::Context& ctx, Quanta::Value, qe::Args args, Quanta::Value) {
+  if (args.empty()) return qe::Undefined();
+  const auto found = ResourceTexts().find(qe::ToWtf8(ctx, args[0]));
+  return found == ResourceTexts().end() ? qe::Undefined() : qe::FromWtf8(ctx, found->second);
+}
+std::string JsString(const std::string& s);
 std::string LoadResources(const std::string& dir) {
-  std::string script = "globalThis.__resources = {";
+  std::string script = "globalThis.__resources = (() => { const text = globalThis.__wptResourceText; delete globalThis.__wptResourceText; const out = {};\n";
   for (const auto& entry : std::filesystem::directory_iterator(dir)) {
     if (entry.path().extension() != ".json") continue;
     std::string contents;
     ReadFile(entry.path().string(), contents);
-    script += "\"" + entry.path().filename().string() + "\": " + contents + ",\n";
+    const std::string name = entry.path().filename().string();
+    ResourceTexts()[name] = std::move(contents);
+    script += "  { let value; Object.defineProperty(out, " + JsString(name) + ", { enumerable: true, configurable: true, get() { if (value === undefined) value = JSON.parse(text(" +
+              JsString(name) + ")); return value; }, set(v) { value = v; } }); }\n";
   }
-  return script + "};\n";
+  return script + "  return out; })();\n";
 }
 
 std::string JsString(const std::string& s) {
@@ -1116,6 +1129,7 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   environment.SetPageUrl(PageBase(name) + PageUrlPath(path));
   qe::Realm& realm = *environment.CreateRealm();
   qe::DefineGlobalFunction(realm.GetContext(), "gc", CollectGarbage, 0);
+  qe::DefineGlobalFunction(realm.GetContext(), "__wptResourceText", ResourceText, 1);
 
   std::string skips = "globalThis.__skip = [";
   for (const std::string& prefix : SkipsFor(skipFile, name)) skips += JsString(prefix) + ",";
