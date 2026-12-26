@@ -7,6 +7,10 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 
+#ifndef _WIN32
+#include <csignal>
+#endif
+
 namespace solar::test {
 
 int ServerNameCallback(ssl_st* ssl, int*, void* argument) {
@@ -33,6 +37,12 @@ int AlpnCallback(ssl_st* ssl, const unsigned char** out, unsigned char* outLengt
 
 TlsTestServer::TlsTestServer(const Identity& identity, Script script, bool sendCloseNotify, std::vector<std::string> protocols)
     : script_(std::move(script)), sendCloseNotify_(sendCloseNotify) {
+#ifndef _WIN32
+  // OpenSSL writes to the socket itself, with no MSG_NOSIGNAL: a client that has gone (a page that was over before what it asked for
+  // came) would otherwise end the whole program with SIGPIPE in place of an error on that connection.
+  static const bool ignored = [] { std::signal(SIGPIPE, SIG_IGN); return true; }();
+  (void)ignored;
+#endif
   for (const std::string& protocol : protocols) {
     protocolList_.push_back(static_cast<char>(protocol.size()));
     protocolList_ += protocol;
