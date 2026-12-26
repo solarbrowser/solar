@@ -45,6 +45,7 @@ struct Winners {
   std::vector<std::shared_ptr<const Block>> blocks;  // where `list` points into
   // What is found once of them.
   bool containerUnits = false, viewportUnits = false, pending = false, asksParent = false, logical = false, customContainer = false, customViewport = false;
+  bool animating = false;  // a property of animations or of transitions is among them
   void Find();  // ... that
 };
 
@@ -83,6 +84,7 @@ class ComputedStyle {
   std::string Declaration(PropertyId property) const;
   const std::vector<Won>& Winners() const { return made_->list; }
   const std::vector<CustomDeclared>& CustomWinners() const { return made_->custom; }
+  bool DeclaresAnimating() const { return made_->animating; }
   const std::shared_ptr<const style::Winners>& From() const { return made_; }
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
   const Environment& MadeIn() const { return *environment_; }

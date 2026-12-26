@@ -372,7 +372,9 @@ MediaEnvironment g_environment;
 
 const MediaEnvironment& CurrentMediaEnvironment() { return g_environment; }
 
-void SetCurrentMediaEnvironment(const MediaEnvironment& environment) { g_environment = environment; }
+namespace { uint64_t g_environmentGeneration = 1; }
+void SetCurrentMediaEnvironment(const MediaEnvironment& environment) { g_environment = environment; ++g_environmentGeneration; }
+uint64_t CurrentMediaEnvironmentGeneration() { return g_environmentGeneration; }
 
 static bool MediaQueryMatchesUncached(const std::string& query, const MediaEnvironment& e);
 

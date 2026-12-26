@@ -3191,6 +3191,9 @@ std::map<const dom::Document*, std::unique_ptr<style::Engine>>& DocumentEngines(
   static std::map<const dom::Document*, std::unique_ptr<style::Engine>> engines;
   return engines;
 }
+// (The engine last asked for, and its document: a style is asked for several times for each element, and nearly always of one document. Let go with the document.)
+const dom::Document* g_lastEngineDocument = nullptr;
+style::Engine* g_lastEngine = nullptr;
 
 style::Engine& DocumentEngine(dom::Element* element) {
   static const bool hooked = [] {
@@ -3211,8 +3214,13 @@ style::Engine& DocumentEngine(dom::Element* element) {
   }();
   (void)hooked;
   dom::Document* document = element->nodeDocument;
+  if (document == g_lastEngineDocument && g_lastEngine) return *g_lastEngine;
   std::unique_ptr<style::Engine>& engine = DocumentEngines()[document];
-  if (engine) return *engine;
+  if (engine) {
+    g_lastEngineDocument = document;
+    g_lastEngine = engine.get();
+    return *engine;
+  }
   static const std::shared_ptr<const style::Block> hidden = style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
   style::Sources sources;
   sources.quirks = document->mode == dom::Document::Mode::Quirks;
@@ -3315,14 +3323,24 @@ style::Engine& DocumentEngine(dom::Element* element) {
     }
   };
   sources.version = [document] {
-    const auto of = [](const MediaEnvironment& media) {
-      return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
-             std::hash<std::string>()(media.type);
+    const auto of = [](const MediaEnvironment& media, uint64_t strings) {
+      return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + strings;
     };
+    const auto stringsOf = [](const MediaEnvironment& media) -> uint64_t { return std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type); };
     // (Asked at every style asked for: the environment of a document that is not a frame's is the current one, not a copy of it.)
     const dom::Element* frame = document->frameElement;
-    if (!frame || !frame->nodeDocument || !frame->nodeDocument->context || frame->nodeDocument == document) return of(CurrentMediaEnvironment());
-    return of(EnvironmentFor(document));
+    if (!frame || !frame->nodeDocument || !frame->nodeDocument->context || frame->nodeDocument == document) {
+      // (What its strings come to is kept while it is the environment it was: they were hashed again for every style asked for.)
+      static uint64_t generation = 0, strings = 0;
+      const MediaEnvironment& current = CurrentMediaEnvironment();
+      if (generation != CurrentMediaEnvironmentGeneration()) {
+        generation = CurrentMediaEnvironmentGeneration();
+        strings = stringsOf(current);
+      }
+      return of(current, strings);
+    }
+    const MediaEnvironment environment = EnvironmentFor(document);
+    return of(environment, stringsOf(environment));
   };
   sources.page = [document]() -> const std::string& { return document->url; };
   engine = std::make_unique<style::Engine>(std::move(sources));
@@ -5994,18 +6012,8 @@ bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {
     style::Engine& engine = DocumentEngine(element);
     if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element)) return false;  // (no box, nothing to animate)
     const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
-    // (Which properties are of animations, known by their numbers: the names were compared for every winner of every element.)
-    static std::array<int8_t, 4096> animating{};
-    for (const style::Won& won : mine->Winners()) {
-      int8_t known = won.property < animating.size() ? animating[won.property] : 0;
-      if (!known) {
-        const std::string_view name = style::Definition(won.property).name;
-        known = name.starts_with("animation") || name.starts_with("transition") ? 2 : 1;
-        if (won.property < animating.size()) animating[won.property] = known;
-      }
-      if (known == 2) return true;
-    }
-    return false;
+    // (Found once for the winners, which many styles share: the winners of every element were looked through.)
+    return mine->DeclaresAnimating();
   }
   // (What a container's size makes of the rules is not in the styles yet: all are looked at.)
   if (element->nodeDocument && element->nodeDocument->containerQueriesSeen) return true;
@@ -6513,6 +6521,7 @@ namespace solar::css {
 bool StyleComputationActive() { return g_styleHolds > 0; }
 
 void ForgetDocument(dom::Document* document) {
+  if (g_lastEngineDocument == document) g_lastEngineDocument = nullptr, g_lastEngine = nullptr;
   DocumentEngines().erase(document);
   DocumentStates().erase(document);
   ForgetDocumentFonts(document);
