@@ -1080,6 +1080,7 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
                                        });
   solar::net::TlsOptions tlsOptions;
   tlsOptions.extraRootsPem = pki.rootPem();
+  tlsOptions.systemRoots = false;  // (the pages are served by the run's own servers, under its own root)
   g_tls = solar::net::TlsContext::Create(tlsOptions);
   auto loop = solar::net::Loop::Create();
   // (The jar of the client is what document.cookie reads and sets.)
@@ -1159,9 +1160,15 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
     return false;
   }
   isolate->PerformMicrotaskCheckpoint();
+  realm.Evaluate("globalThis.__wptScriptDone && globalThis.__wptScriptDone();", "harness.js");
   // Tests that wait for the network or for a timer: run both, up to a limit so that a test that never
   // ends does not hold the run.
-  events.Run(std::chrono::seconds(10));
+  // (Until the harness says the run is complete: every test it started has ended, after the page loaded. Not until nothing is left to run, which a page with an
+  // animation or a timer that repeats never comes to.)
+  events.Run(std::chrono::seconds(10), [&] {
+    Quanta::Context& c = realm.GetContext();
+    return qe::ToBoolean(qe::Get(c, qe::FromObject(c.get_global_object()), "__wptComplete"));
+  });
 
   result = realm.Evaluate("__wptFinish()", name);
   solar::html::SetFrameEnvironment(nullptr);

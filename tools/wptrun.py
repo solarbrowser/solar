@@ -63,6 +63,10 @@ def check(listings):
     for l in lines:
         if "VERIFY" in l:
             print(l)
+    # (Every page's line, for comparing two runs: WPT_LINES=file.)
+    if os.environ.get("WPT_LINES"):
+        with open(os.environ["WPT_LINES"], "w") as out:
+            out.write("\n".join(lines) + "\n")
     failed = [l for l in lines if not re.search(r"rc=0 (\d+)/\1 passed", l)]
     for l in failed:
         print(l)
