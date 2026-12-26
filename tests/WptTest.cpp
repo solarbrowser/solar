@@ -1045,6 +1045,8 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
 
   // Declared in the order they must be destroyed in, last first: the realms go before the event loop and the client
   // they settle promises and cancel requests through, and before the isolate they live in.
+  // (A page's heap is one of many a browser holds: the collector keeps it small and gives back what it frees.)
+  qe::SetMemoryMode(qe::MemoryMode::Lean);
   auto isolate = qe::Isolate::Create();
   g_isolate = isolate.get();
   isolate->SetModuleHooks(solar::html::MakeModuleHooks());
