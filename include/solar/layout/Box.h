@@ -91,16 +91,22 @@ struct SubgridTracks {
   double gap = 0;
 };
 
-// A glyph of a piece of text, as layout and painting read it: 16 bytes, where a font::Glyph is 24 (a page of a million and a half characters kept 36 MB of
-// them). Its offsets, which only marks and the like have, are kept apart (TextPiece::offsets).
+// A glyph of a piece of text, as layout and painting read it: 8 bytes, where a font::Glyph is 24 (a page of a million and a half characters kept 36 MB of
+// them). Read through TextPiece (IdAt, ClusterAt, OffsetAt): what does not fit here, and the offsets that only marks and the like have, is in TextPiece::extras.
 struct PieceGlyph {
-  double advance = 0;     // in em
-  uint32_t id = 0;
-  uint32_t cluster = 0;   // relative to the piece's begin
+  float advance = 0;      // in em
+  uint16_t id = 0;        // (unless the piece has extras)
+  uint16_t cluster = 0;   // relative to the piece's begin (unless the piece has extras)
 };
-static_assert(sizeof(PieceGlyph) == 16);
+static_assert(sizeof(PieceGlyph) == 8);
 struct GlyphOffset {
   float x = 0, y = 0;  // in em, as font::Glyph has them
+};
+// What a glyph of a piece that has them has besides: its offsets, and its id and cluster whole. One for every glyph of the piece, or none.
+struct GlyphExtra {
+  GlyphOffset offset;
+  uint32_t id = 0;
+  uint32_t cluster = 0;
 };
 
 // A piece of text on a line, shaped.
@@ -112,7 +118,10 @@ struct TextPiece {
   Coord fontSize{16};
   std::shared_ptr<font::Face> face;
   ThinVector<PieceGlyph> glyphs;   // advances in em, clusters relative to `begin`
-  ThinVector<GlyphOffset> offsets;  // one for each glyph where any glyph of the piece has an offset; empty otherwise (nearly always)
+  ThinVector<GlyphExtra> extras;    // one for each glyph where any glyph of the piece has an offset, or an id or a cluster too large for a PieceGlyph; empty otherwise (nearly always)
+  uint32_t IdAt(size_t i) const { return extras.empty() ? glyphs[i].id : extras[i].id; }
+  uint32_t ClusterAt(size_t i) const { return extras.empty() ? glyphs[i].cluster : extras[i].cluster; }
+  GlyphOffset OffsetAt(size_t i) const { return extras.empty() ? GlyphOffset{} : extras[i].offset; }
   // The glyphs are of more than one face where the text is (a character the first face does not have is from another): each stretch with its face.
   struct FaceRun {
     std::shared_ptr<font::Face> face;

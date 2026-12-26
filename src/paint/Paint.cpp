@@ -1881,9 +1881,9 @@ class Painter {
     // The pen position of a processed byte: the advances of the glyphs before it.
     const auto penAt = [&](size_t processed) {
       double pen = 0;
-      for (const layout::PieceGlyph& g : piece.glyphs) {
-        if (piece.begin + g.cluster >= processed) break;
-        pen += g.advance * size;
+      for (size_t i = 0; i < piece.glyphs.size(); ++i) {
+        if (piece.begin + piece.ClusterAt(i) >= processed) break;
+        pen += piece.glyphs[i].advance * size;
       }
       return pen;
     };
@@ -1924,8 +1924,8 @@ class Painter {
         run.shadows = shadows;
         for (size_t i = stretch.begin; i < stretch.end; ++i) {
           const layout::PieceGlyph& g = piece.glyphs[i];
-          const layout::GlyphOffset offset = piece.offsets.empty() ? layout::GlyphOffset{} : piece.offsets[i];
-          run.glyphs.push_back(g.id);
+          const layout::GlyphOffset offset = piece.OffsetAt(i);
+          run.glyphs.push_back(piece.IdAt(i));
           run.offsets.push_back(F(pen + offset.x * size));
           run.offsets.push_back(F(-offset.y * size));
           pen += g.advance * size;
@@ -2558,7 +2558,7 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
       at = piece.end;
       // (The boundary after this glyph is where the next one's cluster begins.)
       const size_t index = static_cast<size_t>(&g - piece.glyphs.data());
-      if (index + 1 < piece.glyphs.size()) at = piece.begin + piece.glyphs[index + 1].cluster;
+      if (index + 1 < piece.glyphs.size()) at = piece.begin + piece.ClusterAt(index + 1);
     }
   }
   // The processed byte back to the node's data, and that to UTF-16 units.
