@@ -26,6 +26,62 @@
 
 namespace solar::layout {
 
+namespace {
+
+// Whether two styles are the same in every member (FirstDifference and the members it leaves out).
+bool SameBoxStyle(const BoxStyle& a, const BoxStyle& b) {
+#if defined(__x86_64__) && defined(__GLIBCXX__)
+  static_assert(sizeof(BoxStyle) == 1376, "BoxStyle has another member: compare it here and in FirstDifference (StyleVerify.cpp)");
+#endif
+  if (&a == &b) return true;
+  if (FirstDifference(a, b)) return false;
+  if (a.backgroundImageNone != b.backgroundImageNone || a.maskImageNone != b.maskImageNone || a.maybeRadius != b.maybeRadius || a.maybeBoxShadow != b.maybeBoxShadow ||
+      a.maybeOutline != b.maybeOutline || a.preserve3d != b.preserve3d || !a.physicalStyle != !b.physicalStyle) {
+    return false;
+  }
+  return !a.physicalStyle || SameBoxStyle(*a.physicalStyle, *b.physicalStyle);
+}
+
+// A style that is the same as one that is held already is that one. Styles are made again whenever the document changes (the cache of SharedBoxStyle is let go then), and a
+// page's tree held a copy of each next to the one before it, which the boxes made again had (1.4 KB each: thousands of them on a long page); one object for one style also
+// lets what is kept by its address (the anonymous and derived copies, the comparisons of Grafting) be found again.
+std::shared_ptr<const BoxStyle> Interned(std::shared_ptr<const BoxStyle> style) {
+  static const bool off = std::getenv("SOLAR_NO_STYLE_INTERN") != nullptr;
+  if (off || !style) return style;
+  // (By the address of each, which a style takes off the table when it goes: a weak pointer to the style itself would hold its memory until it was looked at again.)
+  using Table = std::unordered_map<size_t, std::vector<const BoxStyle*>>;
+  static Table& table = *new Table();  // (never destroyed: styles go after it at exit)
+  const BoxStyle& s = *style;
+  size_t h = static_cast<size_t>(s.display) * 31 + static_cast<size_t>(s.position);
+  const auto mix = [&](size_t v) { h = (h ^ v) * 0x100000001b3ull; };
+  mix(std::hash<double>()(s.fontSize));
+  mix(std::hash<double>()(s.width.value) + static_cast<size_t>(s.width.kind));
+  mix(std::hash<double>()(s.height.value) + static_cast<size_t>(s.height.kind));
+  for (int i = 0; i < 4; ++i) mix(std::hash<double>()(s.margin[i].value) ^ std::hash<double>()(s.padding[i].value) * 3 ^ std::hash<double>()(s.border[i]) * 7);
+  mix(std::hash<std::string>()(s.color.str()));
+  mix(std::hash<std::string>()(s.backgroundColor.str()));
+  using Handles = std::unordered_map<const BoxStyle*, std::weak_ptr<const BoxStyle>>;
+  static Handles& handles = *new Handles();
+  std::vector<const BoxStyle*>& list = table[h];
+  for (const BoxStyle* held : list) {
+    if (!SameBoxStyle(*held, s)) continue;
+    if (std::shared_ptr<const BoxStyle> found = handles[held].lock()) return found;
+  }
+  const BoxStyle* raw = style.get();
+  std::shared_ptr<const BoxStyle> handle(raw, [style = std::move(style), h](const BoxStyle* gone) mutable {
+    std::vector<const BoxStyle*>& at = table[h];
+    std::erase(at, gone);
+    if (at.empty()) table.erase(h);
+    handles.erase(gone);
+    style.reset();
+  });
+  list.push_back(raw);
+  handles[raw] = handle;
+  return handle;
+}
+
+}  // namespace
+
 std::shared_ptr<const BoxStyle> AnonymousStyle(const BoxStyle& parent, Display display) {
   auto style = std::make_shared<BoxStyle>(parent);
   BoxStyle& s = *style;
@@ -73,11 +129,11 @@ std::shared_ptr<const BoxStyle> AnonymousStyle(const std::shared_ptr<const BoxSt
   }
   if (made.size() > 4096) {
     made.clear();
-    std::shared_ptr<const BoxStyle> style = AnonymousStyle(*parent, display);
+    std::shared_ptr<const BoxStyle> style = Interned(AnonymousStyle(*parent, display));
     made[parent.get()].push_back({parent, display, style});
     return style;
   }
-  std::shared_ptr<const BoxStyle> style = AnonymousStyle(*parent, display);
+  std::shared_ptr<const BoxStyle> style = Interned(AnonymousStyle(*parent, display));
   list.push_back({parent, display, style});
   return style;
 }
@@ -596,7 +652,7 @@ class Builder {
     if (fresh) {
       auto copy = std::make_shared<BoxStyle>(*source);
       change(*copy);
-      slot->second = {source, std::move(copy)};
+      slot->second = {source, Interned(std::move(copy))};
     }
     return slot->second.second;
   }
@@ -1217,7 +1273,7 @@ class Builder {
         if (up->layoutStyle) above = &static_cast<const BoxStyle*>(up->layoutStyle.get())->Physical();
       }
     }
-    if (!token) return Logicalize(ReadStyle(lc_.ctx, element, pseudo, above));
+    if (!token) return Interned(Logicalize(ReadStyle(lc_.ctx, element, pseudo, above)));
     --unshared;
     lastLang_ = LangOfKept(element);
     const auto key = std::make_pair(static_cast<const void*>(token.get()), lastLang_);
@@ -1228,7 +1284,7 @@ class Builder {
     }
     ++read;
     const auto readFrom = debug ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();  // (the clock is read only when it is looked at: it was a call for every style read)
-    std::shared_ptr<const BoxStyle> style = Logicalize(ReadStyle(lc_.ctx, element, pseudo, above));
+    std::shared_ptr<const BoxStyle> style = Interned(Logicalize(ReadStyle(lc_.ctx, element, pseudo, above)));
     if (debug) {
       static double readMs = 0;
       static long reads = 0;
