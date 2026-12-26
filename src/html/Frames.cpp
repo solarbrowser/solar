@@ -1330,7 +1330,9 @@ Value Write(Context& ctx, Value t, qe::Args args, bool newline, const char* memb
     return qe::Undefined();
   }
   if (!self->scriptParser) OpenDocument(self);
-  ScriptParser* parser = static_cast<ScriptParser*>(self->scriptParser.get());
+  // (Held for the run: a script the run starts may close the document, which lets the parser go while this run is still in it.)
+  std::shared_ptr<void> keep = self->scriptParser;
+  ScriptParser* parser = static_cast<ScriptParser*>(keep.get());
   parser->builder->Append(text);
   parser->builder->Run();
   return qe::Undefined();
