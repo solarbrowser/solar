@@ -2077,6 +2077,28 @@ Value LazySource(Context& ctx, Value, qe::Args args, Value) {
   html::csp::SetTrustedCompile(true);
   return qe::FromWtf8(ctx, source->second);
 }
+// The Web API files that do nothing in a window without the program's native they start by reading (a window with no GL, no audio device, no camera:
+// the test runner's): each returns at its first line there, and was read whole for it, at every window. Not read at all then. Where the native is
+// there, the file is run as any other.
+struct NeedsNative {
+  const char* file;
+  const char* native;
+};
+constexpr NeedsNative kNeedsNative[] = {
+    {"webgl.js", "__solarGlCreate"},     {"webaudio.js", "__solarAudio"},       {"media.js", "__solarMediaCanPlay"},
+    {"mediastream.js", "__solarCameraOpen"}, {"mediasource.js", "__solarMseCreate"}, {"geolocation.js", "__solarPosition"},
+    {"notifications.js", "__solarNotify"}, {"pictureinpicture.js", "__solarPip"},  {"prompts.js", "__solarDialog"},
+};
+std::vector<bool>& NativesThere() {
+  static std::vector<bool> there;
+  return there;
+}
+Value NoteNatives(Context&, Value, qe::Args args, Value) {
+  NativesThere().clear();
+  for (const Value& v : args) NativesThere().push_back(qe::ToBoolean(v));
+  return qe::Undefined();
+}
+
 Value LazyDone(Context&, Value, qe::Args, Value) {
   html::csp::SetTrustedCompile(false);
   return qe::Undefined();
@@ -2380,7 +2402,33 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
       eager.reserve(800000);
       eager += kLazyAtScript;
       static const bool audit = std::getenv("SOLAR_LAZY_AUDIT") != nullptr;
+      static const bool readAll = std::getenv("SOLAR_READ_ALL_WEB_APIS") != nullptr;
+      NativesThere().assign(std::size(kNeedsNative), true);
+      if (!audit && !readAll) {
+        qe::DefineGlobalFunction(ctx, "__solarNoteNatives", NoteNatives, 0);
+        std::string ask = "__solarNoteNatives(";
+        for (const NeedsNative& needs : kNeedsNative) ask += std::string(&needs == kNeedsNative ? "" : ", ") + "typeof globalThis." + needs.native + " === \"function\"";
+        ask += "); delete globalThis.__solarNoteNatives;";
+        host.Evaluate(ask, "web-api.js");
+      }
+      const auto nativeMissing = [&](std::string_view file) {
+        for (size_t i = 0; i < std::size(kNeedsNative); ++i) {
+          if (file == kNeedsNative[i].file) return i < NativesThere().size() && !NativesThere()[i];
+        }
+        return false;
+      };
       webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
+        if (nativeMissing(file)) {
+          // (What it takes away of the program's helpers as it starts is taken away still: those it reads after its native are not there.)
+          static constexpr std::string_view kDelete = "delete globalThis.";
+          for (size_t at = source.find(kDelete); at != std::string_view::npos; at = source.find(kDelete, at + 1)) {
+            size_t end = at + kDelete.size();
+            while (end < source.size() && (std::isalnum(static_cast<unsigned char>(source[end])) || source[end] == '_' || source[end] == '$')) ++end;
+            const std::string_view name = source.substr(at + kDelete.size(), end - at - kDelete.size());
+            if (name.starts_with("__solar")) eager += "delete globalThis." + std::string(name) + ";\n";
+          }
+          return;
+        }
         const bool lazy = std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
         const LazyWebApi* generated = std::find_if(std::begin(kGeneratedLazyWebApis), std::end(kGeneratedLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
         if (!lazy && generated != std::end(kGeneratedLazyWebApis) && !audit) {
