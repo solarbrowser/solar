@@ -7,6 +7,7 @@
 #include "solar/style/Engine.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <span>
@@ -306,9 +307,23 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
     text.append(attribute->Value()).push_back('\x1e');
   }
   const uint64_t first = std::hash<std::string_view>()(text);
+  // (A second hash of another making, eight bytes at a step: the byte at a time of before was most of the cost of an identity.)
   uint64_t second = 0x9e3779b97f4a7c15ull ^ text.size();
-  for (const char c : text) second = (second ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;
-  second ^= second >> 29;
+  {
+    const auto mix = [](uint64_t a, uint64_t b) {
+      const unsigned __int128 product = static_cast<unsigned __int128>(a ^ 0xa0761d6478bd642full) * (b ^ 0xe7037ed1a0b428dbull);
+      return static_cast<uint64_t>(product) ^ static_cast<uint64_t>(product >> 64);
+    };
+    size_t at = 0;
+    for (; at + 8 <= text.size(); at += 8) {
+      uint64_t word;
+      std::memcpy(&word, text.data() + at, 8);
+      second = ((second << 23) | (second >> 41)) ^ mix(second, word);
+    }
+    uint64_t tail = 0;
+    std::memcpy(&tail, text.data() + at, text.size() - at);
+    second = ((second << 23) | (second >> 41)) ^ mix(second, tail ^ (static_cast<uint64_t>(text.size() - at) << 56));
+  }
   size_t hash = first ^ (std::hash<const void*>()(parent) * 1099511628211ull) ^ inDocument;
   const Identity*& head = identities_[hash];
   const Identity* found = nullptr;
