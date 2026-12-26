@@ -858,13 +858,18 @@ void TakeGlyphs(TextData& data, TextPiece& tp) {
     if (count > before) ++crossed;
   }
   tp.glyphs.reserve(count);
+  bool withOffsets = false;
   for (Run& run : data.runs) {
     if (run.end <= begin || run.begin >= end) continue;
     const size_t first = tp.glyphs.size();
     range(run, [&](const font::Glyph& glyph) {
-      font::Glyph g = glyph;
-      g.cluster -= static_cast<uint32_t>(begin);
-      tp.glyphs.push_back(g);
+      // (The offsets are kept only for a piece that has one: until then a glyph has none, and they are filled in as zeros when the first comes.)
+      if (!withOffsets && (glyph.xOffset != 0 || glyph.yOffset != 0)) {
+        withOffsets = true;
+        tp.offsets.resize(tp.glyphs.size());
+      }
+      if (withOffsets) tp.offsets.push_back({glyph.xOffset, glyph.yOffset});
+      tp.glyphs.push_back({glyph.advance, glyph.id, glyph.cluster - static_cast<uint32_t>(begin)});
     });
     // (A piece of one face, the face of the piece, needs no stretches: the painter takes the face of the piece for all of it.)
     if (tp.glyphs.size() > first && !(crossed == 1 && run.face == tp.face)) tp.faceRuns.push_back({run.face, first, tp.glyphs.size()});

@@ -1881,7 +1881,7 @@ class Painter {
     // The pen position of a processed byte: the advances of the glyphs before it.
     const auto penAt = [&](size_t processed) {
       double pen = 0;
-      for (const font::Glyph& g : piece.glyphs) {
+      for (const layout::PieceGlyph& g : piece.glyphs) {
         if (piece.begin + g.cluster >= processed) break;
         pen += g.advance * size;
       }
@@ -1923,10 +1923,11 @@ class Painter {
         run.y = F(baseline);
         run.shadows = shadows;
         for (size_t i = stretch.begin; i < stretch.end; ++i) {
-          const font::Glyph& g = piece.glyphs[i];
+          const layout::PieceGlyph& g = piece.glyphs[i];
+          const layout::GlyphOffset offset = piece.offsets.empty() ? layout::GlyphOffset{} : piece.offsets[i];
           run.glyphs.push_back(g.id);
-          run.offsets.push_back(F(pen + g.xOffset * size));
-          run.offsets.push_back(F(-g.yOffset * size));
+          run.offsets.push_back(F(pen + offset.x * size));
+          run.offsets.push_back(F(-offset.y * size));
           pen += g.advance * size;
         }
         list_->items.push_back(std::move(run));
@@ -1935,7 +1936,7 @@ class Painter {
     const Decoration decoration = DecorationOf(*box);
     if (decoration.underline || decoration.overline || decoration.lineThrough) {
       double width = 0;
-      for (const font::Glyph& g : piece.glyphs) width += g.advance * size;
+      for (const layout::PieceGlyph& g : piece.glyphs) width += g.advance * size;
       const double thickness = std::max(1.0, std::round(metrics.underlineThickness * size));
       const auto line = [&](double center) { Fill(RectF{F(x), F(center - thickness / 2), F(width), F(thickness)}, decoration.color); };
       if (decoration.underline) line(baseline - metrics.underlinePosition * size);
@@ -2550,7 +2551,7 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
   // The boundary between the glyphs nearest to the point (the end of the piece included).
   size_t at = piece.begin;
   double pen = 0, bestDistance = std::fabs(want);
-  for (const font::Glyph& g : piece.glyphs) {
+  for (const layout::PieceGlyph& g : piece.glyphs) {
     pen += g.advance * size;
     if (std::fabs(want - pen) < bestDistance) {
       bestDistance = std::fabs(want - pen);

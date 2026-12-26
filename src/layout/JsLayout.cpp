@@ -372,7 +372,7 @@ Value RangeRects(Context& ctx, Value, qe::Args args, Value) {
         // The glyphs whose characters are in the range, along the piece.
         double pen = 0, low = 0, high = 0;
         bool any = false;
-        for (const font::Glyph& g : item.text.glyphs) {
+        for (const PieceGlyph& g : item.text.glyphs) {
           const size_t processed = item.text.begin + g.cluster;
           const double width = g.advance * item.text.fontSize;
           const size_t source = processed < box->SourceCount() ? box->SourceByte(processed) + box->R().textOffset : box->R().textOffset + box->text.size();
