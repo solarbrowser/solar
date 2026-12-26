@@ -155,7 +155,8 @@ class Inspector {
 
   // The entries of an object, as `key: value` text.
   void Properties(const Value& object, int level, std::vector<std::string>& out, const std::set<std::string>& skip, bool skipIndices) {
-    qe::PropertyList list = qe::InspectProperties(ctx_, object);
+    // (Where the indices are skipped they are not asked for: the elements of an array of ten million were made into keys, and the process ran out of memory.)
+    qe::PropertyList list = skipIndices ? qe::InspectNamedProperties(ctx_, object) : qe::InspectProperties(ctx_, object);
     for (const qe::PropertyInfo& property : list) {
       if (!property.enumerable) continue;
       if (!property.key.is_symbol()) {
