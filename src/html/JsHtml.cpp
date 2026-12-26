@@ -2114,8 +2114,11 @@ const char* const kLazyScript = R"JS(
   delete globalThis.__solarMarkLazyStub;
   // specs: [target, names (an array, or one string with a space between them), enumerable, changed, secure]; a name the script changes rather
   // than adds is given back what it was before the script runs, and one it defines only in a secure context is stood in for only there.
-  define(globalThis, "__solarLazy", { configurable: true, value: (id, specs, around) => {
-    const stubs = [], before = [];
+  // (The names of the window that wait, and what is to be done once each is there: a script of the program that would read one as the window is made, to finish
+  // what it is, asks for that instead, and the file is not run for it.)
+  const waiting = new Map();
+  const lazy = (id, specs, around) => {
+    const stubs = [], before = [], then = [];
     let loaded = false;
     const ensure = () => {
       if (loaded) return;
@@ -2127,6 +2130,8 @@ const char* const kLazyScript = R"JS(
       const source = sourceOf(id);
       if (around) around.before();
       try { (0, indirectEval)(source); } finally { done(); if (around) around.after(); }
+      for (const [target, name] of stubs) if (target === globalThis && waiting.get(name) === then) waiting.delete(name);
+      for (const f of then.splice(0)) f();
     };
     const secureContext = globalThis.isSecureContext !== false;
     for (const [target, names, enumerable, changed, secure] of specs) {
@@ -2140,9 +2145,13 @@ const char* const kLazyScript = R"JS(
         if (mark) { mark(getter); mark(setter); }
         define(target, name, { get: getter, set: setter, enumerable, configurable: true });
         stubs.push([target, name]);
+        if (target === globalThis) waiting.set(name, then);
       }
     }
-  } });
+  };
+  lazy.waiting = (name) => waiting.has(name);
+  lazy.whenThere = (name, f) => { const then = waiting.get(name); if (then) then.push(f); else f(); };
+  define(globalThis, "__solarLazy", { configurable: true, value: lazy });
 })();
 )JS";
 
@@ -2171,7 +2180,7 @@ const LazyWebApi kLazyWebApis[] = {
   {"webrtc.js", R"([[globalThis, ["RTCPeerConnection", "RTCSessionDescription", "RTCIceCandidate", "RTCPeerConnectionIceEvent", "RTCDataChannel", "webkitRTCPeerConnection"], false]])",
    "__solarMarkTrusted", ""},
   {"indexeddb.js", R"([[globalThis, ["IDBFactory", "IDBRequest", "IDBOpenDBRequest", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBKeyRange", "IDBCursor", "IDBCursorWithValue", "IDBVersionChangeEvent"], false], [globalThis, ["indexedDB"], true]])",
-   "__solarMarkTrusted __solarIdbRead __solarIdbWrite __solarIdbDelete __solarIdbList __solarCryptoKeys", "__solarIdbRead __solarIdbWrite __solarIdbDelete __solarIdbList __solarCryptoKeys"},
+   "__solarMarkTrusted __solarIdbRead __solarIdbWrite __solarIdbDelete __solarIdbList", "__solarIdbRead __solarIdbWrite __solarIdbDelete __solarIdbList"},
   {"observable.js", R"([[globalThis, ["Observable", "Subscriber"], false], [EventTarget.prototype, ["when"], false]])", "", ""},
   {"websocketstream.js", R"([[globalThis, ["WebSocketError", "WebSocketStream"], false]])", "", ""},
   {"locks.js", R"([[globalThis, ["LockManager", "Lock"], false], [Navigator.prototype, ["locks"], true]])", "", ""},

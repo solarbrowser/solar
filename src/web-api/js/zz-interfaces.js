@@ -19,8 +19,7 @@
 
   tag(globalThis.History, "History");
   tag(globalThis.Performance, "Performance");
-  tag(globalThis.Crypto, "Crypto");
-  tag(globalThis.SubtleCrypto, "SubtleCrypto");
+  // (Crypto and SubtleCrypto are tagged by crypto.js, which a window runs when crypto is first used: reading them here ran it at every window.)
 
   if (typeof globalThis.Location !== "function" && typeof location === "object") {
     const Location = interfaceOf("Location");
