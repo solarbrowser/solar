@@ -315,6 +315,7 @@ struct Box {
   uint8_t FeaturesBelow() const;
   // Intrinsic widths, cached.
   Coord minContent{-1}, maxContent{-1};
+  uint32_t selectorBuilt = UINT32_MAX;  // an element's box: the count of changes in its nodes (not in their styles) when they were last known to be what its boxes are of (see RestyleInPlace)
 
   // The rare fields: R() to read them (the defaults where the box has none), W() to write them (made on the first write).
   std::unique_ptr<BoxRare> rare;
@@ -407,6 +408,7 @@ struct Tree {
   bool damaged = false;  // boxes were taken out of it for the tree that replaces it
   uint64_t styleVersion = 0;  // of the styles when it was built (see Graft)
   uint64_t builtFor = 0;  // the versions of the tree and of style it was made from
+  std::shared_ptr<void> derivedStyles;  // the copies of styles its builder made (a flex item's display made a block's): the next build finds them by what they were made from
   // What the painter worked out of the boxes (how they look beyond what the layout has), kept for as long as the tree is what it was: the
   // list of what is painted is made again as the page is scrolled, from the same boxes. It is the painter's: it is of its own type.
   std::shared_ptr<void> paintCache;
