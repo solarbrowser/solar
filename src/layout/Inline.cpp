@@ -238,14 +238,14 @@ struct TextData {
   double size = 16;
   double letterSpacing = 0, wordSpacing = 0;
   // The width of the glyphs before each byte, made when the first width is asked (the runs do not change after they are shaped): any [b, e) is then a difference.
-  mutable std::vector<long double> widthBefore;
+  mutable std::vector<double> widthBefore;
 };
 
 // How wide [b, e) of the box's text is.
 double WidthOf(const TextData& data, size_t b, size_t e) {
   if (data.widthBefore.empty()) {
     const size_t size = data.box ? data.box->processed.size() : 0;
-    std::vector<long double> before(size + 2, 0);
+    std::vector<double> before(size + 2, 0);
     for (const Run& run : data.runs) {
       for (const font::Glyph& g : run.glyphs) {
         if (g.cluster <= size) before[g.cluster + 1] += g.advance * data.size;
@@ -892,6 +892,12 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
 
   // Split text atoms at break opportunities, and measure.
   std::vector<Atom> atoms;
+  {
+    // (As many as there are opportunities, at most: counted, so that the pieces are not copied each time the list grows.)
+    size_t opportunities = 0;
+    for (char b : breaks) opportunities += b != 0;
+    atoms.reserve(collector.atoms.size() + opportunities + 1);
+  }
   for (size_t i = 0; i < collector.atoms.size(); ++i) {
     Atom a = collector.atoms[i];
     if (a.kind == Atom::Kind::Text) {
@@ -947,6 +953,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
 
   // ---- Chunks: runs of atoms up to a break opportunity ----
   std::vector<Chunk> chunks;
+  chunks.reserve(atoms.size());
   {
     Chunk current;
     current.atoms.pool = &atoms;
