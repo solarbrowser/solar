@@ -83,6 +83,9 @@ TlsTestServer::TlsTestServer(const Identity& identity, Script script, bool sendC
 
 TlsTestServer::~TlsTestServer() {
   stopping_ = true;
+  // (Shutting the listener down wakes the acceptor where the system lets it, rather than at the end of its wait: two of them were most of the time a page of
+  // the tests took to end.)
+  if (listener_ >= 0) sock::ShutdownBoth(static_cast<sock::Handle>(listener_));
   if (acceptor_.joinable()) acceptor_.join();
   {
     std::lock_guard<std::mutex> lock(mutex_);

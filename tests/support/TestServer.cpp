@@ -42,6 +42,9 @@ TestServer::TestServer(Script script, bool ipv6) : script_(std::move(script)) {
 
 TestServer::~TestServer() {
   stopping_ = true;
+  // (Shutting the listener down wakes the acceptor where the system lets it, rather than at the end of its wait: two of them were most of the time a page of
+  // the tests took to end.)
+  if (listener_ >= 0) sock::ShutdownBoth(static_cast<sock::Handle>(listener_));
   if (acceptor_.joinable()) acceptor_.join();
   {
     // A script may be waiting on its client; shutting the socket down wakes it.
