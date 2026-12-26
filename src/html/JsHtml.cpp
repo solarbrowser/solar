@@ -2049,11 +2049,20 @@ std::map<std::string, std::string>& LazySources() {
   return sources;
 }
 
+// __solarMarkLazyStub(fn): see kLazyScript.
+Value MarkLazyStub(Context&, Value, qe::Args args, Value) {
+  if (args.size() > 0) qe::MarkLazyStub(args[0]);
+  return qe::Undefined();
+}
+
 // __solarLazySource(id): the text of the script, and the next string the realm compiles is allowed (it is the host's own, whatever the policy of the page says about eval).
 Value LazySource(Context& ctx, Value, qe::Args args, Value) {
   if (args.empty()) return qe::Undefined();
   const auto source = LazySources().find(qe::ToWtf8(ctx, args[0]));
   if (source == LazySources().end()) return qe::Undefined();
+  // (SOLAR_LAZY_LOG=1: which of them a page made run.)
+  static const bool log = std::getenv("SOLAR_LAZY_LOG") != nullptr;
+  if (log) std::fprintf(stderr, "LAZY %s\n", source->first.c_str());
   html::csp::SetTrustedCompile(true);
   return qe::FromWtf8(ctx, source->second);
 }
@@ -2065,29 +2074,38 @@ Value LazyDone(Context&, Value, qe::Args, Value) {
 // __solarLazy(id, [[target, [names], enumerable]...]): see LazySources.
 const char* const kLazyScript = R"JS(
 (() => {
-  const sourceOf = globalThis.__solarLazySource, done = globalThis.__solarLazyDone, indirectEval = globalThis.eval;
+  const sourceOf = globalThis.__solarLazySource, done = globalThis.__solarLazyDone, mark = globalThis.__solarMarkLazyStub, indirectEval = globalThis.eval;
+  const define = Object.defineProperty, describe = Reflect.getOwnPropertyDescriptor, get = Reflect.get, set = Reflect.set;
   delete globalThis.__solarLazySource;
   delete globalThis.__solarLazyDone;
-  Object.defineProperty(globalThis, "__solarLazy", { configurable: true, value: (id, specs, around) => {
-    const stubs = [];
+  delete globalThis.__solarMarkLazyStub;
+  // specs: [target, names (an array, or one string with a space between them), enumerable, changed, secure]; a name the script changes rather
+  // than adds is given back what it was before the script runs, and one it defines only in a secure context is stood in for only there.
+  define(globalThis, "__solarLazy", { configurable: true, value: (id, specs, around) => {
+    const stubs = [], before = [];
     let loaded = false;
     const ensure = () => {
       if (loaded) return;
       loaded = true;
       for (const [target, name] of stubs) delete target[name];
+      for (const [target, name, descriptor] of before) define(target, name, descriptor);
       // (Run as the global code it is, which a nested Evaluate of the host would not be: it would disturb the script that is running. What the program gave it to run with
       // is given back for the time it runs: see kWebApiLazySpec.)
       const source = sourceOf(id);
       if (around) around.before();
       try { (0, indirectEval)(source); } finally { done(); if (around) around.after(); }
     };
-    for (const [target, names, enumerable] of specs) {
-      for (const name of names) {
-        Object.defineProperty(target, name, {
-          get() { ensure(); return Reflect.get(target, name, this); },
-          set(value) { ensure(); Reflect.set(target, name, value, this); },
-          enumerable, configurable: true,
-        });
+    const secureContext = globalThis.isSecureContext !== false;
+    for (const [target, names, enumerable, changed, secure] of specs) {
+      if (secure && !secureContext) continue;
+      for (const name of typeof names === "string" ? names.split(" ") : names) {
+        if (changed) { const descriptor = describe(target, name); if (descriptor) before.push([target, name, descriptor]); }
+        // (The engine marks them, and asks the getter, with itself as its argument, to make the real property when a page asks about the property
+        // rather than its value: Object.getOwnPropertyDescriptor sees what would have been there.)
+        const getter = function (probe) { ensure(); if (probe !== getter) return get(target, name, this); };
+        const setter = function (value) { ensure(); set(target, name, value, this); };
+        if (mark) { mark(getter); mark(setter); }
+        define(target, name, { get: getter, set: setter, enumerable, configurable: true });
         stubs.push([target, name]);
       }
     }
@@ -2126,6 +2144,80 @@ const LazyWebApi kLazyWebApis[] = {
   {"locks.js", R"([[globalThis, ["LockManager", "Lock"], false], [Navigator.prototype, ["locks"], true]])", "", ""},
   {"compression.js", R"([[globalThis, ["CompressionStream", "DecompressionStream"], false]])", "__solarZNew __solarZWrite __solarZFinish __solarZFree", "__solarZNew __solarZWrite __solarZFinish __solarZFree"},
 };
+
+// SOLAR_LAZY_AUDIT=1 (for working out which Web API files can wait to be asked for): each file is run as a script of its own, and what it added, changed or took away on the
+// window, on each interface and its prototype, and on the window's objects, and which of the program's helpers it called as it ran, is written to stderr, one line of JSON a file.
+const char* const kLazyAuditBefore = R"JS((() => {
+  const roots = () => {
+    const out = [["globalThis", globalThis]], seen = new Set([globalThis]);
+    for (const n of Object.getOwnPropertyNames(globalThis)) {
+      const d = Object.getOwnPropertyDescriptor(globalThis, n);
+      if (!d || !("value" in d) || d.value === null || (typeof d.value !== "function" && typeof d.value !== "object")) continue;
+      if (!seen.has(d.value)) { seen.add(d.value); out.push([n, d.value]); }
+      if (typeof d.value === "function" && d.value.prototype && typeof d.value.prototype === "object" && !seen.has(d.value.prototype)) { seen.add(d.value.prototype); out.push([n + ".prototype", d.value.prototype]); }
+    }
+    for (const n of ["navigator", "document", "screen", "performance", "location", "history", "visualViewport", "localStorage", "sessionStorage", "crypto", "customElements", "styleMedia", "clientInformation"]) {
+      try { const v = globalThis[n]; if (v && typeof v === "object" && v === globalThis[n] && !seen.has(v)) { seen.add(v); out.push(["@" + n, v]); } } catch {}
+    }
+    return out;
+  };
+  const snap = () => {
+    const m = new Map();
+    for (const [path, obj] of roots()) {
+      const o = new Map();
+      for (const k of Reflect.ownKeys(obj)) { const d = Reflect.getOwnPropertyDescriptor(obj, k); o.set(k, d ? [d.value, d.get, d.set, d.enumerable] : null); }
+      m.set(obj, [path, o]);
+    }
+    return m;
+  };
+  const calls = [];
+  let active = false, before = null;
+  for (const n of Object.getOwnPropertyNames(globalThis)) {
+    if (!n.startsWith("__solar") || typeof globalThis[n] !== "function") continue;
+    const f = globalThis[n];
+    const d = Object.getOwnPropertyDescriptor(globalThis, n);
+    Object.defineProperty(globalThis, n, { ...d, value: function(...a) { if (active) calls.push(n + (n === "__solarSetHelper" ? ":" + a[0] : "")); return new.target ? Reflect.construct(f, a, new.target) : Reflect.apply(f, this, a); } });
+  }
+  Object.defineProperty(globalThis, "__solarAudit", { configurable: true, value: {
+    start() { before = snap(); calls.length = 0; active = true; },
+    end(file, error) {
+      active = false;
+      const after = snap(), added = [], changed = [], removed = [];
+      const key = (k) => typeof k === "symbol" ? "@@" + String(k) : k;
+      for (const [obj, [path, keys]] of before) {
+        const now = after.get(obj);
+        if (!now) continue;
+        for (const [k, d] of now[1]) {
+          if (!keys.has(k)) added.push([path, key(k), d ? d[3] : false]);
+          else { const o = keys.get(k); if (!o || !d || !Object.is(o[0], d[0]) || o[1] !== d[1] || o[2] !== d[2]) changed.push([path, key(k), d ? d[3] : false]); }
+        }
+        for (const k of keys.keys()) if (!now[1].has(k)) removed.push([path, key(k)]);
+      }
+      __solarAuditPrint(JSON.stringify({ file, error, added, changed, removed, calls: [...new Set(calls)] }));
+    },
+  } });
+})();)JS";
+
+Value LazyAuditPrint(Context& ctx, Value, qe::Args args, Value) {
+  if (args.size() > 0) std::fprintf(stderr, "LAZYAUDIT %s\n", qe::ToWtf8(ctx, args[0]).c_str());
+  return qe::Undefined();
+}
+
+// And the files that tools/lazy-web-apis.py found to wait as well (see there). They are registered where they would have run, among the others.
+const LazyWebApi kGeneratedLazyWebApis[] = {
+#include "LazyWebApis.inc"
+};
+const char* const kLazyAtScript = R"JS(Object.defineProperty(globalThis, "__solarLazyAt", { configurable: true, value: (id, specs, helpers, own) => {
+  const has = (n) => Object.prototype.hasOwnProperty.call(globalThis, n);
+  const kept = helpers ? helpers.split(" ").filter(has).map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]) : [];
+  let put = [];
+  globalThis.__solarLazy(id, specs, kept.length ? {
+    before() { put = kept.filter(([n]) => !has(n)); for (const [n, d] of put) Object.defineProperty(globalThis, n, d); },
+    after() { for (const [n] of put) delete globalThis[n]; },
+  } : null);
+  if (own) for (const n of own.split(" ")) delete globalThis[n];
+} });
+)JS";
 
 // Registers them (before the program's helpers are taken off the window: what they need is kept for them).
 std::string WebApiLazySpec() {
@@ -2242,6 +2334,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
       LazySources()["typedom"] = std::move(typedOm);
       qe::DefineGlobalFunction(ctx, "__solarLazySource", LazySource, 1);
       qe::DefineGlobalFunction(ctx, "__solarLazyDone", LazyDone, 0);
+      qe::DefineGlobalFunction(ctx, "__solarMarkLazyStub", MarkLazyStub, 1);
       EvaluateBuiltin(host, kLazyScript, "lazy.js");
       const auto lazyResult = EvaluateBuiltin(host, kTypedOmLazySpec, "typedom-lazy.js");
       if (!lazyResult.ok) std::fprintf(stderr, "typedom-lazy.js: %s\n", lazyResult.error.c_str());
@@ -2274,15 +2367,35 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
       // (Made again for each window, not kept: it is three quarters of a megabyte.)
       std::string eager;
       eager.reserve(800000);
+      eager += kLazyAtScript;
+      static const bool audit = std::getenv("SOLAR_LAZY_AUDIT") != nullptr;
       webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
         const bool lazy = std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
-        if (!lazy) {
+        const LazyWebApi* generated = std::find_if(std::begin(kGeneratedLazyWebApis), std::end(kGeneratedLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
+        if (!lazy && generated != std::end(kGeneratedLazyWebApis) && !audit) {
+          if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) kept = source;
+          eager += "__solarLazyAt(\"webapi:" + std::string(file) + "\", " + generated->specs + ", \"" + generated->helpers + "\", \"" + generated->own + "\");\n";
+        } else if (!lazy) {
           eager += source;
           eager += '\n';
         } else if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) {
           kept = source;
         }
       });
+      if (audit) {
+        qe::DefineGlobalFunction(ctx, "__solarAuditPrint", LazyAuditPrint, 1);
+        host.Evaluate(kLazyAuditBefore, "audit.js");
+        webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
+          if (std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; })) return;
+          host.Evaluate("__solarAudit.start()", "audit.js");
+          const auto r = host.Evaluate(source, "web-api.js");
+          std::string error = r.ok ? "" : r.error;
+          std::string quoted;
+          for (char c : error) { if (c == '"' || c == '\\') quoted += '\\'; if (c != '\n') quoted += c; }
+          host.Evaluate("__solarAudit.end(\"" + std::string(file) + "\", \"" + quoted + "\")", "audit.js");
+        });
+        eager.clear();
+      }
       const auto webApiResult = EvaluateBuiltin(host, eager, "web-api.js");
       if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
       const auto lazyResult = EvaluateBuiltin(host, WebApiLazySpec(), "web-api-lazy.js");
@@ -2293,7 +2406,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     const auto webApiResult = EvaluateBuiltin(host, webapi::Script(), "web-api.js");
     if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
   }
-  host.Evaluate("delete globalThis.__solarLazy;", "web-api.js");
+  host.Evaluate("delete globalThis.__solarLazy; delete globalThis.__solarLazyAt;", "web-api.js");
   host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper; globalThis.__solarTakePaintTools?.(); delete globalThis.__solarTakePaintTools;", "web-api.js");  // (each of the program's scripts has taken it by now)
   host.Evaluate(kHideEngineGlobalsScript, "web-api.js");
 }
