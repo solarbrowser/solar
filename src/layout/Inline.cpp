@@ -302,7 +302,7 @@ struct Collector {
     std::string transformed;
     const bool transforms = s.textTransform == TextTransform::Uppercase || s.textTransform == TextTransform::Lowercase || s.textTransform == TextTransform::Capitalize;
     if (transforms) transformed = Transform(text.text, s.textTransform, s.lang);
-    const std::string& in = transforms ? transformed : text.text;
+    const std::string& in = transforms ? transformed : text.text.str();
     std::string out;
     out.reserve(in.size());
     // (Made in a vector of the collector's, and kept in the box only when it is not each byte to itself.)
@@ -440,7 +440,9 @@ struct Collector {
   }
 
   void AddText(Box& box) {
-    box.processed = Process(box);
+    std::string made = Process(box);
+    if (made == box.text.str()) box.processed = box.text;  // (the characters are shared: nothing was collapsed or transformed, as in most text)
+    else box.processed = std::move(made);
     if (box.processed.empty()) return;
     auto data = std::make_unique<TextData>();
     data->box = &box;
@@ -1110,7 +1112,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
         if (a.kind != Atom::Kind::OutOfFlow || !isFloatBox(a.box)) continue;
         ComputeContentSizes(lc, *a.box);
         const BoxStyle& fs = *a.box->style;
-        const double approx = std::min(std::max(a.box->minContent, width), a.box->maxContent) + MarginPx(fs, 1, width) + MarginPx(fs, 3, width);
+        const double approx = std::min(std::max(double(a.box->minContent), width), double(a.box->maxContent)) + MarginPx(fs, 1, width) + MarginPx(fs, 3, width);
         if (used - c.width > 0 && approx > available - (used - c.width) + kEpsilon) {
           deferredFloats.push_back(a.box);
         } else {
@@ -1488,7 +1490,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
             Piece& last = pieces.back();
             TextPiece& lt = last.item.text;
             if (last.item.kind == LineItem::Kind::Text && last.data == a.data && lt.end == a.begin && last.level == a.level && last.inlineParent == parentBox && last.shift == shift &&
-                last.relX == relX && last.relY == relY && lt.x + lt.width == x) {
+                last.relX == relX && last.relY == relY && std::fabs(lt.x + lt.width - x) < 0.01) {
               lt.end = a.end;
               lt.width = x + w - lt.x;
               last.item.rect.width = lt.width;
@@ -1695,8 +1697,8 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
         // position: relative moves it (and its contents with it) from where it was put.
         item.rect.x += p.relX;
         item.rect.y += p.relY;
-        item.box->x = item.rect.x + item.box->shiftX;
-        item.box->y = item.rect.y + item.box->shiftY;
+        item.box->x = item.rect.x + item.box->ShiftX();
+        item.box->y = item.rect.y + item.box->ShiftY();
         // (relative to the container's border box)
       }
       line.items.push_back(std::move(item));

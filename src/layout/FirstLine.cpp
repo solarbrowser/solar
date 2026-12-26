@@ -137,7 +137,7 @@ void Split(LayoutContext& lc, Box& container, Box& leaf, size_t offset) {
     tail->node = leaf.node;
     tail->style = leaf.style;
     tail->text = leaf.text.substr(offset);
-    tail->textOffset = leaf.textOffset + offset;
+    tail->W().textOffset = leaf.R().textOffset + offset;
     FirstLineEdit edit;
     edit.box = &leaf;
     edit.text = leaf.text;

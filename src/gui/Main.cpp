@@ -1462,6 +1462,9 @@ pid_t SpawnRenderer(int windowFd, int networkFd, int gpuFd, int glFd, int videoF
 __attribute__((constructor(101))) void DisableTransparentHugePages() { ::prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0); }
 #endif
 
+#ifdef SOLAR_PGO_GEN
+extern "C" int __llvm_profile_write_file(void);
+#endif
 int main(int argc, char** argv) {
   std::setbuf(stdout, nullptr);
 #if defined(__linux__)
@@ -1470,6 +1473,10 @@ int main(int argc, char** argv) {
   // against 14 MB of live blocks, the GPU's process 220 MB; with the delay at nothing, 77 and 137. A page's process has its collector (which gives memory back
   // at the end of each major), and allocates in loops where purging at every free would cost: it keeps the default.
   if (!(argc >= 2 && std::strcmp(argv[1], "--renderer") == 0)) mi_option_set(mi_option_purge_delay, 0);
+#endif
+#ifdef SOLAR_PGO_GEN
+  // (make pgo-train: the instrumented program writes its profile when tests/perf/run.py ends it with SIGTERM, which it does for every process of the tree.)
+  ::signal(SIGTERM, [](int) { __llvm_profile_write_file(); ::_exit(0); });
 #endif
   if (argc >= 2 && std::strcmp(argv[1], "--renderer") == 0) {
     // The renderer process: it ends if the browser does, and a connection that is shut is not a signal.
@@ -1488,6 +1495,12 @@ int main(int argc, char** argv) {
       ::unsetenv("SOLAR_GUI_SCRIPT");
       ::unsetenv("SOLAR_GUI_SETTLE");
       ::unsetenv("SOLAR_GUI_TIMES");  // (the interface's own timings would be mixed with the page's in one log)
+    }
+    // The interface and the browser's own pages are small and idle nearly all the time: no optimizing compiler for their script (its tables and code were 6 MB of the 41 the interface kept
+    // of its own), and what the allocator has free is given back at once. A user's own setting wins.
+    if (isChrome || (argc > 2 && (std::strcmp(argv[2], solar::gui::kSettingsAddress) == 0 || std::strcmp(argv[2], solar::gui::kDownloadsAddress) == 0 || std::strcmp(argv[2], solar::gui::kTaskManagerAddress) == 0))) {
+      ::setenv("QUANTA_OPT", "0", 0);
+      mi_option_set(mi_option_purge_delay, 0);
     }
     const solar::gui::SandboxMode mode = solar::gui::SandboxModeFromEnvironment();
     if (mode != solar::gui::SandboxMode::Off) {
@@ -1543,7 +1556,10 @@ int main(int argc, char** argv) {
   // The pages are processes of their own (the session starts them: the first for the address, another where a navigation goes to another site).
   // The GPU's process, which the pages' pictures are drawn by where there is a GPU to draw with (else they draw them themselves, with the CPU).
   std::string gpuWhy = "hardware acceleration is off";
-  std::unique_ptr<solar::gui::GpuHost> gpuHost = accelerated ? solar::gui::GpuHost::Start(&gpuWhy) : nullptr;
+  // (SOLAR_GUI_CPU=1, which tests and benchmarks set: the pages draw with the CPU, and there is no GPU's process, with the driver it has mapped, to be resident beside them.)
+  const char* cpuOnly = std::getenv("SOLAR_GUI_CPU");
+  if (cpuOnly && std::strcmp(cpuOnly, "1") == 0) gpuWhy = "SOLAR_GUI_CPU=1";
+  std::unique_ptr<solar::gui::GpuHost> gpuHost = accelerated && !(cpuOnly && std::strcmp(cpuOnly, "1") == 0) ? solar::gui::GpuHost::Start(&gpuWhy) : nullptr;
   if (std::getenv("SOLAR_GUI_TIMES")) {
     if (gpuHost) std::fprintf(stderr, "gpu: %s (in a process of its own)\n", gpuHost->renderer().c_str());
     else std::fprintf(stderr, "gpu: none (%s): the pages draw with the CPU\n", gpuWhy.c_str());
@@ -2270,6 +2286,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   uint64_t lastVersion = 0, lastStructure = 0;
   Clock::time_point lastFrameEnd = Clock::now();
   double lastFrameMs = 0;  // what the last frame cost, to pace the ones that animations alone ask for
+  bool collectedIdle = false;  // what the allocator had free was given back since the last frame
   const bool timing = std::getenv("SOLAR_GUI_TIMES") != nullptr;
 
   // A link: the address it has, against the page's (the nearest one at or above `from`).
@@ -3091,6 +3108,11 @@ int PageMain(Shared& shared, int argc, char** argv) {
     UiEvent incoming;
     // (A moment with nothing to draw: what the engine put off for one is done now, and not in the pause that ends a collection in the middle of a frame.)
     if (!dirty) isolate->RunIdleWork();
+    // (Quiet for a second: what loading and drawing left free in the allocator is given back, once: 8 MB of a big page, and a page that draws all the time never gets here.)
+    if (!dirty && !collectedIdle && Clock::now() - lastFrameEnd > std::chrono::seconds(1)) {
+      collectedIdle = true;
+      mi_collect(true);
+    }
     bool any = shared.WaitEvent(incoming, std::chrono::milliseconds(dirty ? 0 : 8));
     while (any) {
       SDL_Event& event = incoming.event;
@@ -4039,6 +4061,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     const size_t itemCount = list->items.size();
     shared.PostFrame(std::move(frame));
     lastFrameEnd = Clock::now();
+    collectedIdle = false;
     lastFrameMs = std::chrono::duration<double, std::milli>(lastFrameEnd - t0).count();
     // SOLAR_GUI_SHOT=file.png: the frame is written to a file by the window, and the program ends (for looking at what it paints without a screen).
     // (SOLAR_GUI_SETTLE=ms: not before the pictures had that long to come.)

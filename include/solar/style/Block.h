@@ -35,7 +35,7 @@ struct CustomDeclared {
 };
 
 // A block of declarations as the engine takes it: read once from the CSSOM's, which stay the source, and made again when script changes those.
-struct Block {
+struct Block : std::enable_shared_from_this<Block> {
   std::vector<Declared> longhands;  // in the order of the block
   std::vector<CustomDeclared> custom;
   bool pending = false;  // some value waits for var(), env() or attr()

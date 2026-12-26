@@ -37,6 +37,15 @@ namespace {
 void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& dx, double& dy);
 
 // The content boxes of the containers, for the container queries. True if one is not what style was made with.
+// What the boxes keep of how they were laid out, which is only for a layout made again: a page that is read and not changed is never laid out again, and these were
+// a tenth of its boxes' memory. So the first layout of a document lets go of them, and the second is made from the boxes alone and keeps them.
+void DropMemos(Box& box) {
+  if (box.memoStore && !box.memoStore->placed) box.memoStore.reset();
+  else box.InvalidateMemos();
+  box.memoDesc = -1;
+  for (auto& child : box.children) DropMemos(*child);
+}
+
 // The boxes a damaged tree still holds, and what was worked out of them: what is kept is what is not of its boxes (how far things are scrolled, the room of the scrollbars).
 void DropBoxes(Tree& tree) {
   tree.root.reset();
@@ -167,7 +176,7 @@ bool SameBoxes(const Box& a, const Box& b, std::string& where) {
   if (!close(a.firstBaseline, b.firstBaseline) || !close(a.staticX, b.staticX) || !close(a.staticY, b.staticY) || !close(a.Scrollbar().top, b.Scrollbar().top) || !close(a.Scrollbar().left, b.Scrollbar().left) || !close(a.Scrollbar().right, b.Scrollbar().right) || !close(a.Scrollbar().bottom, b.Scrollbar().bottom)) return differ("baseline/static/scrollbar");
   if (a.style != b.style && (a.style->display != b.style->display)) return differ("display");
   if (a.style && b.style && a.style != b.style && (a.style->color != b.style->color || a.style->backgroundColor != b.style->backgroundColor)) return differ("color");
-  if (!close(a.StickyX(), b.StickyX()) || !close(a.StickyY(), b.StickyY()) || !close(a.shiftX, b.shiftX) || !close(a.shiftY, b.shiftY)) return differ("shift");
+  if (!close(a.StickyX(), b.StickyX()) || !close(a.StickyY(), b.StickyY()) || !close(a.ShiftX(), b.ShiftX()) || !close(a.ShiftY(), b.ShiftY())) return differ("shift");
   if (a.children.size() != b.children.size()) return differ("children");
   for (size_t i = 0; i < a.children.size(); ++i) {
     if (!SameBoxes(*a.children[i], *b.children[i], where)) return false;
@@ -396,6 +405,8 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
       const auto t0 = std::chrono::steady_clock::now();
       Tree* const reuseFrom = attempt == 0 && pass == 0 && previous && previous->root ? previous.get() : (attempt == 0 && pass > 0 && passBefore && passBefore->root && !passReuseOff && !std::getenv("SOLAR_NO_PASS_REUSE") ? passBefore.get() :
         (attempt > 0 && attemptBefore && attemptBefore->root && !attemptBefore->strictMemo && !noAttemptReuse ? attemptBefore.get() : nullptr));
+      // The first layout of a document keeps nothing for the layouts after it (see DropMemos).
+      tree->firstLayout = !document->layoutTree || document->layoutTree->truncated;
       BuildTree(lc, document, reuseFrom);
       // What is left of a tree whose boxes were taken over is nobody's: nothing reads a damaged tree, and its boxes (with their lines and glyphs) were held
       // through the whole layout of the new one, two trees of a page at once where every style changed (a font size: 352 MB at the peak of a long article).
@@ -516,6 +527,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
     }
   }
   ApplySticky(*tree);
+  if (tree->firstLayout && tree->root) DropMemos(*tree->root);
   document->layoutTree = tree;
   g_layoutCause = "?";
   ++g_totals.calls;
@@ -582,13 +594,13 @@ bool CumulativeTransform(const Box& box, Matrix& out, const Box* stop = nullptr)
     bool hasPerspective = false;
     if (parent && parent->style && parent->style->perspective != "none") {
       Matrix p;
-      if (ParseTransformList("perspective(" + parent->style->perspective + ")", 0, 0, p)) {
+      if (ParseTransformList("perspective(" + parent->style->perspective.str() + ")", 0, 0, p)) {
         const Rect pabs = AbsoluteBorderBox(*parent);
         double ox = parent->width / 2, oy = parent->height / 2;
         const std::vector<std::string> parts = [&] {
           std::vector<std::string> v;
           std::string word;
-          for (char c : parent->style->perspectiveOrigin + " ") { if (c == ' ') { if (!word.empty()) v.push_back(word); word.clear(); } else word += c; }
+          for (char c : parent->style->perspectiveOrigin.str() + " ") { if (c == ' ') { if (!word.empty()) v.push_back(word); word.clear(); } else word += c; }
           return v;
         }();
         const auto px = [&](const std::string& t, double basis, double& out2) {
@@ -689,7 +701,7 @@ void Dump(const Box& box, int depth, std::ostringstream& out) {
   if (box.node && box.node->IsElement()) out << " <" << static_cast<const dom::Element*>(box.node)->localName << ">";
   if (box.anonymous) out << " (anonymous)";
   if (box.kind == Box::Kind::Text) {
-    out << " \"" << box.processed << "\"";
+    out << " \"" << box.processed.str() << "\"";
   } else if (box.kind != Box::Kind::Inline) {
     out << " [" << box.x << "," << box.y << " " << box.width << "x" << box.height << "]";
   }
@@ -789,7 +801,7 @@ bool UsedValue(Tree& tree, dom::Element* element, const std::string& property, s
     }
     if (property == side && (box->style->position == Position::Relative || box->style->position == Position::Sticky)) {
       const bool horizontal = i == 1 || i == 3;
-      const double shift = horizontal ? box->shiftX : box->shiftY;
+      const double shift = horizontal ? box->ShiftX() : box->ShiftY();
       const bool first = i == 0 || i == 3;  // top and left
       out = Px(first ? shift : -shift);
       return true;

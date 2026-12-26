@@ -347,7 +347,24 @@ uint64_t KeyHash(uint8_t kind, std::string_view text, bool lower) {
 
 // The keys of an element: its id, its classes and its name. A style rule whose selectors all need a key the element has not can not match it.
 struct ElementKeys {
-  std::vector<uint64_t> keys;
+  // (A few in place: these are made for every element that is asked what rules may be for it, and each was a list on the heap.)
+  struct List {
+    uint64_t few[12];
+    size_t count = 0;
+    std::vector<uint64_t> more;
+    void push_back(uint64_t key) {
+      if (count < 12) few[count] = key;
+      else {
+        if (more.empty()) more.assign(few, few + 12);
+        more.push_back(key);
+      }
+      ++count;
+    }
+    const uint64_t* begin() const { return count <= 12 ? few : more.data(); }
+    const uint64_t* end() const { return begin() + count; }
+    size_t size() const { return count; }
+    uint64_t operator[](size_t i) const { return begin()[i]; }
+  } keys;
   bool usable = false;
   explicit ElementKeys(const dom::Element* element) {
     // (Class names and ids are matched without regard to case in quirks mode: no key is used there.)
@@ -3064,8 +3081,15 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
   struct Last {
     Key key;
     std::shared_ptr<style::RuleSet> set;
+    // What the set was made at, to tell that only sheets came after it (then they are added to it).
+    uint64_t style = 0, author = 0;
+    double width = 0, height = 0;
+    std::string scheme, type;
   };
   static std::map<std::pair<dom::Node*, bool>, Last> latest;
+  const auto made = [&](const Key& key, std::shared_ptr<style::RuleSet> set) {
+    return Last{key, std::move(set), g_styleVersion, g_authorVersion, media.width, media.height, media.colorScheme, media.type};
+  };
   // (The set is brought up to date when the rules may be others.)
   const uint64_t version = dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + static_cast<uint64_t>(media.width * 8) * 31 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type);
   // (Kept while a match goes on: one that is replaced may be in the middle of being matched against, as the question of a container brings layout about, which asks
@@ -3076,7 +3100,7 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
   auto& entry = sets[key];
   Last& last = latest[{tree, host}];
   if (entry.second && entry.first == version) {
-    if (last.set != entry.second) last = {key, entry.second};
+    if (last.set != entry.second) last = made(key, entry.second);
     return entry.second.get();
   }
   // (Most of the times the version moves, or a sheet comes to a tree, the rules are the ones there were, and some more.)
@@ -3087,14 +3111,20 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
     const bool there = old != sets.end() && old->second.second == had;
     const long held = 1 + (entry.second == had) + (last.set == had) + there;
     const bool own = had.use_count() == held;
-    if (had->Refresh(sheets, media, own) != style::RuleSet::Update::Other) set = had;
+    // (Every change since it was made was a sheet that came with new rules only, after the ones it has, and the window is as it was.)
+    const std::vector<CssStyleSheet*>& before = last.key.first;
+    if (own && !had->InUse() && last.set == had && last.key.second == host && g_authorNonAdditive <= last.author && g_styleVersion - last.style == g_authorVersion - last.author &&
+        last.width == media.width && last.height == media.height && last.scheme == media.colorScheme && last.type == media.type && before.size() < sheets.size() &&
+        std::equal(before.begin(), before.end(), sheets.begin()) && had->Append({sheets.begin() + static_cast<std::ptrdiff_t>(before.size()), sheets.end()}, media)) {
+      set = had;
+    } else if (had->Refresh(sheets, media, own) != style::RuleSet::Update::Other) set = had;
     else if (had->InUse()) retired.push_back(had);
     // (The tree has another list of sheets now: what was kept for the one before goes, if no other tree has it.)
     if (own && there) sets.erase(old);
   }
   if (!set) set = std::make_shared<style::RuleSet>(sheets, media, host ? -1000 : style::kUnlayered, host ? -1000000 : 0);
   entry = {version, set};
-  last = {key, std::move(set)};
+  last = made(key, std::move(set));
   return entry.second.get();
 }
 
@@ -3182,7 +3212,7 @@ style::Engine& DocumentEngine(dom::Element* element) {
   dom::Document* document = element->nodeDocument;
   std::unique_ptr<style::Engine>& engine = DocumentEngines()[document];
   if (engine) return *engine;
-  static const style::Block hidden = *style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
+  static const std::shared_ptr<const style::Block> hidden = style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
   style::Sources sources;
   sources.quirks = document->mode == dom::Document::Mode::Quirks;
   sources.rules = [document](dom::Node* tree, bool host) { return EngineRules(tree, host, document->context, EnvironmentFor(document)); };
@@ -3203,7 +3233,7 @@ style::Engine& DocumentEngine(dom::Element* element) {
       }
       if (matched) add(*rule.block, best);
     }
-    if (!context.pseudoElement && HiddenByBlocker(const_cast<dom::Element*>(element), context)) add(hidden, Specificity{});
+    if (!context.pseudoElement && HiddenByBlocker(const_cast<dom::Element*>(element), context)) add(*hidden, Specificity{});
   };
   sources.agentState = [](const dom::Element* element, std::vector<uint8_t>& out) {
     static const UserAgentKeys keys;
@@ -3263,7 +3293,7 @@ style::Engine& DocumentEngine(dom::Element* element) {
     if (entry.first != version) {
       const std::map<std::string, RegisteredProperty> fromSheets = RegisteredFromSheets(document);
       auto made = std::make_shared<std::map<std::string, RegisteredProperty>>();
-      for (const std::string& name : RegisteredNames(document)) {
+      for (const std::string& name : ApiRegisteredNames(document)) {
         if (std::optional<RegisteredProperty> property = LookupRegistered(document, name, &fromSheets)) made->emplace(name, std::move(*property));
       }
       for (const auto& [name, property] : fromSheets) made->emplace(name, property);
@@ -3322,7 +3352,7 @@ void VerifyCascade(dom::Element* element, const MatchContext& context, bool star
   const auto winnerOf = [&](style::PropertyId property) -> const style::Declared* {
     const auto& winners = computed->Winners();
     const auto at = std::lower_bound(winners.begin(), winners.end(), property, [](const style::Won& w, style::PropertyId p) { return w.property < p; });
-    return at != winners.end() && at->property == property ? &at->declared : nullptr;
+    return at != winners.end() && at->property == property ? at->declared : nullptr;
   };
   const auto customOf = [&](const std::string& name) -> const style::CustomDeclared* {
     const auto& custom = computed->CustomWinners();
@@ -5709,8 +5739,10 @@ bool PseudoNameMayHaveRules(dom::Element* element, const std::string& pseudo) {
 }  // namespace
 
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
-  if (!PseudoNameMayHaveRules(element, pseudo)) return false;
-  if (NewEngine() && InDocumentTree(element) && (pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
+  const bool typed = NewEngine() && InDocumentTree(element) && (pseudo == "before" || pseudo == "after" || pseudo == "marker");
+  // (The engine says of ::before and ::after from the indexes of its rules, which is closer and cheaper.)
+  if (!(typed && pseudo != "marker") && !PseudoNameMayHaveRules(element, pseudo)) return false;
+  if (typed) {
     if (pseudo != "marker" && !DocumentEngine(element).MayGiveContent(element)) return false;
     const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).PseudoStyleOf(element, pseudo);
     if (mine->Winners().empty() && mine->CustomWinners().empty()) return false;

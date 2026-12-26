@@ -189,21 +189,21 @@ struct Collector {
       if (inflowLevel && c.style->position != Position::Absolute && c.style->position != Position::Fixed && !c.style->IsFloating()) {
         if (c.collapsedThrough) {
           // An empty box: its margins join those of the box before it.
-          trailingPositive = std::max(trailingPositive, c.bottomPositive);
-          trailingNegative = std::min(trailingNegative, c.bottomNegative);
+          trailingPositive = std::max(trailingPositive, double(c.bottomPositive));
+          trailingNegative = std::min(trailingNegative, double(c.bottomNegative));
         } else {
           flush(false);
           trailingPositive = trailingNegative = 0;
           pending.has = true;
           pending.flow = cabs;
-          pending.flow.x -= c.shiftX + c.StickyX();
-          pending.flow.y -= c.shiftY + c.StickyY();
+          pending.flow.x -= c.ShiftX() + c.StickyX();
+          pending.flow.y -= c.ShiftY() + c.StickyY();
           pending.leftMargin = c.margin.left;
           pending.rightMargin = c.margin.right;
           const bool collapsed = c.topPositive != 0 || c.topNegative != 0 || c.bottomPositive != 0 || c.bottomNegative != 0;
           pending.top = collapsed ? c.topPositive + c.topNegative : c.margin.top;
-          pending.positive = collapsed ? c.bottomPositive : std::max(0.0, c.margin.bottom);
-          pending.negative = collapsed ? c.bottomNegative : std::min(0.0, c.margin.bottom);
+          pending.positive = collapsed ? c.bottomPositive : std::max(0.0, double(c.margin.bottom));
+          pending.negative = collapsed ? c.bottomNegative : std::min(0.0, double(c.margin.bottom));
         }
       }
       // (Only what is directly in the container counts for the in-flow bounds, and what is directly in a box of no name that stands in for blocks.)

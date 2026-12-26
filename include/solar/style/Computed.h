@@ -30,9 +30,22 @@ struct Animated {
 };
 
 struct Won {
+  const Declared* declared = nullptr;  // (in a block the Winners hold)
   PropertyId property = kNoProperty;
-  Declared declared;
-  Precedence precedence;  // (what a logical property and the physical one it is here are told apart by)
+  // Where its precedence stands among the winners (the greater wins): what a logical property and the physical one it is here are told apart by. Given only where
+  // a logical property is among them: 0 for all otherwise.
+  uint16_t rank = 0;
+};
+
+// What won the cascade for an element: the declarations by property (sorted) and the custom properties (by name, sorted). It does not change once made and is one
+// for all the styles it came out the same for, whatever they inherit from: a list of a thousand items has one, and a theme that is switched makes none.
+struct Winners {
+  std::vector<Won> list;
+  std::vector<CustomDeclared> custom;
+  std::vector<std::shared_ptr<const Block>> blocks;  // where `list` points into
+  // What is found once of them.
+  bool containerUnits = false, viewportUnits = false, pending = false, asksParent = false, logical = false, customContainer = false, customViewport = false;
+  void Find();  // ... that
 };
 
 // Whether a value has a container query unit in it.
@@ -61,17 +74,18 @@ struct Environment {
 
 class ComputedStyle {
  public:
-  // `winners` by property, sorted; `custom` the custom properties that won, by name, sorted.
-  ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment = {}, std::vector<Animated> animated = {});  // (`animated` by property, sorted)
+  // (`animated` by property, sorted.) One environment for the styles that have the same.
+  ComputedStyle(std::shared_ptr<const Winners> winners, std::shared_ptr<const ComputedStyle> parent, std::shared_ptr<const Environment> environment, std::vector<Animated> animated = {});
 
   // Worked out when first asked for, and kept.
   std::optional<Value> Get(PropertyId property) const;
   // What is declared for the property, for the compare mode to say why it was not worked out.
   std::string Declaration(PropertyId property) const;
-  const std::vector<Won>& Winners() const { return winners_; }
-  const std::vector<CustomDeclared>& CustomWinners() const { return custom_; }
+  const std::vector<Won>& Winners() const { return made_->list; }
+  const std::vector<CustomDeclared>& CustomWinners() const { return made_->custom; }
+  const std::shared_ptr<const style::Winners>& From() const { return made_; }
   const std::shared_ptr<const ComputedStyle>& Parent() const { return parent_; }
-  const Environment& MadeIn() const { return environment_; }
+  const Environment& MadeIn() const { return *environment_; }
   const std::vector<Animated>& FromAnimations() const { return animated_; }
   bool Moving() const { return !animated_.empty(); }  // an animation gives it values
   // The style as it is without what animations give, to it or to those above: `self` where none does.
@@ -130,12 +144,10 @@ class ComputedStyle {
   bool contained_ = false;
   bool viewportCustom_ = false;
   bool viewported_ = false;
-  bool hasLogical_ = false;
   mutable bool sizing_ = false;    // font-size is being worked out: what stands on it can not be asked for
   mutable bool coloring_ = false;  // color is: currentcolor in it is the color above
-  Environment environment_;
-  std::vector<Won> winners_;
-  std::vector<CustomDeclared> custom_;
+  std::shared_ptr<const Environment> environment_;
+  std::shared_ptr<const style::Winners> made_;
   std::shared_ptr<const ComputedStyle> parent_;
 };
 

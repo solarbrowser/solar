@@ -14,6 +14,7 @@
 namespace solar::paint {
 
 struct StickyInfo {
+  bool operator==(const StickyInfo&) const = default;
   bool valid = false;
   // The viewport (the room the page has) and the box where it is without any shift, in the coordinates of the document: the border box, the margins.
   double portWidth = 0, portHeight = 0;

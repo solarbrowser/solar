@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <unordered_map>
 
 #include "solar/css/Color.h"
 #include "solar/css/Logical.h"
@@ -122,6 +123,37 @@ const Facts& FactsOf() {
   return facts;
 }
 
+// The words that are colors of the scheme, or light-dark(), wherever they are in the values (asked without writing them out).
+bool SaysSchemeColor(const css::ComponentValues& values) {
+  static const std::string_view words[] = {"canvas", "text", "field", "button", "mark", "highlight", "accentcolor", "selecteditem", "light-dark"};
+  const auto says = [](std::string_view text) {
+    char low[64];
+    const size_t n = std::min(text.size(), sizeof(low));
+    for (size_t i = 0; i < n; ++i) low[i] = text[i] >= 'A' && text[i] <= 'Z' ? static_cast<char>(text[i] + 32) : text[i];
+    const std::string_view lowered = text.size() <= sizeof(low) ? std::string_view(low, n) : text;
+    return std::any_of(std::begin(words), std::end(words), [&](std::string_view word) { return lowered.find(word) != std::string_view::npos; });
+  };
+  for (const css::ComponentValue& value : values) {
+    if (value.kind == css::ComponentValue::Kind::Function && says(value.name.str())) return true;
+    if (value.kind != css::ComponentValue::Kind::Token) {
+      if (SaysSchemeColor(value.children)) return true;
+    } else if (value.token.type == css::Token::Type::Ident && says(value.token.value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Bytes of a key for one of the memos below.
+template <class T>
+void Put(std::string& key, const T& value) {
+  key.append(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+void PutText(std::string& key, std::string_view text) {
+  Put(key, static_cast<uint32_t>(text.size()));
+  key.append(text);
+}
+
 }  // namespace
 
 bool UsesContainerUnits(const css::ComponentValues& values) {
@@ -201,12 +233,12 @@ bool ComputedStyle::ContextFor(const css::ComponentValues& values, bool fontSize
   Uses uses;
   FindUses(values, uses);
   if (uses.other) return false;
-  context.viewportWidth = environment_.viewportWidth;
-  context.viewportHeight = environment_.viewportHeight;
+  context.viewportWidth = environment_->viewportWidth;
+  context.viewportHeight = environment_->viewportHeight;
   // (Without a container the units are of the small viewport.)
-  context.containerWidth = environment_.containerWidth;
-  context.containerHeight = environment_.containerHeight;
-  context.containerVertical = environment_.containerVertical;
+  context.containerWidth = environment_->containerWidth;
+  context.containerHeight = environment_->containerHeight;
+  context.containerVertical = environment_->containerVertical;
   // (In font-size itself an em, and a percentage, are of the size above.)
   if (uses.em || fontSize) {
     if (!fontSize && sizing_) return false;
@@ -227,14 +259,10 @@ bool ComputedStyle::ContextFor(const css::ComponentValues& values, bool fontSize
   }
   // (Looked for only for a value that may say one of them.)
   static const PropertyId schemeProperty = PropertyIdOf("color-scheme");
-  if (const std::string text = Lowered(css::SerializeValue(values)); schemeProperty != kNoProperty) {
-    for (const char* word : {"canvas", "text", "field", "button", "mark", "highlight", "accentcolor", "selecteditem", "light-dark"}) {
-      if (!Contains(text, word)) continue;
-      const std::optional<std::string> scheme = UsedScheme();
-      if (!scheme) return false;
-      context.colorScheme = *scheme;
-      break;
-    }
+  if (schemeProperty != kNoProperty && SaysSchemeColor(values)) {
+    const std::optional<std::string> scheme = UsedScheme();
+    if (!scheme) return false;
+    context.colorScheme = *scheme;
   }
   if (uses.currentColor || color) {
     static const PropertyId property = PropertyIdOf("color");
@@ -258,13 +286,46 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
   const bool shadow = name == "box-shadow" || name == "-webkit-box-shadow" || name == "text-shadow";
   css::ComputeContext context;
   if (!ContextFor(values, fontSize, shadow, context)) return std::nullopt;
+  // What the grammar makes of a value of a property is settled by the tokens and what they are worked out against: the same is the case for every element of a
+  // kind, and for every element once a variable of the theme changed. It is matched once, and the tokens of what comes out are one for all of them.
+  struct Made {
+    std::shared_ptr<const css::ComponentValues> from;  // (held, so that the address stays its)
+    std::optional<Value> value;
+  };
+  static std::unordered_map<std::string, Made> memo;
+  static std::string key;
+  if (specified.tokens) {
+    key.clear();
+    Put(key, specified.tokens.get());
+    Put(key, property);
+    Put(key, context.fontSize);
+    Put(key, context.rootFontSize);
+    Put(key, context.viewportWidth);
+    Put(key, context.viewportHeight);
+    Put(key, context.containerWidth);
+    Put(key, context.containerHeight);
+    Put(key, context.containerVertical);
+    PutText(key, context.colorScheme);
+    PutText(key, context.currentColor);
+    if (uses.url) PutText(key, base);
+    if (const auto found = memo.find(key); found != memo.end()) return found->second.value;
+  }
+  // (The key is taken before the matching, which may come back here.)
+  const std::string mine = specified.tokens ? key : std::string();
+  const auto keep = [&](std::optional<Value> value) {
+    if (specified.tokens) {
+      if (memo.size() >= 8192) memo.clear();
+      memo.emplace(mine, Made{specified.tokens, value});
+    }
+    return value;
+  };
   css::ValueMatch match;
   css::SetValueBaseUrl(uses.url ? base : std::string());
   const bool matched = css::MatchPropertyValue(definition, values, match, &context);
   css::SetValueBaseUrl("");
   if (!matched) {
     // (Percentages and lengths in px are computed as they are: the grammar does not take every such value a second time, a position given in percentages.)
-    if (!Plain(values)) return std::nullopt;
+    if (!Plain(values)) return keep(std::nullopt);
     match.normalized = values;
   }
   static const std::string_view opacities[] = {"opacity", "shape-image-threshold", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity"};
@@ -274,13 +335,13 @@ std::optional<Value> ComputedStyle::Matched(PropertyId property, const Value& sp
   }
   // (A length alone is given as one: what stands on it, an em of the font's size, reads the number.)
   if (match.normalized.size() == 1 && match.normalized[0].kind == css::ComponentValue::Kind::Token && match.normalized[0].token.type == css::Token::Type::Dimension && match.normalized[0].token.value == "px") {
-    return Pixels(match.normalized[0].token.number);
+    return keep(Pixels(match.normalized[0].token.number));
   }
   Value out;
   out.kind = Value::Kind::Other;
   if (shadow) out.tokens = std::make_shared<const css::ComponentValues>(css::ParseComponentValues(NormalizeShadows(css::SerializeValue(match.normalized), name == "text-shadow" ? 3 : 4, context.currentColor)));
   else out.tokens = std::make_shared<const css::ComponentValues>(std::move(match.normalized));
-  return out;
+  return keep(out);
 }
 
 namespace {
@@ -300,27 +361,36 @@ bool TakesFromParent(PropertyId property, const Value& value) {
 
 }  // namespace
 
-ComputedStyle::ComputedStyle(std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, Environment environment, std::vector<Animated> animated)
-    : animated_(std::move(animated)), environment_(environment), winners_(std::move(winners)), custom_(std::move(custom)), parent_(std::move(parent)) {
-  containerCustom_ = (parent_ && parent_->containerCustom_) || std::any_of(custom_.begin(), custom_.end(), [](const CustomDeclared& each) { return UsesContainerUnits(*each.tokens); });
+void Winners::Find() {
+  for (const Won& won : list) {
+    const Value& value = won.declared->value;
+    containerUnits = containerUnits || UsesContainerUnits(value);
+    viewportUnits = viewportUnits || UsesViewportUnits(value);
+    pending = pending || value.kind == Value::Kind::Pending;
+    asksParent = asksParent || TakesFromParent(won.property, value);
+    logical = logical || FactsOf().logical[won.property] != 0;
+  }
+  for (const CustomDeclared& each : custom) {
+    customContainer = customContainer || UsesContainerUnits(*each.tokens);
+    customViewport = customViewport || UsesViewportUnits(*each.tokens);
+  }
+}
+
+ComputedStyle::ComputedStyle(std::shared_ptr<const style::Winners> winners, std::shared_ptr<const ComputedStyle> parent, std::shared_ptr<const Environment> environment, std::vector<Animated> animated)
+    : animated_(std::move(animated)), environment_(std::move(environment)), made_(std::move(winners)), parent_(std::move(parent)) {
+  containerCustom_ = (parent_ && parent_->containerCustom_) || made_->customContainer;
   // (One own custom with such a unit, or a var() under one that may bring it in, or the unit written out.)
-  contained_ = std::any_of(winners_.begin(), winners_.end(), [&](const Won& won) {
-    return UsesContainerUnits(won.declared.value) || (containerCustom_ && won.declared.value.kind == Value::Kind::Pending);
-  });
-  viewportCustom_ = (parent_ && parent_->viewportCustom_) || std::any_of(custom_.begin(), custom_.end(), [](const CustomDeclared& each) { return UsesViewportUnits(*each.tokens); });
-  viewported_ = !animated_.empty() || std::any_of(winners_.begin(), winners_.end(), [&](const Won& won) {
-    return UsesViewportUnits(won.declared.value) || (viewportCustom_ && won.declared.value.kind == Value::Kind::Pending);
-  });
-  asksParent_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& won) { return TakesFromParent(won.property, won.declared.value); }) ||
-                std::any_of(animated_.begin(), animated_.end(), [](const Animated& each) { return TakesFromParent(each.property, each.value); });
-  hasLogical_ = std::any_of(winners_.begin(), winners_.end(), [](const Won& w) { return FactsOf().logical[w.property] != 0; });
+  contained_ = made_->containerUnits || (containerCustom_ && made_->pending);
+  viewportCustom_ = (parent_ && parent_->viewportCustom_) || made_->customViewport;
+  viewported_ = !animated_.empty() || made_->viewportUnits || (viewportCustom_ && made_->pending);
+  asksParent_ = made_->asksParent || std::any_of(animated_.begin(), animated_.end(), [](const Animated& each) { return TakesFromParent(each.property, each.value); });
 }
 
 std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& name, std::vector<std::string>& visiting, bool& unknown) const {
   const css::RegisteredProperty* registration = nullptr;
-  if (environment_.registered) {
-    const auto found = environment_.registered->find(name);
-    if (found != environment_.registered->end()) registration = &found->second;
+  if (environment_->registered) {
+    const auto found = environment_->registered->find(name);
+    if (found != environment_->registered->end()) registration = &found->second;
   }
   const bool inherits = !registration || registration->inherits;  // (one that is not registered always does)
   const auto initial = [&]() -> std::optional<css::ComponentValues> {
@@ -333,8 +403,9 @@ std::optional<css::ComponentValues> ComputedStyle::Custom(const std::string& nam
     std::vector<std::string> theirs;
     return parent_ ? parent_->Custom(name, theirs, unknown) : initial();
   };
-  const auto at = std::lower_bound(custom_.begin(), custom_.end(), name, [](const CustomDeclared& c, const std::string& n) { return c.name < n; });
-  if (at == custom_.end() || at->name != name) return inherits ? above() : initial();
+  const std::vector<CustomDeclared>& customs = made_->custom;
+  const auto at = std::lower_bound(customs.begin(), customs.end(), name, [](const CustomDeclared& c, const std::string& n) { return c.name < n; });
+  if (at == customs.end() || at->name != name) return inherits ? above() : initial();
   const css::ComponentValues& tokens = *at->tokens;
   if (css::IsCssWideKeyword(tokens)) {
     const std::string word = Lowered(css::Serialize(css::Trimmed(tokens)));
@@ -393,7 +464,7 @@ std::optional<css::ComponentValues> ComputedStyle::Substitute(const css::Compone
       out.push_back(value);
       continue;
     }
-    std::string function = value.kind == Kind::Function ? value.name : std::string();
+    std::string function = value.kind == Kind::Function ? value.name.str() : std::string();
     for (char& c : function) {
       if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
     }
@@ -486,23 +557,24 @@ std::optional<Value> ComputedStyle::Initial(PropertyId property) const {
 }
 
 const Won* ComputedStyle::Find(PropertyId property) const {
-  const auto at = std::lower_bound(winners_.begin(), winners_.end(), property, [](const Won& w, PropertyId p) { return w.property < p; });
-  return at != winners_.end() && at->property == property ? &*at : nullptr;
+  const std::vector<Won>& winners = made_->list;
+  const auto at = std::lower_bound(winners.begin(), winners.end(), property, [](const Won& w, PropertyId p) { return w.property < p; });
+  return at != winners.end() && at->property == property ? &*at : nullptr;
 }
 
 // What is declared for a property: what the cascade gave it, or a logical property that is this one here and beat that.
 const Declared* ComputedStyle::Winner(PropertyId property) const {
   const Won* winner = Find(property);
-  if (hasLogical_ && FactsOf().counterpart[property]) {
+  if (made_->logical && FactsOf().counterpart[property]) {
     const std::optional<css::WritingContext> writing = Writing();
     if (writing) {
       for (const std::string& logical : css::LogicalsOf(Definition(property).name, *writing)) {
         const Won* candidate = Find(PropertyIdOf(logical));
-        if (candidate && (!winner || candidate->precedence.Beats(winner->precedence))) winner = candidate;
+        if (candidate && (!winner || candidate->rank > winner->rank)) winner = candidate;
       }
     }
   }
-  return winner ? &winner->declared : nullptr;
+  return winner ? winner->declared : nullptr;
 }
 
 std::optional<css::WritingContext> ComputedStyle::Writing() const {
@@ -519,7 +591,7 @@ std::shared_ptr<const ComputedStyle> ComputedStyle::Still(const std::shared_ptr<
   if (self->still_) return self->still_;
   const std::shared_ptr<const ComputedStyle> above = Still(self->parent_);
   if (above == self->parent_ && self->animated_.empty()) return self;
-  self->still_ = std::make_shared<const ComputedStyle>(self->winners_, self->custom_, above, self->environment_);
+  self->still_ = std::make_shared<const ComputedStyle>(self->made_, above, self->environment_);
   return self->still_;
 }
 
@@ -537,14 +609,14 @@ bool ComputedStyle::Shareable() const {
     return uses.other;
   };
   bool good = !parent_ || parent_->Shareable();
-  for (const Won& won : winners_) {
-    const Value& value = won.declared.value;
+  for (const Won& won : made_->list) {
+    const Value& value = won.declared->value;
     if (!good) break;
     if (value.kind == Value::Kind::Dimension) good = value.unit == Unit::Px || value.unit == Unit::Em || value.unit == Unit::Rem || value.unit == Unit::S || value.unit == Unit::Ms || value.unit == Unit::Deg;
     else if (value.tokens) good = !asks(*value.tokens);
     if (good) good = !UsesContainerUnits(value);
   }
-  for (const CustomDeclared& each : custom_) {
+  for (const CustomDeclared& each : made_->custom) {
     if (good) good = !asks(*each.tokens);
   }
   shareable_ = good;
@@ -558,9 +630,9 @@ std::optional<std::string> ComputedStyle::CustomText(const std::string& name) co
   if (unknown) return std::nullopt;
   if (!value) return std::string();
   // (One of a registered syntax is written as a value is; another as its tokens were.)
-  if (environment_.registered) {
-    const auto found = environment_.registered->find(name);
-    if (found != environment_.registered->end() && !found->second.universal()) return css::SerializeValue(css::Trimmed(*value));
+  if (environment_->registered) {
+    const auto found = environment_->registered->find(name);
+    if (found != environment_->registered->end() && !found->second.universal()) return css::SerializeValue(css::Trimmed(*value));
   }
   return css::Serialize(css::Trimmed(*value));
 }
@@ -603,7 +675,7 @@ std::optional<Value> ComputedStyle::Work(PropertyId property) const {
     const PropertyId physical = PropertyIdOf(css::PhysicalOf(definition.name, *writing));
     return physical == kNoProperty ? std::nullopt : Get(physical);
   }
-  if (hasLogical_ && FactsOf().counterpart[property] && !Writing()) return std::nullopt;
+  if (made_->logical && FactsOf().counterpart[property] && !Writing()) return std::nullopt;
   const Declared* declared = Winner(property);
   Declared moving;
   const auto animated = std::lower_bound(animated_.begin(), animated_.end(), property, [](const Animated& a, PropertyId p) { return a.property < p; });
@@ -620,15 +692,34 @@ std::optional<Value> ComputedStyle::Work(PropertyId property) const {
       bool unknown = false;
       std::optional<css::ComponentValues> substituted = Substitute(*specified.tokens, visiting, unknown);
       if (unknown) return std::nullopt;
-      if (substituted && declared->shorthand != kNoProperty) {
-        // (The shorthand is read once its variables are in, and this longhand taken from what it comes to.)
-        std::vector<css::Longhand> longhands;
-        css::ExpandDeclaration(Definition(declared->shorthand).name, css::SerializeValue(*substituted), longhands);
-        const auto mine = std::find_if(longhands.begin(), longhands.end(), [&](const css::Longhand& l) { return l.name == Definition(declared->property).name; });
-        if (mine == longhands.end()) substituted.reset();
-        else substituted = css::ParseComponentValues(mine->value);
+      specified = Value();
+      if (substituted) {
+        // (A value once the variables are in is read once for each text it comes to: elements of a kind come to the same, and a shorthand was expanded and read
+        // again for each longhand of it on each of them.)
+        static std::unordered_map<std::string, Value> read;
+        static std::string key;
+        key.clear();
+        Put(key, property);
+        Put(key, declared->shorthand);
+        const std::string text = css::SerializeValue(*substituted);
+        key.append(text);
+        if (const auto found = read.find(key); found != read.end()) {
+          specified = found->second;
+        } else {
+          const std::string mine = key;
+          if (declared->shorthand != kNoProperty) {
+            // (The shorthand is read once its variables are in, and this longhand taken from what it comes to.)
+            std::vector<css::Longhand> longhands;
+            css::ExpandDeclaration(Definition(declared->shorthand).name, text, longhands);
+            const auto longhand = std::find_if(longhands.begin(), longhands.end(), [&](const css::Longhand& l) { return l.name == Definition(declared->property).name; });
+            if (longhand != longhands.end()) specified = ParseValue(property, css::ParseComponentValues(longhand->value));
+          } else {
+            specified = ParseValue(property, *substituted);
+          }
+          if (read.size() >= 8192) read.clear();
+          read.emplace(mine, specified);
+        }
       }
-      specified = substituted ? ParseValue(property, *substituted) : Value();
       // (Not a value of the property once the variables are in: it is as if it were not declared.)
       if (!specified.Valid()) declared = nullptr;
       else if (specified.kind == Value::Kind::Pending) return std::nullopt;
@@ -647,10 +738,10 @@ std::optional<std::string> ComputedStyle::UsedScheme() const {
   const std::optional<Value> value = Get(property);
   if (!value) return std::nullopt;
   std::string supported = value->Text();
-  if (supported.empty() || supported == "normal") supported = environment_.metaScheme;
+  if (supported.empty() || supported == "normal") supported = environment_->metaScheme;
   const std::string words = " " + supported + " ";
   const bool dark = Contains(words, " dark "), light = Contains(words, " light ");
-  return std::string(dark && (!light || environment_.prefersDark) ? "dark" : "light");
+  return std::string(dark && (!light || environment_->prefersDark) ? "dark" : "light");
 }
 
 std::optional<Value> ComputedStyle::ColorValue(PropertyId property, const Value& specified) const {
@@ -668,13 +759,23 @@ std::optional<Value> ComputedStyle::ColorValue(PropertyId property, const Value&
     if (property == color && !parent_) return ColorValue(property, Word("canvastext"));
     return own;
   }
+  // (A color as it is written and the scheme settle what it comes to: the tokens of it, over a kilobyte for an rgb(), are one for every style that has it, and it
+  // is parsed once.)
+  static std::unordered_map<std::string, std::shared_ptr<const css::ComponentValues>> colors;
+  const std::string key = *scheme + '\x1f' + text;
+  Value out;
+  out.kind = Value::Kind::Other;
+  if (const auto found = colors.find(key); found != colors.end()) {
+    out.tokens = found->second;
+    return out;
+  }
   const css::ComponentValues values = css::ParseComponentValues(text);
   if (values.empty()) return std::nullopt;
   const std::optional<css::ComponentValue> computed = css::ComputeColor(values[0], current, *scheme);
   if (!computed) return std::nullopt;
-  Value out;
-  out.kind = Value::Kind::Other;
   out.tokens = std::make_shared<const css::ComponentValues>(css::ComponentValues{*computed});
+  if (colors.size() >= 4096) colors.clear();
+  colors.emplace(key, out.tokens);
   return out;
 }
 
@@ -683,7 +784,7 @@ std::optional<Value> ComputedStyle::Computed(PropertyId property, const Value& s
   const std::string_view name = definition.name;
   const bool fontSize = property == FontSizeProperty();
   // The legend of a fieldset is blockified (https://html.spec.whatwg.org/multipage/rendering.html#fieldset-and-legend).
-  if (name == "display" && environment_.legend && specified.kind == Value::Kind::Keyword) {
+  if (name == "display" && environment_->legend && specified.kind == Value::Kind::Keyword) {
     const std::string& word = KeywordText(specified.keyword);
     if (word == "inline") return Word("block");
     if (word == "inline-block") return Word("flow-root");

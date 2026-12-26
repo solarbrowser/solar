@@ -717,7 +717,7 @@ class Builder {
   bool ContentText(const BoxStyle& style, dom::Element* element, std::string& out) {
     if (style.content == "normal" || style.content == "none" || style.content.empty()) return false;
     if (style.content.find("counter") != std::string::npos || style.content.find("quote") != std::string::npos) ++volatileEvents_;
-    const solar::css::ComponentValues values = solar::css::ParseComponentValues(style.content);
+    const solar::css::ComponentValues values = solar::css::ParseComponentValues(style.content.str());
     for (const solar::css::ComponentValue& v : values) {
       if (v.IsWhitespace()) continue;
       if (v.IsToken(solar::css::Token::Type::String)) { out += v.token.value; continue; }
@@ -770,7 +770,7 @@ class Builder {
     std::vector<std::string> pairs;
     if (style.quotes == "none") return pairs;
     if (style.quotes != "auto" && !style.quotes.empty()) {
-      for (const solar::css::ComponentValue& v : solar::css::ParseComponentValues(style.quotes)) if (v.IsToken(solar::css::Token::Type::String)) pairs.push_back(v.token.value);
+      for (const solar::css::ComponentValue& v : solar::css::ParseComponentValues(style.quotes.str())) if (v.IsToken(solar::css::Token::Type::String)) pairs.push_back(v.token.value);
       if (pairs.size() >= 2) return pairs;
     }
     return {"\xE2\x80\x9C", "\xE2\x80\x9D", "\xE2\x80\x98", "\xE2\x80\x99"};
@@ -1292,11 +1292,11 @@ class Builder {
   // The children of a flex or grid container are its items: each element, and each run of text as an anonymous one.
   // The base and the annotations of a ruby, in the order of its columns: a base, then what is over it and under it.
   void NormalizeRuby(Box& ruby) {
-    std::vector<std::unique_ptr<Box>> old = std::move(ruby.children);
+    ThinVector<std::unique_ptr<Box>> old = std::move(ruby.children);
     ruby.children.clear();
     struct Column {
       std::unique_ptr<Box> base;
-      std::vector<std::unique_ptr<Box>> annotations;
+      ThinVector<std::unique_ptr<Box>> annotations;
     };
     std::vector<Column> columns;
     const auto block = [&](std::unique_ptr<Box> box, int role) {
@@ -1319,7 +1319,7 @@ class Builder {
       box->W().rubyRole = static_cast<uint8_t>(role);
       return box;
     };
-    std::vector<std::unique_ptr<Box>> pending;
+    ThinVector<std::unique_ptr<Box>> pending;
     int containers = 0;
     bool lastUnder = false;
     const auto flush = [&] {
@@ -1376,7 +1376,7 @@ class Builder {
           lastUnder = under;
           ++containers;
           size_t j = 0;
-          std::vector<std::unique_ptr<Box>> notes = std::move(child->children);
+          ThinVector<std::unique_ptr<Box>> notes = std::move(child->children);
           for (auto& n : notes) {
             if (n->style->display != Display::RubyText) continue;
             n->parent = nullptr;
@@ -1402,9 +1402,9 @@ class Builder {
   }
 
   void NormalizeItems(Box& container) {
-    std::vector<std::unique_ptr<Box>> old = std::move(container.children);
+    ThinVector<std::unique_ptr<Box>> old = std::move(container.children);
     container.children.clear();
-    std::vector<std::unique_ptr<Box>> run;
+    ThinVector<std::unique_ptr<Box>> run;
     const auto flushRun = [&] {
       bool significant = false;
       for (auto& r : run) if (!OnlyCollapsibleSpace(*r)) significant = true;
@@ -1511,7 +1511,7 @@ class Builder {
 
   // Children that are not cells become the contents of cells; each run of them one cell.
   void WrapInCells(Box& row) {
-    std::vector<std::unique_ptr<Box>> old = std::move(row.children);
+    ThinVector<std::unique_ptr<Box>> old = std::move(row.children);
     row.children.clear();
     std::unique_ptr<Box> cell;
     const auto flush = [&] {
@@ -1542,7 +1542,7 @@ class Builder {
   }
 
   void WrapInRows(Box& group) {
-    std::vector<std::unique_ptr<Box>> old = std::move(group.children);
+    ThinVector<std::unique_ptr<Box>> old = std::move(group.children);
     group.children.clear();
     std::unique_ptr<Box> row;
     const auto flush = [&] {
@@ -1569,7 +1569,7 @@ class Builder {
   }
 
   void NormalizeTable(Box& table) {
-    std::vector<std::unique_ptr<Box>> old = std::move(table.children);
+    ThinVector<std::unique_ptr<Box>> old = std::move(table.children);
     table.children.clear();
     std::unique_ptr<Box> row;
     const auto flush = [&] {
@@ -1640,10 +1640,10 @@ class Builder {
       default: break;
     }
     // Children first, as an inline in a block may itself need work.
-    std::vector<std::unique_ptr<Box>> old = std::move(container.children);
+    ThinVector<std::unique_ptr<Box>> old = std::move(container.children);
     container.children.clear();
-    std::vector<std::unique_ptr<Box>> run;
-    std::vector<std::unique_ptr<Box>> output;
+    ThinVector<std::unique_ptr<Box>> run;
+    ThinVector<std::unique_ptr<Box>> output;
     bool anyBlock = false;
     for (auto& child : old) {
       if (!child->inlineLevel && !child->IsOutOfFlow()) anyBlock = true;
@@ -1783,7 +1783,7 @@ class Grafting {
     if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == static_cast<uint32_t>(serial_)) return false;
     // (A box that depends on more than its nodes — a counter, what a replaced element holds — is compared like any other: the one that was made anew was made with those there are now.)
     if (made.R().firstLineStyle || before.R().firstLineStyle || !before.R().firstLineEdits.empty() || before.R().anchoredStyle) return false;
-    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.textOffset != before.textOffset || made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole ||
+    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.R().textOffset != before.R().textOffset || made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole ||
         made.outsideMarker != before.outsideMarker || made.R().defaultSize != before.R().defaultSize || made.formControl != before.formControl) return false;
     if (made.R().naturalWidth != before.R().naturalWidth || made.R().naturalHeight != before.R().naturalHeight || made.R().naturalRatio != before.R().naturalRatio || made.R().emptyWidth != before.R().emptyWidth ||
         made.R().emptyHeight != before.R().emptyHeight || made.R().controlAscent != before.R().controlAscent || made.R().attrWidth != before.R().attrWidth || made.R().attrHeight != before.R().attrHeight) return false;

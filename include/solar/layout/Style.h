@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "solar/dom/Node.h"
+#include "solar/layout/ThinString.h"
 
 // The computed style of an element as layout reads it: the values parsed out of the text getComputedStyle gives, in the types the
 // algorithms want (lengths in px, keywords as enums).
@@ -158,17 +159,17 @@ struct BoxStyle {
   bool rubyAlternate = false;  // ruby-position: alternate (the annotation containers of a ruby go over and under in turn)
   bool rubyStart = false;   // ruby-align: start (else the annotation and the base are centered in their column)
   int lineBreak = 0;  // line-break: 0 auto/normal, 1 loose, 2 strict, 3 anywhere
-  std::string lang;   // the language of the element (the nearest lang attribute), lowercase
+  ThinString lang;   // the language of the element (the nearest lang attribute), lowercase
   WordBreak wordBreak = WordBreak::Normal;
   int tabSize = 8;
-  std::string color = "rgb(0, 0, 0)";
-  std::string backgroundColor = "rgba(0, 0, 0, 0)";
+  ThinString color = "rgb(0, 0, 0)";
+  ThinString backgroundColor = "rgba(0, 0, 0, 0)";
   bool backgroundImageNone = true, maskImageNone = true;  // (the painter skips reading the background and mask layers of the many boxes that have none)
   // Whether something may be declared for the corners, the box's shadow or its outline (false: they are their initial values, which the painter need not read).
   bool maybeRadius = false, maybeBoxShadow = false, maybeOutline = false;
-  std::string fontFamily;
-  std::string zIndex = "auto";
-  std::string content = "normal";
+  ThinString fontFamily;
+  ThinString zIndex = "auto";
+  ThinString content = "normal";
   // Containment (css-contain): layout and paint containment make a box its own formatting context; size containment lets its contents count for
   // nothing in the sizes it asks for. content-visibility: hidden skips the contents altogether.
   bool sidewaysText = false;  // text-orientation: sideways (vertical text with the alphabetic baseline; otherwise the central one)
@@ -187,7 +188,7 @@ struct BoxStyle {
   bool stackingContext = false;
   double opacity = 1;
   bool filtered = false;  // `filter` is not none
-  std::string clipPath;   // the computed `clip-path` (empty or none: no clip)
+  ThinString clipPath;   // the computed `clip-path` (empty or none: no clip)
   bool pointerEventsNone = false;
 
   // Flexible boxes (css-flexbox) and box alignment (css-align).
@@ -200,14 +201,14 @@ struct BoxStyle {
   Align justifyContent, alignItems, alignSelf, alignContent, justifyItems, justifySelf;
   // Anchor positioning (css-anchor-position): the names it takes, the default anchor, the area, the fallbacks, as text.
   std::vector<std::string> anchorNames;
-  std::string positionAnchor = "normal", positionArea = "none", positionTryFallbacks = "none", positionTryOrder = "normal", positionVisibility = "anchor-visible";
+  ThinString positionAnchor = "normal", positionArea = "none", positionTryFallbacks = "none", positionTryOrder = "normal", positionVisibility = "anchor-visible";
   std::vector<std::string> anchorScope;
   // Transforms (css-transforms): the computed values as text.
-  std::string transform = "none", transformOrigin, translate = "none", rotate = "none", scale = "none", perspective = "none", perspectiveOrigin;
+  ThinString transform = "none", transformOrigin, translate = "none", rotate = "none", scale = "none", perspective = "none", perspectiveOrigin;
   bool preserve3d = false;
 
   // Counters and lists.
-  std::string counterReset, counterIncrement, counterSet, listStyleType, quotes;
+  ThinString counterReset, counterIncrement, counterSet, listStyleType, quotes;
   bool listStyleInside = false;
 
   // Tables.
@@ -217,12 +218,12 @@ struct BoxStyle {
   double borderWidthRaw[4] = {0, 0, 0, 0};
 
   // Grid (css-grid): the computed values as text, read where the grid is laid out.
-  std::string gridTemplateColumns, gridTemplateRows, gridTemplateAreas, gridAutoFlow, gridAutoColumns, gridAutoRows;
+  ThinString gridTemplateColumns, gridTemplateRows, gridTemplateAreas, gridAutoFlow, gridAutoColumns, gridAutoRows;
   // Grid lanes: a grid whose items are packed into the lanes of one axis (display: grid-lanes).
   bool gridLanes = false;
-  std::string gridLanesDirection = "normal", flowTolerance = "normal";
+  ThinString gridLanesDirection = "normal", flowTolerance = "normal";
   bool gridLanesDense = false;
-  std::string gridColumnStart, gridColumnEnd, gridRowStart, gridRowEnd;
+  ThinString gridColumnStart, gridColumnEnd, gridRowStart, gridRowEnd;
   Length rowGap, columnGap;  // Auto: normal (0 in flex, the default in grid)
   // Multiple columns (css-multicol) and fragmentation (css-break).
   int columnCount = 0;        // 0: auto

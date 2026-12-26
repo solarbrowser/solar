@@ -21,11 +21,11 @@ namespace solar::css {
 // A preserved token, a function (`name`, with its arguments in `children`) or a simple block (`open` is the token
 // that opens it, `children` what is in it).
 struct ComponentValue {
-  enum class Kind { Token, Function, Block };
+  enum class Kind : uint8_t { Token, Function, Block };
   Kind kind = Kind::Token;
-  Token token;
-  std::string name;
   Token::Type open = Token::Type::LeftBrace;
+  Token token;
+  RareString name;
   std::vector<ComponentValue> children;
 
   bool IsToken(Token::Type type) const { return kind == Kind::Token && token.type == type; }

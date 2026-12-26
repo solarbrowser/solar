@@ -5,6 +5,7 @@
  */
 
 #include "solar/gui/Services.h"
+#include "solar/gui/FilterPages.h"
 
 #include <atomic>
 #include <cctype>
@@ -206,6 +207,7 @@ const net::ContentFilter& Filter() {
     net::ContentFilter f;
     for (const char* const* piece = web::kScriptFilterLists; *piece; ++piece) f.AddList(*piece);
     f.Finish();
+    ReleaseFilterLists();  // (the rules are copies)
     return f;
   }();
   return filter;

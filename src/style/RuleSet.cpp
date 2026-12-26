@@ -114,6 +114,37 @@ RuleSet::Update RuleSet::Refresh(const std::vector<css::CssStyleSheet*>& sheets,
   return Update::Changed;
 }
 
+bool RuleSet::Append(const std::vector<css::CssStyleSheet*>& more, const css::MediaEnvironment& media) {
+  if (layered_ || matching_) return false;
+  const auto takes = [&](const css::CssStyleSheet* sheet) {
+    return !sheet->disabled && css::MediaListMatches(sheet->media ? sheet->media->queries : std::vector<std::string>(), media);
+  };
+  media_ = &media;
+  Layers layers;
+  {
+    // (The first pass only notes the layers' names; what it makes of groups and keyframes is put back.)
+    const size_t groups = groups_.size();
+    for (const css::CssStyleSheet* sheet : more) {
+      if (takes(sheet)) Walk(sheet->rules, Place{unlayered_}, layers);
+    }
+    groups_.erase(groups_.begin() + static_cast<std::ptrdiff_t>(groups), groups_.end());
+  }
+  if (!layers.ranks.empty()) {
+    media_ = nullptr;
+    return false;
+  }
+  layers.naming = false;
+  // (The engine holds the signature there was, to say what changed.)
+  signature_ = std::make_shared<std::vector<Entry>>(*signature_);
+  static uint64_t appended = 0;
+  serial_ = (1ull << 62) + ++appended;
+  for (const css::CssStyleSheet* sheet : more) {
+    if (takes(sheet)) Walk(sheet->rules, Place{unlayered_}, layers);
+  }
+  media_ = nullptr;
+  return true;
+}
+
 void RuleSet::Truncate(uint32_t rules) {
   const auto selectors = static_cast<uint32_t>(std::partition_point(selectors_.begin(), selectors_.end(), [&](const Selector& s) { return s.rule < rules; }) - selectors_.begin());
   selectors_.erase(selectors_.begin() + selectors, selectors_.end());
@@ -158,6 +189,7 @@ void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::Me
   };
   media_ = &media;
   walk();
+  layered_ = !layers.ranks.empty();
   layers.Rank();
   groups_.clear();
   seen_ = 0;
@@ -556,7 +588,10 @@ void RuleSet::Match(const dom::Element* element, const css::MatchContext& contex
       if (rule.starting && !starting) continue;
       if (rule.scope >= 0) notes->other = true;
       else {
-        const bool yes = (!above || selector.compiled->CanMatch(*above)) && selector.compiled->Matches(element, context);
+        // (What the elements above lack is a matter of their names and attributes: it is so for all that are alike, and nothing to note. A page with a rule
+        // .cN:hover > b for each of a thousand N had a thousand notes of each b, sixteen kilobytes of each kind of element kept.)
+        if (above && !selector.compiled->CanMatch(*above)) continue;
+        const bool yes = selector.compiled->Matches(element, context);
         if (!selector.compiled->Pure()) notes->impure.push_back({at, yes});
         if (yes && holds(rule.container)) matched(selector.rule, selector.specificity, UINT32_MAX);
         continue;

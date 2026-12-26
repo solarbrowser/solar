@@ -310,7 +310,7 @@ struct Grid {
 
   // ---- Explicit grid ----
   void ParseTemplates(double columnsAvailable, double rowsAvailable) {
-    const std::string* texts[2] = {&style.gridTemplateRows, &style.gridTemplateColumns};
+    const std::string* texts[2] = {&style.gridTemplateRows.str(), &style.gridTemplateColumns.str()};
     const double available[2] = {rowsAvailable, columnsAvailable};
     const double gaps[2] = {gap[0], gap[1]};
     for (int axis = 0; axis < 2; ++axis) {
@@ -533,7 +533,7 @@ struct Grid {
   // A subgrid in an axis has the tracks of the grid it is in, for the lines it spans: sizes and names come from there, less its own edges at the two ends.
   bool subgridded[2] = {false, false};
   void ApplySubgrid() {
-    const std::string* texts[2] = {&style.gridTemplateRows, &style.gridTemplateColumns};
+    const std::string* texts[2] = {&style.gridTemplateRows.str(), &style.gridTemplateColumns.str()};
     for (int axis = 0; axis < 2; ++axis) {
       const SubgridTracks& from = container.SubgridRead(axis);
       if (!from.active || from.sizes.empty() || Lower(*texts[axis]).rfind("subgrid", 0) != 0) continue;
@@ -633,8 +633,8 @@ struct Grid {
   // ---- Resolving positions ----
   void ResolveLines(GridItem& it) {
     const BoxStyle& s = *it.box->style;
-    const std::string* starts[2] = {&s.gridRowStart, &s.gridColumnStart};
-    const std::string* ends[2] = {&s.gridRowEnd, &s.gridColumnEnd};
+    const std::string* starts[2] = {&s.gridRowStart.str(), &s.gridColumnStart.str()};
+    const std::string* ends[2] = {&s.gridRowEnd.str(), &s.gridColumnEnd.str()};
     for (int axis = 0; axis < 2; ++axis) {
       LineSpec a = ParseLine(*starts[axis]), b = ParseLine(*ends[axis]);
       it.start[axis] = a;
@@ -846,11 +846,11 @@ struct Grid {
     b.border = {s.border[0], s.border[1], s.border[2], s.border[3]};
     b.padding = {std::max(0.0, s.padding[0].Resolve(cb)), std::max(0.0, s.padding[1].Resolve(cb)), std::max(0.0, s.padding[2].Resolve(cb)), std::max(0.0, s.padding[3].Resolve(cb))};
     Edges margin, autoMargin, border = b.border, padding = b.padding;
-    const double* marginSides[4] = {&margin.top, &margin.right, &margin.bottom, &margin.left};
-    double* autoSides[4] = {&autoMargin.top, &autoMargin.right, &autoMargin.bottom, &autoMargin.left};
+    const Coord* marginSides[4] = {&margin.top, &margin.right, &margin.bottom, &margin.left};
+    Coord* autoSides[4] = {&autoMargin.top, &autoMargin.right, &autoMargin.bottom, &autoMargin.left};
     for (int i = 0; i < 4; ++i) {
       *autoSides[i] = s.margin[i].IsAuto() ? 1 : 0;
-      *const_cast<double*>(marginSides[i]) = s.margin[i].IsAuto() ? 0 : s.margin[i].Resolve(cb);
+      *const_cast<Coord*>(marginSides[i]) = s.margin[i].IsAuto() ? 0 : s.margin[i].Resolve(cb);
     }
     // The edges are those of the item's own frame: the grid's are those of its frame.
     if (b.Mode() != container.Mode()) {
@@ -1062,7 +1062,7 @@ struct Grid {
     }
     if (!Known(inlineSize)) {
       double room = Known(heightBasis) ? std::max(0.0, heightBasis - it.marginStart[0] - it.marginEnd[0] - it.padBorder[0]) : kInf;
-      inlineSize = std::min(std::max(b.minContent, room), b.maxContent);
+      inlineSize = std::min(std::max(double(b.minContent), room), double(b.maxContent));
     }
     lc.forceWidth = kNaN;
     lc.forceHeight = inlineSize;
@@ -1854,11 +1854,11 @@ void LayoutGridLanes(LayoutContext& lc, Box& container, double contentWidth, dou
       slot.flowSize = size;
       slot.flowStart = slot.marginStart + it.marginStart[F] + shift;
       if (L == 1) {
-        b.x = originX + slot.across + b.shiftX;
-        b.y = originY + slot.flowStart + b.shiftY;
+        b.x = originX + slot.across + b.ShiftX();
+        b.y = originY + slot.flowStart + b.ShiftY();
       } else {
-        b.y = originY + slot.across + b.shiftY;
-        b.x = originX + slot.flowStart + b.shiftX;
+        b.y = originY + slot.across + b.ShiftY();
+        b.x = originX + slot.flowStart + b.ShiftX();
       }
     }
   }
@@ -1902,11 +1902,11 @@ void LayoutGridLanes(LayoutContext& lc, Box& container, double contentWidth, dou
   }
   if (first) {
     Box* b = first->item->box;
-    container.firstBaseline = b->y - b->shiftY - originY + (b->firstBaseline >= 0 ? b->firstBaseline : b->height) + originY;
+    container.firstBaseline = b->y - b->ShiftY() - originY + (b->firstBaseline >= 0 ? b->firstBaseline : b->height) + originY;
   }
   if (last) {
     Box* b = last->item->box;
-    container.baseline = b->y - b->shiftY - originY + (b->baseline >= 0 ? b->baseline : b->height) + originY;
+    container.baseline = b->y - b->ShiftY() - originY + (b->baseline >= 0 ? b->baseline : b->height) + originY;
   }
 }
 
@@ -2063,7 +2063,7 @@ void LayoutGrid(LayoutContext& lc, Box& container, double contentWidth, double h
     }
     // A grid container that is a subgrid takes the tracks it spans.
     if (IsGridDisplay(st.display)) {
-      const std::string* texts[2] = {&st.gridTemplateRows, &st.gridTemplateColumns};
+      const std::string* texts[2] = {&st.gridTemplateRows.str(), &st.gridTemplateColumns.str()};
       for (int a = 0; a < 2; ++a) {
         if (Lower(*texts[a]).rfind("subgrid", 0) != 0) continue;
         SubgridTracks& sub = b.Subgrid(a);
@@ -2150,17 +2150,17 @@ void LayoutGrid(LayoutContext& lc, Box& container, double contentWidth, double h
     b.margin.bottom = it.marginEnd[0];
     b.margin.left = it.marginStart[1];
     b.margin.right = it.marginEnd[1];
-    b.x = originX + areaX + offsets[1] + b.shiftX;
-    b.y = originY + areaY + offsets[0] + b.shiftY;
+    b.x = originX + areaX + offsets[1] + b.ShiftX();
+    b.y = originY + areaY + offsets[0] + b.ShiftY();
     // (The first item in grid order, which runs along the rows, is the one in the first column of the row; the last is the one in the last column.)
     // (An item without a baseline has the one its border box gives: its bottom edge.)
     if (it.pos[0] == 0 && it.pos[1] < firstColumn) {
       firstColumn = it.pos[1];
-      firstBaseline = b.y - b.shiftY - originY + (b.firstBaseline >= 0 ? b.firstBaseline : b.height);
+      firstBaseline = b.y - b.ShiftY() - originY + (b.firstBaseline >= 0 ? b.firstBaseline : b.height);
     }
     if (it.pos[0] + it.span[0] == static_cast<int>(grid.tracks[0].size()) && it.pos[1] >= lastColumn) {
       lastColumn = it.pos[1];
-      lastBaseline = b.y - b.shiftY - originY + (b.baseline >= 0 ? b.baseline : b.height);
+      lastBaseline = b.y - b.ShiftY() - originY + (b.baseline >= 0 ? b.baseline : b.height);
     }
   }
   // The baselines of the container: those of the items that line up in the first row (and in the last), where they line up; else those of the first item in the first row (the last in the last).
@@ -2199,8 +2199,8 @@ void LayoutGrid(LayoutContext& lc, Box& container, double contentWidth, double h
 bool GridAreaOf(const Box& grid, const BoxStyle& absStyle, double paddingWidth, double paddingHeight, Rect& out) {
   if (!grid.R().gridLines) return false;
   const GridLines& g = *grid.R().gridLines;
-  const std::string* starts[2] = {&absStyle.gridRowStart, &absStyle.gridColumnStart};
-  const std::string* ends[2] = {&absStyle.gridRowEnd, &absStyle.gridColumnEnd};
+  const std::string* starts[2] = {&absStyle.gridRowStart.str(), &absStyle.gridColumnStart.str()};
+  const std::string* ends[2] = {&absStyle.gridRowEnd.str(), &absStyle.gridColumnEnd.str()};
   double edges[2][2];  // [axis][start, end]
   for (int axis = 0; axis < 2; ++axis) {
     const LineSpec a = ParseLine(*starts[axis]), b = ParseLine(*ends[axis]);

@@ -203,7 +203,24 @@ bool CssDeclarations::Apply(const std::string& name, const std::string& text, bo
 }
 
 const style::Block& DeclarationItems::Compiled() const {
-  if (!compiled_) compiled_ = style::Compile(vec());
+  if (compiled_) return *compiled_;
+  if (!pending_) {
+    compiled_ = style::Compile(items_);
+    return *compiled_;
+  }
+  // (A block that is text is read, compiled and kept as text again: the entries, a hundred bytes and more each, are for script, and what is matched by an element
+  // had them made and kept beside the compiled block that is all style reads.)
+  const std::string text = *pending_;
+  const uint8_t flags = flags_;
+  const uint32_t generation = generation_;
+  Force();
+  std::shared_ptr<const style::Block> block = style::Compile(items_);
+  Vec().swap(items_);
+  pending_ = std::make_unique<std::string>(text);
+  DeclarationItems& self = const_cast<DeclarationItems&>(*this);
+  self.flags_ = flags;
+  self.generation_ = generation;
+  compiled_ = std::move(block);
   return *compiled_;
 }
 
@@ -580,7 +597,7 @@ std::string SerializeContainerGroup(const ComponentValue& v) {
       space = false;
       inner += c;
     }
-    return (name == "style" || name == "scroll-state" ? name : v.name) + "(" + inner + ")";
+    return (name == "style" || name == "scroll-state" ? name : v.name.str()) + "(" + inner + ")";
   }
   return SerializeConditionGroup(v);
 }
@@ -1502,6 +1519,7 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
     rule = NewRule(ctx, RuleKind::Property);
     rule->ExtrasMut().name = prelude[0].token.value;
     rule->registered = std::make_unique<RegisteredProperty>(*registration);
+    NotePropertyRule();
     CssDeclarations* declarations = NewDeclarations(ctx);
     declarations->parentRule = rule;
     AddOrReplace(declarations->items, {"syntax", SerializeString(*syntaxText), false, "", ""});

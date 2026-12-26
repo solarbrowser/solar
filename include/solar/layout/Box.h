@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -14,6 +16,8 @@
 #include "solar/dom/Node.h"
 #include "solar/font/Face.h"
 #include "solar/layout/Style.h"
+#include "solar/layout/ThinString.h"
+#include "solar/layout/ThinVector.h"
 
 // The box tree (https://www.w3.org/TR/CSS22/visuren.html): what the elements and text of a document come to as boxes, and where layout
 // puts them. Layout reads the DOM only to build this, and works on the tree after.
@@ -25,10 +29,48 @@ struct Rect {
   double Bottom() const { return y + height; }
 };
 
+// A length in px as the box tree keeps it: a float, which is finer than the 1/64 px other engines lay out in, at half the room of a double. Arithmetic is in double;
+// a comparison with a double is at the precision it is kept in. It is rounded down, as other engines do
+// with their fixed point, so that parts that add up to the whole (percentages of a row) never come out wider than it; a value that is a float but for the noise of double arithmetic stays it.
+struct Coord {
+  float v = 0;
+  constexpr Coord() = default;
+  explicit Coord(double d) : v(Down(d)) {}
+  static float Down(double d) {
+    const float f = static_cast<float>(d);
+    return f - d > 1e-9 ? std::nextafter(f, -std::numeric_limits<float>::infinity()) : f;
+  }
+  Coord& operator=(double d) {
+    v = Down(d);
+    return *this;
+  }
+  operator double() const { return v; }
+  Coord& operator+=(double d) { return *this = v + d; }
+  Coord& operator-=(double d) { return *this = v - d; }
+  Coord& operator*=(double d) { return *this = v * d; }
+  Coord& operator/=(double d) { return *this = v / d; }
+  friend bool operator==(const Coord& a, double b) { return a.v == Coord(b).v; }
+  friend bool operator==(const Coord& a, const Coord& b) { return a.v == b.v; }
+  friend bool operator==(const Coord& a, int b) { return a.v == static_cast<float>(b); }
+};
+
+// A rectangle as the lines keep it (see Coord): there is one for each piece of each line of a page.
+struct CoordRect {
+  Coord x, y, width, height;
+  CoordRect() = default;
+  CoordRect(const Rect& r) : x(r.x), y(r.y), width(r.width), height(r.height) {}
+  CoordRect(double x, double y, double width, double height) : x(x), y(y), width(width), height(height) {}
+  operator Rect() const { return {x, y, width, height}; }
+  double Right() const { return static_cast<double>(x) + width; }
+  double Bottom() const { return static_cast<double>(y) + height; }
+};
+
 struct Edges {
-  double top = 0, right = 0, bottom = 0, left = 0;
-  double Horizontal() const { return left + right; }
-  double Vertical() const { return top + bottom; }
+  Coord top, right, bottom, left;
+  Edges() = default;
+  Edges(double t, double r, double b, double l) : top(t), right(r), bottom(b), left(l) {}
+  double Horizontal() const { return static_cast<double>(left) + right; }
+  double Vertical() const { return static_cast<double>(top) + bottom; }
 };
 
 struct Box;
@@ -52,32 +94,32 @@ struct SubgridTracks {
 // A piece of text on a line, shaped.
 struct TextPiece {
   Box* box = nullptr;           // the text box it is of
-  size_t begin = 0, end = 0;    // byte range in the box's processed text
-  double x = 0, width = 0;      // on the line
-  double baselineShift = 0;     // from the line's baseline, up positive
+  uint32_t begin = 0, end = 0;  // byte range in the box's processed text
+  Coord x, width;               // on the line
+  Coord baselineShift;          // from the line's baseline, up positive
+  Coord fontSize{16};
   std::shared_ptr<font::Face> face;
-  double fontSize = 16;
-  std::vector<font::Glyph> glyphs;  // advances in em, clusters relative to `begin`
+  ThinVector<font::Glyph> glyphs;  // advances in em, clusters relative to `begin`
   // The glyphs are of more than one face where the text is (a character the first face does not have is from another): each stretch with its face.
   struct FaceRun {
     std::shared_ptr<font::Face> face;
     size_t begin = 0, end = 0;  // in `glyphs`
   };
-  std::vector<FaceRun> faceRuns;
+  ThinVector<FaceRun> faceRuns;
 };
 
 // Something placed on a line: text, or the edge of an inline box, or an atomic inline.
 struct LineItem {
   enum class Kind { Text, Atomic, OpenBox, CloseBox } kind = Kind::Text;
   Box* box = nullptr;
-  Rect rect;                     // relative to the block container's border box
+  CoordRect rect;                // relative to the block container's border box
   TextPiece text;
 };
 
 struct Line {
   Rect rect;           // relative to the block container's content box origin... (see Box::lines)
   double baseline = 0; // from the line's top
-  std::vector<LineItem> items;
+  ThinVector<LineItem> items;
 };
 
 // What the layout of a ::first-line did to the boxes of a block container, to be undone before it is laid out again.
@@ -97,21 +139,21 @@ struct LayoutMemo {
   bool shrinkToFit = false, keepOwnFrame = false, keepScrollbars = false;
   bool scrollbarForce[2] = {false, false};
   bool collapsedThrough = false;
-  double cbWidth = 0, cbHeight = 0, forceWidth = 0, forceHeight = 0, availOverride = 0, inlineCbHeight = 0, viewportWidth = 0, viewportHeight = 0;
-  double x = 0, y = 0, width = 0, height = 0, ownWidth = 0, ownHeight = 0;
+  Coord cbWidth, cbHeight, forceWidth, forceHeight, availOverride, inlineCbHeight, viewportWidth, viewportHeight;
+  Coord x, y, width, height, ownWidth, ownHeight;
   Edges margin, border, padding, scrollbar;
-  double topPositive = 0, topNegative = 0, bottomPositive = 0, bottomNegative = 0;
-  double staticX = 0, staticY = 0, shiftX = 0, shiftY = 0, baseline = -1, firstBaseline = -1, minContent = -1, maxContent = -1;
-  double ownFirstBaseline = -1, ownLastBaseline = -1;
+  Coord topPositive, topNegative, bottomPositive, bottomNegative;
+  Coord staticX, staticY, shiftX, shiftY, baseline{-1}, firstBaseline{-1}, minContent{-1}, maxContent{-1};
+  Coord ownFirstBaseline{-1}, ownLastBaseline{-1};
 };
 
 // What an absolutely positioned box was placed from, and what placing it made of it: placed from the same again, with nothing in it changed (the box was taken over from the tree
 // before), it is left as it was (see PlaceOneAt).
 struct PlacedMemo {
-  double cbX = 0, cbY = 0, cbWidth = 0, cbHeight = 0;  // (the rectangle, whichever box it is of: a box made again for what changed in it is another box)
+  Coord cbX, cbY, cbWidth, cbHeight;  // (the rectangle, whichever box it is of: a box made again for what changed in it is another box)
   const void* style = nullptr;
-  double staticLeft = 0, staticTop = 0, spL = 0, spR = 0, spT = 0, spB = 0, originX = 0, originY = 0;
-  double viewportWidth = 0, viewportHeight = 0;
+  Coord staticLeft, staticTop, spL, spR, spT, spB, originX, originY;
+  Coord viewportWidth, viewportHeight;
   int inlineSide = 0, blockSide = 0, cbMode = 0, cbDirection = 0;
   bool orthogonal = false;
   LayoutMemo out;  // (its key is not used: only what is given back)
@@ -137,6 +179,12 @@ struct BoxRare {
   std::shared_ptr<GridLines> gridLines;  // a grid container's, once laid out
   Edges scrollbar;               // see Box::Scrollbar
   double stickyX = 0, stickyY = 0;  // see Box::StickyX
+  Coord shiftX, shiftY;          // see Box::ShiftX
+  uint32_t textOffset = 0;       // Text: where the characters are in the node's data, when the node's text is in more than one box
+  struct SubgridStore {
+    SubgridTracks axis[2];
+  };
+  std::unique_ptr<SubgridStore> subgridStore;
 };
 
 struct Box {
@@ -152,11 +200,10 @@ struct Box {
   dom::Node* node = nullptr;  // null for anonymous boxes
   std::shared_ptr<const BoxStyle> style;
   Box* parent = nullptr;
-  std::vector<std::unique_ptr<Box>> children;
+  ThinVector<std::unique_ptr<Box>> children;
 
-  size_t textOffset = 0;      // Text: where the characters are in the node's data, when the node's text is in more than one box
-  std::string text;           // Text: the characters of the node
-  std::string processed;      // Text: after white space and text-transform, as shaped
+  ThinString text;            // Text: the characters of the node
+  ThinString processed;       // Text: after white space and text-transform, as shaped
   // Text: for each byte of `processed` the byte of `text` it came from (one more at the end); empty where each byte came from the same byte of it — nothing was
   // collapsed or taken out, as in most text — which is not kept as four bytes for each of its bytes. Read through SourceByte and SourceCount.
   // (Apart, and made only for such a text: 8 bytes in every box and not 24.)
@@ -167,51 +214,41 @@ struct Box {
 
 
   // The border box in its own frame, before the sizes are turned into the parent's: the frame the contents are placed in.
-  double ownWidth = 0, ownHeight = 0;
+  Coord ownWidth, ownHeight;
   WritingMode Mode() const { return style->writingMode; }
 
   // ---- Layout ----
   // The border box, relative to the parent's border box (for an inline box: its first fragment, relative to the block container).
-  double x = 0, y = 0, width = 0, height = 0;
+  Coord x, y, width, height;
   Edges margin, border, padding;
   // The room scrollbars take, which is part of the padding (and gutters, which are kept whether or not a scrollbar is shown): with the rare fields, as only a box
   // that scrolls or keeps a gutter has any. Scrollbar() to read it, SetScrollbar() to write it.
   const Edges& Scrollbar() const;
   void SetScrollbar(const Edges& edges);
   // Inline boxes: where each piece of it fell, relative to the border box of the block container that holds the lines.
-  std::vector<Rect> fragments;
+  ThinVector<Rect> fragments;
   // Block containers with inline content: the lines, in the container's border box.
-  std::vector<Line> lines;
-  // (Made when a grid sets them: nearly no box is a subgrid, and a pair of them is 130 bytes.)
-  struct SubgridStore {
-    SubgridTracks axis[2];
-  };
-  std::unique_ptr<SubgridStore> subgridStore;
-  SubgridTracks& Subgrid(int axis) {
-    if (!subgridStore) subgridStore = std::make_unique<SubgridStore>();
-    return subgridStore->axis[axis];
-  }
-  const SubgridTracks& SubgridRead(int axis) const {
-    static const SubgridTracks none;
-    return subgridStore ? subgridStore->axis[axis] : none;
-  }
-  void ClearSubgridActive() {
-    if (subgridStore) subgridStore->axis[0].active = subgridStore->axis[1].active = false;
-  }
+  ThinVector<Line> lines;
+  // The tracks a subgrid takes from the grid around it (with the rare fields: nearly no box is a subgrid).
+  SubgridTracks& Subgrid(int axis);
+  const SubgridTracks& SubgridRead(int axis) const;
+  void ClearSubgridActive();
   // Margin collapsing: the margins that go out through the top and bottom of the box as sums of the largest positive and most negative.
-  double topPositive = 0, topNegative = 0, bottomPositive = 0, bottomNegative = 0;
+  Coord topPositive, topNegative, bottomPositive, bottomNegative;
   // Out of flow boxes: where the box would have been, in the border box of its parent (for position: absolute's auto offsets).
-  double staticX = 0, staticY = 0;
-  // position: relative shifts.
-  double shiftX = 0, shiftY = 0;
+  Coord staticX, staticY;
+  // position: relative shifts. With the rare fields: ShiftX(), ShiftY(), SetShift().
+  double ShiftX() const;
+  double ShiftY() const;
+  void SetShift(double x, double y);
   // position: sticky: how far the box is moved from where it is in the flow (it is in x and y already). With the rare fields: StickyX(), StickyY(), SetSticky().
   double StickyX() const;
   double StickyY() const;
   void SetSticky(double x, double y);
   // Baselines of the box (from its top): the last line's, for aligning inline-blocks, and the first's, for flex and grid items; negative if none.
-  double baseline = -1;
-  double firstBaseline = -1;
-  double ownFirstBaseline = -1, ownLastBaseline = -1;  // the baselines in the box's own frame (the others are given up when it is turned into its parent's)
+  Coord baseline{-1};
+  Coord firstBaseline{-1};
+  Coord ownFirstBaseline{-1}, ownLastBaseline{-1};  // the baselines in the box's own frame (the others are given up when it is turned into its parent's)
   // A flex or grid item is its own formatting context whatever its style.
   // Kept from the tree before when nothing in it changed (see Builder): a box whose subtree depends on more than the document's nodes is volatile.
   // The last two ways it was laid out, and which of them the boxes under it are as laid out in now (a box that is asked in two ways in turn by its parent, a flex item that is
@@ -224,6 +261,7 @@ struct Box {
     LayoutMemo first;
     std::unique_ptr<LayoutMemo> second;
     std::unique_ptr<PlacedMemo> placed;  // a box taken out of the flow: how it was placed last
+    uint32_t placedSerial = 0;           // the tree in which it was last placed (see PlacedMemo)
   };
   std::unique_ptr<MemoStore> memoStore;
   LayoutMemo& Memo(int i) {
@@ -258,13 +296,12 @@ struct Box {
   // (The serials of trees are kept in their low 32 bits, in the room after the flags: equal is all that is asked of them.)
   uint32_t reusedIn = 0;  // the build that took it over from the tree before
   uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
-  uint32_t placedSerial = 0;  // the tree in which it was last placed, when it was taken out of the flow (see PlacedMemo)
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
   enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kVertical = 16, kKnown = 128 };
   uint8_t FeaturesBelow() const;
   // Intrinsic widths, cached.
-  double minContent = -1, maxContent = -1;
+  Coord minContent{-1}, maxContent{-1};
 
   // The rare fields: R() to read them (the defaults where the box has none), W() to write them (made on the first write).
   std::unique_ptr<BoxRare> rare;
@@ -291,21 +328,41 @@ struct Box {
   double ContentWidth() const { return width - border.Horizontal() - padding.Horizontal(); }
   double ContentHeight() const { return height - border.Vertical() - padding.Vertical(); }
 };
-// A page has a box for each of tens of thousands of nodes, and the allocator's size classes go 640, 768, 896: a field more can cost a fifth of each.
+// A page has a box for each of tens of thousands of nodes, and the allocator's size classes go 224, 256, 320: a field more can cost a quarter of each.
 inline const Edges& Box::Scrollbar() const { return R().scrollbar; }
 inline void Box::SetScrollbar(const Edges& edges) {
   if (rare || edges.top || edges.right || edges.bottom || edges.left) W().scrollbar = edges;
 }
 inline double Box::StickyX() const { return rare ? rare->stickyX : 0; }
 inline double Box::StickyY() const { return rare ? rare->stickyY : 0; }
+inline double Box::ShiftX() const { return rare ? static_cast<double>(rare->shiftX) : 0; }
+inline double Box::ShiftY() const { return rare ? static_cast<double>(rare->shiftY) : 0; }
+inline void Box::SetShift(double x, double y) {
+  if (rare || x || y) {
+    W().shiftX = x;
+    W().shiftY = y;
+  }
+}
+inline SubgridTracks& Box::Subgrid(int axis) {
+  BoxRare& r = W();
+  if (!r.subgridStore) r.subgridStore = std::make_unique<BoxRare::SubgridStore>();
+  return r.subgridStore->axis[axis];
+}
+inline const SubgridTracks& Box::SubgridRead(int axis) const {
+  static const SubgridTracks none;
+  return rare && rare->subgridStore ? rare->subgridStore->axis[axis] : none;
+}
+inline void Box::ClearSubgridActive() {
+  if (rare && rare->subgridStore) rare->subgridStore->axis[0].active = rare->subgridStore->axis[1].active = false;
+}
 inline void Box::SetSticky(double x, double y) {
   if (rare || x || y) {
     W().stickyX = x;
     W().stickyY = y;
   }
 }
-static_assert(sizeof(Box) <= 512, "Box grew past its size class");
-static_assert(sizeof(Box::MemoStore) <= 384, "the store of the ways a box was laid out grew past its size class");
+static_assert(sizeof(Box) <= 256, "Box grew past its size class");
+static_assert(sizeof(Box::MemoStore) <= 224, "the store of the ways a box was laid out grew past its size class");
 
 // Whether the box is painted as a stacking context: what its style says, and a flex or grid item with a z-index, positioned or not (the style alone does not know it is one).
 inline bool IsStackingContext(const Box& box) {
@@ -327,6 +384,7 @@ struct Tree {
   std::unordered_map<const dom::Node*, std::vector<Box*>> boxesOf;
   double viewportWidth = 800, viewportHeight = 600;
   std::vector<Box*> memoInconsistent;  // the boxes that were left that way in this layout (see Box::memoInconsistent)
+  bool firstLayout = false;            // the document had no tree before this one: what is kept for a layout made again is let go of when this one is done
   bool strictMemo = false;             // a box is left as it was only when the way it was laid out last is the way it is asked now
   bool keepScrollbars = false;  // layout is being repeated for container queries: the scrollbars of the pass before stay
   bool truncated = false;  // made for a first look at a page (see SetPreviewBudget): what comes after the first elements is not in it, and it is made again for anything else

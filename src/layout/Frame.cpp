@@ -93,14 +93,13 @@ void AdaptToParentFrame(Box& box) {
   if (turn) std::swap(box.width, box.height);
   box.x = box.margin.left;
   double px, py, fx, fy;
-  VectorToPhysical(own, box.shiftX, box.shiftY, px, py);
+  VectorToPhysical(own, box.ShiftX(), box.ShiftY(), px, py);
   VectorToFrame(parent, px, py, fx, fy);
-  box.shiftX = fx;
-  box.shiftY = fy;
-  box.topPositive = std::max(0.0, box.margin.top);
-  box.topNegative = std::min(0.0, box.margin.top);
-  box.bottomPositive = std::max(0.0, box.margin.bottom);
-  box.bottomNegative = std::min(0.0, box.margin.bottom);
+  box.SetShift(fx, fy);
+  box.topPositive = std::max(0.0, double(box.margin.top));
+  box.topNegative = std::min(0.0, double(box.margin.top));
+  box.bottomPositive = std::max(0.0, double(box.margin.bottom));
+  box.bottomNegative = std::min(0.0, double(box.margin.bottom));
   box.collapsedThrough = false;
   if (turn) box.baseline = box.firstBaseline = -1;
 }
@@ -125,9 +124,8 @@ void ConvertSelf(Box& b, WritingMode mode, double fw, double fh) {
   b.padding = EdgesToPhysical(mode, b.padding);
   b.SetScrollbar(EdgesToPhysical(mode, b.Scrollbar()));
   double px, py;
-  VectorToPhysical(mode, b.shiftX, b.shiftY, px, py);
-  b.shiftX = px;
-  b.shiftY = py;
+  VectorToPhysical(mode, b.ShiftX(), b.ShiftY(), px, py);
+  b.SetShift(px, py);
   Rect s;
   FrameToPhysical(mode, fw, fh, b.staticX, b.staticY, 0, 0, s);
   b.staticX = s.x;
@@ -234,9 +232,8 @@ void ConvertPlaced(Box& b, WritingMode frameMode, double fw, double fh, const Re
   b.padding = EdgesToPhysical(b.Mode(), b.padding);
   b.SetScrollbar(EdgesToPhysical(b.Mode(), b.Scrollbar()));
   double px, py;
-  VectorToPhysical(b.Mode(), b.shiftX, b.shiftY, px, py);
-  b.shiftX = px;
-  b.shiftY = py;
+  VectorToPhysical(b.Mode(), b.ShiftX(), b.ShiftY(), px, py);
+  b.SetShift(px, py);
   const double ow = b.ownWidth, oh = b.ownHeight;
   ConvertContents(b);
   b.ownWidth = ow;

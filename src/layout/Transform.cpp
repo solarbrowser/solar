@@ -249,7 +249,7 @@ bool TransformOfText(const Box& box, Matrix& out) {
     Matrix t;
     if (ParseTransformList("translate3d(" + [&] {
           std::string args;
-          const ComponentValues v = solar::css::ParseComponentValues(s.translate);
+          const ComponentValues v = solar::css::ParseComponentValues(s.translate.str());
           std::vector<std::string> parts;
           for (const ComponentValue& c : v) if (!c.IsWhitespace()) parts.push_back(solar::css::Serialize(c));
           while (parts.size() < 3) parts.push_back("0px");
@@ -260,7 +260,7 @@ bool TransformOfText(const Box& box, Matrix& out) {
   if (s.rotate != "none") {
     Matrix r;
     std::string call;
-    const ComponentValues v = solar::css::ParseComponentValues(s.rotate);
+    const ComponentValues v = solar::css::ParseComponentValues(s.rotate.str());
     std::vector<std::string> parts;
     for (const ComponentValue& c : v) if (!c.IsWhitespace()) parts.push_back(solar::css::Serialize(c));
     if (parts.size() == 1) call = "rotate(" + parts[0] + ")";
@@ -271,7 +271,7 @@ bool TransformOfText(const Box& box, Matrix& out) {
   if (s.scale != "none") {
     Matrix sc;
     std::vector<std::string> parts;
-    for (const ComponentValue& c : solar::css::ParseComponentValues(s.scale)) if (!c.IsWhitespace()) parts.push_back(solar::css::Serialize(c));
+    for (const ComponentValue& c : solar::css::ParseComponentValues(s.scale.str())) if (!c.IsWhitespace()) parts.push_back(solar::css::Serialize(c));
     while (parts.size() < 3) parts.push_back(parts.size() == 1 ? parts[0] : "1");
     if (ParseTransformList("scale3d(" + parts[0] + "," + parts[1] + "," + parts[2] + ")", w, h, sc)) m = m * sc;
   }
@@ -281,7 +281,7 @@ bool TransformOfText(const Box& box, Matrix& out) {
   double ox = w / 2, oy = h / 2, oz = 0;
   {
     std::vector<ComponentValue> parts;
-    for (const ComponentValue& c : solar::css::ParseComponentValues(s.transformOrigin)) if (!c.IsWhitespace()) parts.push_back(c);
+    for (const ComponentValue& c : solar::css::ParseComponentValues(s.transformOrigin.str())) if (!c.IsWhitespace()) parts.push_back(c);
     if (parts.size() >= 2) {
       LengthOf(parts[0], w, ox);
       LengthOf(parts[1], h, oy);

@@ -146,7 +146,7 @@ struct Flex {
       ComputeContentSizes(lc, *it.box);
       if (l.kind == Length::Kind::MinContent) return it.box->minContent;
       if (l.kind == Length::Kind::MaxContent) return it.box->maxContent;
-      return std::min(std::max(it.box->minContent, Known(basis) ? std::max(0.0, basis - margins - pb) : it.box->maxContent), it.box->maxContent);
+      return std::min(std::max(double(it.box->minContent), Known(basis) ? std::max(0.0, basis - margins - pb) : double(it.box->maxContent)), double(it.box->maxContent));
     }
     return it.box->style->boxSizing == BoxSizing::BorderBox ? std::max(0.0, v - pb) : v;
   }
@@ -215,7 +215,7 @@ struct Flex {
     const Align::Kind a = (s.alignSelf.kind == Align::Kind::Auto) ? style.alignItems.kind : s.alignSelf.kind;
     if ((a == Align::Kind::Normal || a == Align::Kind::Stretch) && !it.autoCrossStart && !it.autoCrossEnd) return room;
     ComputeContentSizes(lc, *it.box);
-    return std::min(std::max(it.box->minContent, room), it.box->maxContent);
+    return std::min(std::max(double(it.box->minContent), room), double(it.box->maxContent));
   }
 
   void BaseSizes() {
@@ -588,8 +588,8 @@ struct Flex {
           b.x = originX + borderCross;
           b.y = originY + borderMain;
         }
-        b.x += b.shiftX;
-        b.y += b.shiftY;
+        b.x += b.ShiftX();
+        b.y += b.ShiftY();
       }
     }
     // ---- The baselines of the container (css-flexbox-1 §8.5) ----
@@ -599,11 +599,11 @@ struct Flex {
       const bool rtl = style.direction == Direction::Rtl;
       const auto baselineOf = [&](const Item& it, bool last) {
         const Box& b = *it.box;
-        return b.y - b.shiftY - originY + (last ? (b.baseline >= 0 ? b.baseline : b.height) : (b.firstBaseline >= 0 ? b.firstBaseline : b.height));
+        return b.y - b.ShiftY() - originY + (last ? (b.baseline >= 0 ? b.baseline : b.height) : (b.firstBaseline >= 0 ? b.firstBaseline : b.height));
       };
       const auto lineCoordinate = [&](const Line& line) {
         double v = 1e30;
-        for (const Item* it : line.items) v = std::min(v, row ? it->box->y - it->box->shiftY : it->box->x - it->box->shiftX);
+        for (const Item* it : line.items) v = std::min(v, row ? it->box->y - it->box->ShiftY() : it->box->x - it->box->ShiftX());
         return v;
       };
       if (!lines.empty()) {

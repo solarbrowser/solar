@@ -288,8 +288,6 @@ Length ParseLengthText(const std::string& text) { return ParseLength(text); }
 
 
 std::shared_ptr<const BoxStyle> ReadStyle(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo, const BoxStyle* parent) {
-  auto style = std::make_shared<BoxStyle>();
-  BoxStyle& s = *style;
   solar::css::StyleReader reader(ctx, element, pseudo);
   // The new engine's style is made into this one whole. (SOLAR_BOX_VERIFY: and read the other way too, and what they differ in is told.)
   static const bool boxVerify = std::getenv("SOLAR_BOX_VERIFY") != nullptr;
@@ -309,6 +307,8 @@ std::shared_ptr<const BoxStyle> ReadStyle(Quanta::Context& ctx, dom::Element* el
     }
     return read;
   }
+  auto style = std::make_shared<BoxStyle>();
+  BoxStyle& s = *style;
   // A style made from the style of the element above and what is declared for the element: what nothing declares is what the element above has (inherited) or the initial value (the members
   // of a style that is made are the initial ones), and is not read property by property.
   static const bool noDelta = std::getenv("SOLAR_NO_DELTA_STYLE") != nullptr;
@@ -681,7 +681,7 @@ std::shared_ptr<const BoxStyle> ReadStyle(Quanta::Context& ctx, dom::Element* el
       if (!a) a = e->FindAttribute("http://www.w3.org/XML/1998/namespace", "lang");
       if (a) {
         s.lang = a->Value();
-        for (char& c : s.lang) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        { std::string low = s.lang; for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); s.lang = std::move(low); }
         break;
       }
     }

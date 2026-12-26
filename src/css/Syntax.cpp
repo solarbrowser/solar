@@ -137,7 +137,8 @@ ComponentValue ConsumeSimpleBlock(Stream& in) {
 
 // An attr() reads the attribute that its first argument names (any attribute, when that is not a plain name): see WatchedAttributes.
 void NoteAttrFunction(const ComponentValue& function) {
-  if (function.name.size() != 4 || (function.name[0] | 32) != 'a' || (function.name[1] | 32) != 't' || (function.name[2] | 32) != 't' || (function.name[3] | 32) != 'r') return;
+  const std::string& name = function.name;
+  if (name.size() != 4 || (name[0] | 32) != 'a' || (name[1] | 32) != 't' || (name[2] | 32) != 't' || (name[3] | 32) != 'r') return;
   for (const ComponentValue& child : function.children) {
     if (child.IsWhitespace()) continue;
     if (child.IsIdent()) WatchedAttributes::Watch(child.token.value);

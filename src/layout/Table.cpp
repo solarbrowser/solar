@@ -616,7 +616,7 @@ void LayoutTable(LayoutContext& lc, Box& table, double contentWidth, double heig
     double top = kInf, bottom = -kInf;
     for (auto& r : g->children) {
       if (r->style->display != Display::TableRow) continue;
-      top = std::min(top, r->y);
+      top = std::min(top, double(r->y));
       bottom = std::max(bottom, r->y + r->height);
     }
     if (top <= bottom) {

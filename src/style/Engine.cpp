@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -100,22 +101,23 @@ bool SameCustoms(const ComputedStyle& a, const ComputedStyle& b) {
 // Whether what inherits from the one would be the same on the other (their own parents being alike).
 bool SameForChildren(const ComputedStyle& a, const ComputedStyle& b) {
   return SameOutside(a, b) && SameCustoms(a, b) &&
-         AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared); }) &&
+         (a.From() == b.From() || AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(*x.declared, *y.declared); })) &&
          AlikeForChildren(a.FromAnimations(), b.FromAnimations(), [](const Animated& x, const Animated& y) { return SameValue(x.value, y.value); });
 }
 
 // ... and for the style without what animations give.
 bool SameStillForChildren(const ComputedStyle& a, const ComputedStyle& b) {
   return SameOutside(a, b) && SameCustoms(a, b) &&
-         AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared); });
+         (a.From() == b.From() || AlikeForChildren(a.Winners(), b.Winners(), [](const Won& x, const Won& y) { return SameDeclaration(*x.declared, *y.declared); }));
 }
 
 // Whether the two are made of the same, but for the parent.
 bool SameMaking(const ComputedStyle& a, const ComputedStyle& b) {
   return SameOutside(a, b) &&
-         std::equal(a.Winners().begin(), a.Winners().end(), b.Winners().begin(), b.Winners().end(),
-                    [](const Won& x, const Won& y) { return SameDeclaration(x.declared, y.declared) && !x.precedence.Beats(y.precedence) && !y.precedence.Beats(x.precedence); }) &&
-         SameCustoms(a, b);
+         (a.From() == b.From() ||
+          (std::equal(a.Winners().begin(), a.Winners().end(), b.Winners().begin(), b.Winners().end(),
+                      [](const Won& x, const Won& y) { return x.property == y.property && x.rank == y.rank && SameDeclaration(*x.declared, *y.declared); }) &&
+           SameCustoms(a, b)));
 }
 
 // Whether a style made of these is the one there is.
@@ -409,12 +411,15 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   static std::vector<std::pair<const CustomDeclared*, Precedence>> offeredCustom;
   offered.clear();
   offeredCustom.clear();
+  std::vector<std::shared_ptr<const Block>> blocks;
   const auto add = [&](const Block& block, bool author, bool attached, int layer, css::Specificity specificity, uint32_t proximity = UINT32_MAX, int treeContext = 0) {
     const auto precedence = [&](bool important) {
       Precedence p = PrecedenceOf(author, important, attached, layer, specificity, ++order, proximity);
       p.context = treeContext;
       return p;
     };
+    // (The winners point into the blocks: each that may have one is held by them.)
+    if (std::shared_ptr<const Block> held = block.weak_from_this().lock()) blocks.push_back(std::move(held));
     for (const Declared& declared : block.longhands) {
       offered.push_back({&declared, precedence(declared.important)});
       cascade.Add(declared.property, &declared, offered.back().second);
@@ -435,17 +440,34 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   static std::vector<PropertyId> touched;
   touched = cascade.Touched();
   std::sort(touched.begin(), touched.end());
-  std::vector<Won> winners;
-  winners.reserve(touched.size());
+  Winners winners;
+  winners.list.reserve(touched.size());
+  static std::vector<Precedence> precedences;
+  precedences.clear();
+  static const std::vector<char> logicals = [] {
+    std::vector<char> out(css::kPropertyDefinitionCount);
+    for (size_t i = 0; i < out.size(); ++i) out[i] = css::IsLogicalProperty(css::kPropertyDefinitions[i].name);
+    return out;
+  }();
+  bool logical = false;
   for (const PropertyId property : touched) {
     const Declared* declared = static_cast<const Declared*>(cascade.Winner(property));
     Precedence precedence = cascade.PrecedenceOfWinner(property);
     declared = RollBack(
         offered, declared, precedence, [property](const Declared& d) { return d.property == property; },
         [](const Declared& d) { return d.value.kind == Value::Kind::Wide ? Reverts(KeywordText(d.value.keyword)) : 0; });
-    if (declared) winners.push_back({property, *declared, precedence});
+    if (!declared) continue;
+    winners.list.push_back({declared, property, 0});
+    precedences.push_back(precedence);
+    logical = logical || logicals[property];
   }
-  std::vector<CustomDeclared> custom;
+  if (logical) {
+    std::vector<uint16_t> order(winners.list.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<uint16_t>(i);
+    std::sort(order.begin(), order.end(), [&](uint16_t a, uint16_t b) { return precedences[b].Beats(precedences[a]); });
+    for (size_t i = 0; i < order.size(); ++i) winners.list[order[i]].rank = static_cast<uint16_t>(i);
+  }
+  std::vector<CustomDeclared>& custom = winners.custom;
   cascade.ForEachCustom([&](const void* winner, const Precedence& of) {
     const CustomDeclared* declared = static_cast<const CustomDeclared*>(winner);
     Precedence precedence = of;
@@ -455,12 +477,16 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
     if (declared) custom.push_back(*declared);
   });
   std::sort(custom.begin(), custom.end(), [](const CustomDeclared& a, const CustomDeclared& b) { return a.name < b.name; });
-  if (!identity) return Make(element, std::move(winners), std::move(custom), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string(), askedContainers);
+  winners.blocks = std::move(blocks);
+  std::shared_ptr<const Winners> won = Interned(std::move(winners));
+  if (!identity) return Make(element, std::move(won), std::move(parent), context.pseudoElement ? *context.pseudoElement : std::string(), askedContainers);
   bool askedMaking = false;
-  std::shared_ptr<const ComputedStyle> made = Make(element, std::move(winners), std::move(custom), parent, std::string(), &askedMaking);
+  std::shared_ptr<const ComputedStyle> made = Make(element, std::move(won), parent, std::string(), &askedMaking);
   if (askedMaking && askedContainers) *askedContainers = true;
   // (What asked a container, or an @scope, or moves, is the element's own.)
-  if (!askedHere && !askedMaking && !notes.other && !made->Moving() && documentSet == Rules(element->nodeDocument, false)) {
+  // (Nor is one with a long list of what is to be asked again: asking it is near to matching, and the list is the memory of a good many elements.)
+  if (!askedHere && !askedMaking && !notes.other && notes.impure.size() <= 64 && !made->Moving() && documentSet == Rules(element->nodeDocument, false)) {
+    notes.impure.shrink_to_fit();
     SharedMatch kept{identity, std::move(parent), made, documentSet, std::move(notes.impure), {}};
     sources_.agentState(element, kept.agent);
     size_t same = 0;
@@ -471,24 +497,69 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   return made;
 }
 
-std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked) {
-  Environment environment = OutsideOf(const_cast<dom::Element*>(element), winners, custom, parent.get(), !pseudo.empty(), asked);
+std::shared_ptr<const Winners> Engine::Interned(Winners&& winners) {
+  // (Nothing that has a winner from a block no one holds is shared: there is none but the one that is always there.)
+  size_t hash = winners.list.size() * 31 + winners.custom.size();
+  const auto mix = [&](size_t value) { hash = (hash ^ value) * 1099511628211ull; };
+  for (const Won& won : winners.list) mix(reinterpret_cast<uintptr_t>(won.declared) * 2654435761u + won.rank);
+  for (const CustomDeclared& each : winners.custom) mix(reinterpret_cast<uintptr_t>(each.tokens.get()));
+  const auto range = winners_.equal_range(hash);
+  for (auto it = range.first; it != range.second; ++it) {
+    std::shared_ptr<const Winners> other = it->second.lock();
+    // (The same declarations are the same blocks, which the other holds.)
+    if (other && std::equal(other->list.begin(), other->list.end(), winners.list.begin(), winners.list.end(),
+                            [](const Won& a, const Won& b) { return a.declared == b.declared && a.rank == b.rank; }) &&
+        std::equal(other->custom.begin(), other->custom.end(), winners.custom.begin(), winners.custom.end(),
+                   [](const CustomDeclared& a, const CustomDeclared& b) { return a.tokens == b.tokens && a.important == b.important && a.name == b.name; })) {
+      return other;
+    }
+  }
+  winners.Find();
+  // (Only the blocks with a winner in them need be held.)
+  std::erase_if(winners.blocks, [&](const std::shared_ptr<const Block>& block) {
+    const Declared* from = block->longhands.data();
+    const Declared* to = from + block->longhands.size();
+    return std::none_of(winners.list.begin(), winners.list.end(), [&](const Won& won) { return std::greater_equal<const Declared*>()(won.declared, from) && std::less<const Declared*>()(won.declared, to); });
+  });
+  winners.blocks.shrink_to_fit();
+  winners.list.shrink_to_fit();
+  winners.custom.shrink_to_fit();
+  auto made = std::make_shared<const Winners>(std::move(winners));
+  if (winners_.size() >= sweepWinnersAt_) {
+    std::erase_if(winners_, [](const auto& entry) { return entry.second.expired(); });
+    sweepWinnersAt_ = std::max<size_t>(1024, winners_.size() * 2);
+  }
+  winners_.emplace(hash, made);
+  return made;
+}
+
+std::shared_ptr<const Environment> Engine::Kept(Environment&& environment) {
+  for (const std::shared_ptr<const Environment>& each : kept_) {
+    if (each && SameOutside(*each, environment)) return each;
+  }
+  return kept_[keptNext_++ % 4] = std::make_shared<const Environment>(std::move(environment));
+}
+
+std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, std::shared_ptr<const Winners> winners, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked) {
+  std::shared_ptr<const Environment> environment = Kept(OutsideOf(const_cast<dom::Element*>(element), *winners, parent.get(), !pseudo.empty(), asked));
   std::vector<Animated> animated;
   // (Custom properties that animations give go among the declared ones: they are kept as those, for another making to find them.)
-  ReadAnimated(element, pseudo, animated, custom);
-  const bool moving = !animated.empty();
-  size_t hash = std::hash<const void*>()(parent.get());
-  const auto mix = [&](size_t value) { hash = (hash ^ value) * 1099511628211ull; };
-  if (!moving) {
-    for (const Won& won : winners) {
-      mix(won.property);
-      mix(static_cast<size_t>(won.declared.value.kind) * 31 + won.declared.value.keyword);
-      mix(std::hash<double>()(won.declared.value.number));
-      mix(reinterpret_cast<uintptr_t>(won.declared.value.tokens.get()) + won.declared.value.rgba);
+  if (const auto& all = element->AnimatedValuesInView(); all.find(pseudo) != all.end()) {
+    std::vector<CustomDeclared> custom = winners->custom;
+    ReadAnimated(element, pseudo, animated, custom);
+    const bool other = !std::equal(custom.begin(), custom.end(), winners->custom.begin(), winners->custom.end(),
+                                   [](const CustomDeclared& a, const CustomDeclared& b) { return a.tokens == b.tokens && a.name == b.name; });
+    if (other) {
+      Winners with = *winners;
+      with.custom = std::move(custom);
+      with.containerUnits = with.viewportUnits = with.pending = with.asksParent = with.logical = with.customContainer = with.customViewport = false;
+      with.Find();
+      winners = std::make_shared<const Winners>(std::move(with));
     }
-    for (const CustomDeclared& each : custom) mix(reinterpret_cast<uintptr_t>(each.tokens.get()));
   }
-  auto made = std::make_shared<const ComputedStyle>(std::move(winners), std::move(custom), std::move(parent), environment, std::move(animated));
+  const bool moving = !animated.empty();
+  const size_t hash = (std::hash<const void*>()(parent.get()) * 1099511628211ull) ^ std::hash<const void*>()(winners.get());
+  auto made = std::make_shared<const ComputedStyle>(std::move(winners), std::move(parent), std::move(environment), std::move(animated));
   if (moving) return made;
   const auto range = shared_.equal_range(hash);
   for (auto it = range.first; it != range.second; ++it) {
@@ -618,11 +689,11 @@ uint64_t Engine::Ensure(dom::Element* element) {
     bool asked = false;
     // (A window of another size makes again only the styles that can tell it: most have no viewport unit, and are kept as they are.)
     if (!again && (slot->outside != outsideNumber_ || slot->computed->Contained())) {
-      const Environment now = OutsideOf(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent.get(), false, &asked);
+      const Environment now = OutsideOf(element, *slot->computed->From(), parent.get(), false, &asked);
       again = !SameOutsideFor(*slot->computed, now, slot->computed->Viewported());
     }
     if (again) {
-      std::shared_ptr<const ComputedStyle> made = Make(element, slot->computed->Winners(), slot->computed->CustomWinners(), parent, std::string(), &asked);
+      std::shared_ptr<const ComputedStyle> made = Make(element, slot->computed->From(), parent, std::string(), &asked);
       forChildren = forChildren || !SameForChildren(*slot->computed, *made);
       slot->computed = std::move(made);
       settleStill();
@@ -650,13 +721,12 @@ uint64_t Engine::Ensure(dom::Element* element) {
   return slot->reaches;
 }
 
-Environment Engine::OutsideOf(dom::Element* element, const std::vector<Won>& winners, const std::vector<CustomDeclared>& custom, const ComputedStyle* parent, bool pseudoElement, bool* asked) {
+Environment Engine::OutsideOf(dom::Element* element, const Winners& winners, const ComputedStyle* parent, bool pseudoElement, bool* asked) {
   Environment environment = Outside();
   environment.legend = !pseudoElement && element->IsHtml("legend");
-  bool units = std::any_of(winners.begin(), winners.end(), [](const Won& won) { return UsesContainerUnits(won.declared.value); }) ||
-               std::any_of(custom.begin(), custom.end(), [](const CustomDeclared& each) { return UsesContainerUnits(*each.tokens); });
+  bool units = winners.containerUnits || winners.customContainer;
   // (A var() may bring one in from above.)
-  if (!units && parent && parent->CustomsAskContainer()) units = std::any_of(winners.begin(), winners.end(), [](const Won& won) { return won.declared.value.kind == Value::Kind::Pending; });
+  if (!units && parent && parent->CustomsAskContainer()) units = winners.pending;
   if (!units) return environment;
   if (asked) *asked = true;
   double width = -1, height = -1;
@@ -749,6 +819,8 @@ void Engine::Recalc(dom::Element* root) {
   }
   recalced_ = stamps_;  // (what the pass itself stamped is done with)
   recalcing_ = false;
+  // (Which identity each element has is of use while styles are being made, one for each element of the page: not to be held until they are made again.)
+  if (identityOf_.size() > 1024) std::unordered_map<const dom::Element*, const Identity*>().swap(identityOf_);
 }
 
 uint64_t Engine::StillEpochOf(dom::Element* element) {
@@ -806,12 +878,19 @@ void Engine::CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tre
   // (A style made before there were any rules to ask for, a shadow tree's that came after, was made with none; one not made yet is made with these.)
   if (!before) before = slot.computed ? none : now;
   if (before == now) return;
-  // Those that are in one and not in the other; and whether those in both are in the same order.
+  // Those that are in one and not in the other; and whether those in both are in the same order. What the two begin and end with alike is left out first: a sheet
+  // that came or went in a page of tens of thousands of rules is a few hundred entries in the middle or at the end, and the rest was counted in a hash table for each.
+  size_t head = 0, tail = 0;
+  const size_t shortest = std::min(before->size(), now->size());
+  while (head < shortest && (*before)[head].id == (*now)[head].id) ++head;
+  while (tail < shortest - head && (*before)[before->size() - 1 - tail].id == (*now)[now->size() - 1 - tail].id) ++tail;
+  const std::span<const RuleSet::Entry> old = std::span(*before).subspan(head, before->size() - head - tail);
+  const std::span<const RuleSet::Entry> fresh = std::span(*now).subspan(head, now->size() - head - tail);
   std::unordered_map<uint64_t, int> count;
-  for (const RuleSet::Entry& entry : *before) ++count[entry.id];
+  for (const RuleSet::Entry& entry : old) ++count[entry.id];
   std::vector<uint32_t> changed;
   std::vector<uint64_t> kept;
-  for (const RuleSet::Entry& entry : *now) {
+  for (const RuleSet::Entry& entry : fresh) {
     const auto found = count.find(entry.id);
     if (found != count.end() && found->second > 0) {
       --found->second;
@@ -822,7 +901,7 @@ void Engine::CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tre
   }
   size_t at = 0;
   bool reordered = false;
-  for (const RuleSet::Entry& entry : *before) {
+  for (const RuleSet::Entry& entry : old) {
     const auto found = count.find(entry.id);
     if (found != count.end() && found->second > 0) {
       --found->second;

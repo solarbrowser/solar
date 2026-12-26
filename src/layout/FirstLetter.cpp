@@ -183,12 +183,12 @@ void Walk(LayoutContext& lc, Box& box) {
   letterText->style = AnonymousStyle(style, Display::Inline);
   letterText->text = letters;
   letterText->node = textBox.node;
-  letterText->textOffset = textBox.textOffset + skip;
+  letterText->W().textOffset = textBox.R().textOffset + skip;
   pseudo->AddChild(std::move(letterText));
   Box* parent = place.parent;
   pseudo->parent = parent;
   textBox.text = rest;
-  textBox.textOffset += length;
+  textBox.W().textOffset += length;
   auto at = parent->children.begin() + static_cast<std::ptrdiff_t>(place.index);
   at = parent->children.insert(at, std::move(pseudo));
   lc.tree.firstLetterApplied = true;
@@ -199,7 +199,7 @@ void Walk(LayoutContext& lc, Box& box) {
     space->style = textBox.style;
     space->text = before;
     space->node = textBox.node;
-    space->textOffset = textBox.textOffset - length;
+    space->W().textOffset = textBox.R().textOffset - length;
     space->parent = parent;
     parent->children.insert(at, std::move(space));
   }

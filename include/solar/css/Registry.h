@@ -44,6 +44,11 @@ std::map<std::string, RegisteredProperty> RegisteredFromSheets(dom::Document* do
 // `fromSheets`: RegisteredFromSheets of the document if the caller has it (it walks the tree and every sheet).
 std::optional<RegisteredProperty> LookupRegistered(dom::Document* document, const std::string& name, const std::map<std::string, RegisteredProperty>* fromSheets = nullptr);
 
+// An @property rule was made (by the parser).
+void NotePropertyRule();
+// The names registered with CSS.registerProperty alone.
+std::vector<std::string> ApiRegisteredNames(dom::Document* document);
+
 // The names of the registered properties of a document.
 std::vector<std::string> RegisteredNames(dom::Document* document);
 

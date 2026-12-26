@@ -1,5 +1,5 @@
 CXX = clang++
-CXXFLAGS = -std=c++20 -Wall -Wextra -O2 -pthread -Iinclude -Itests -isystem third_party/quanta/include -isystem third_party/quanta/third_party/mimalloc/include $(HARFBUZZ_CFLAGS) -MD -MP
+CXXFLAGS = -std=c++20 -Wall -Wextra -O2 -pthread -Iinclude -Itests -isystem $(QUANTA_DIR)/include -isystem $(QUANTA_DIR)/third_party/mimalloc/include $(HARFBUZZ_CFLAGS) -MD -MP
 
 BUILD_DIR = build
 OBJ_DIR = $(BUILD_DIR)/obj
@@ -108,6 +108,34 @@ endif
 # SOLAR_DEBUG_INFO=1: the program and its tests with their symbols, for a debugger to say where one stopped.
 ifdef SOLAR_DEBUG_INFO
 CXXFLAGS += -g
+endif
+
+# FAST=1 (the default on Linux): the speed and size of the program over the build's time. -O3 and ThinLTO across the program's own objects (style, layout, paint and the
+# network code inline into one another), no PLT or interposition on calls into the program itself, every function and datum in a section of its own so the linker drops
+# what nothing reaches and folds what is identical (--icf: less to page in, less resident). The relative relocations are packed (RELR: a megabyte of the file, read and
+# resident in each process, becomes tens of kilobytes; glibc 2.36 and later load it). FAST=0 is the plain -O2 build, for a quick compile.
+FAST ?= 1
+ifeq ($(shell uname -s),Linux)
+ifeq ($(FAST),1)
+CXXFLAGS += -O3 -flto=thin -fno-semantic-interposition -fno-plt -fomit-frame-pointer -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections -fvisibility-inlines-hidden
+FAST_LINK = -Wl,--gc-sections -Wl,--icf=safe -Wl,-O2 -Wl,-z,pack-relative-relocs -Wl,--as-needed -Wl,--thinlto-cache-dir=$(BUILD_DIR)/lto-cache -Wl,--thinlto-cache-policy=cache_size_bytes=2g
+endif
+endif
+
+# Profile-guided builds (Linux, clang): make pgo-train runs the benchmarks of tests/perf in an instrumented build and writes tools/pgo/solar.profdata; the profile is used by
+# every build after it where this clang reads it (the probe is Quanta's: a profile from a newer LLVM is an error to an older clang, so it is skipped there). PGO=0 builds without it.
+# (Off by default: Quanta's allocator object is bitcode with a profile summary of its own, and ThinLTO refuses to link it with a second one. PGO=1 fails until that is solved.)
+PGO ?= 0
+SOLAR_PROFDATA = tools/pgo/solar.profdata
+ifdef SOLAR_PGO_GEN
+CXXFLAGS += -fprofile-generate=$(SOLAR_PGO_GEN) -DSOLAR_PGO_GEN
+else ifeq ($(PGO),1)
+ifneq ($(wildcard $(SOLAR_PROFDATA)),)
+SOLAR_PGO_OK := $(shell echo 'int main(){}' | $(CXX) -x c++ -fprofile-use=$(SOLAR_PROFDATA) -c -o /dev/null - >/dev/null 2>&1 && echo 1 || echo 0)
+ifeq ($(SOLAR_PGO_OK),1)
+CXXFLAGS += -fprofile-use=$(SOLAR_PROFDATA) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin
+endif
+endif
 endif
 
 MEDIA_SOURCES = $(wildcard src/media/*.cpp)
@@ -231,7 +259,7 @@ QUANTA_LIBS = $(LIBQUANTA) $(QUANTA_OVERRIDE)
 ifeq ($(shell uname -s),Darwin)
 QUANTA_LINK = -flto=thin
 else
-QUANTA_LINK = -fuse-ld=lld -flto=thin
+QUANTA_LINK = -fuse-ld=lld -flto=thin $(FAST_LINK)
 endif
 # Intl (ICU4X): the library is linked in; its locale data is a file (quanta-icu.postcard) that Quanta looks for next to the executable
 # (make -C third_party/quanta icu-data ICU4X=1 makes it, then copy build/quanta-icu.postcard here). ICU4X=0 builds without Intl.
@@ -251,7 +279,22 @@ PSL_FILE = $(BUILD_DIR)/psl/public_suffix_list.dat
 test-gui-process: solar
 	@./tests/gui/process.sh
 
-.PHONY: all test test-gui-process test-gc asan-test idna-tables public-suffix-tables html-tables clean quanta
+# make pgo-train: an instrumented build runs the benchmarks of tests/perf (layout in each way of laying out, style, a video page), and what it ran is written to tools/pgo/solar.profdata.
+# (The profile is as old as the code it was taken from: a function that changed since is built without it. Run it again after big changes, and build with it: make clean-objects solar.)
+PGO_DIR = $(BUILD_DIR)/pgo
+pgo-train:
+	@rm -rf $(PGO_DIR) && mkdir -p $(PGO_DIR) tools/pgo
+	@rm -rf $(OBJ_DIR)/src
+	@$(MAKE) --no-print-directory -o quanta solar SOLAR_PGO_GEN=$(abspath $(PGO_DIR))
+	@cp solar $(PGO_DIR)/solar.gen
+	@for l in flex grid float block; do LLVM_PROFILE_FILE=$(abspath $(PGO_DIR))/%p-%m.profraw SOLAR_BIN=$(PGO_DIR)/solar.gen python3 tests/perf/run.py --suite layout --cards 300,1000 --layout $$l >/dev/null || exit 1; done
+	@for f in 100 300; do LLVM_PROFILE_FILE=$(abspath $(PGO_DIR))/%p-%m.profraw SOLAR_BIN=$(PGO_DIR)/solar.gen python3 tests/perf/run.py --suite style --feed $$f >/dev/null || exit 1; done
+	@LLVM_PROFILE_FILE=$(abspath $(PGO_DIR))/%p-%m.profraw SOLAR_BIN=$(PGO_DIR)/solar.gen python3 tests/perf/run.py --suite yt >/dev/null
+	@llvm-profdata merge -o $(SOLAR_PROFDATA) $(PGO_DIR)/*.profraw
+	@rm -rf $(OBJ_DIR)/src
+	@echo "[PGO] $(SOLAR_PROFDATA)"
+
+.PHONY: pgo-train all test test-gui-process test-gc asan-test idna-tables public-suffix-tables html-tables clean quanta
 
 all: solar solar-cli
 

@@ -147,6 +147,9 @@ bool RegisterProperty(dom::Document* document, const RegisteredProperty& propert
 
 namespace {
 
+// Whether any @property rule was ever made: the walks of the document for them (the whole tree, and every rule of every sheet, at each change of the rules) are left out where none was.
+bool g_anyPropertyRules = false;
+
 // The registrations @property rules make: the last valid one for a name in the sheets of the document.
 void CollectRules(const std::vector<CssRule*>& rules, std::map<std::string, RegisteredProperty>& out) {
   for (const CssRule* rule : rules) {
@@ -159,7 +162,7 @@ void CollectRules(const std::vector<CssRule*>& rules, std::map<std::string, Regi
 
 std::map<std::string, RegisteredProperty> RegisteredFromSheets(dom::Document* document) {
   std::map<std::string, RegisteredProperty> fromRules;
-  if (!document) return fromRules;
+  if (!document || !g_anyPropertyRules) return fromRules;
   for (dom::Node* node = document; node; node = node->NextInTree(document)) {
     dom::Element* element = dom::AsElement(node);
     if (element && element->X().styleSheet) {
@@ -193,12 +196,22 @@ std::vector<std::string> RegisteredNames(dom::Document* document) {
     for (const auto& [name, property] : api->second) names.push_back(name);
   }
   std::map<std::string, RegisteredProperty> fromRules;
-  for (dom::Node* node = document; node; node = node->NextInTree(document)) {
+  for (dom::Node* node = g_anyPropertyRules ? document : nullptr; node; node = node->NextInTree(document)) {
     dom::Element* element = dom::AsElement(node);
     if (element && element->X().styleSheet) CollectRules(static_cast<const CssStyleSheet*>(element->X().styleSheet)->rules, fromRules);
   }
   for (const auto& [name, property] : fromRules) {
     if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+  }
+  return names;
+}
+
+void NotePropertyRule() { g_anyPropertyRules = true; }
+
+std::vector<std::string> ApiRegisteredNames(dom::Document* document) {
+  std::vector<std::string> names;
+  if (const auto api = Registered().find(document); api != Registered().end()) {
+    for (const auto& [name, property] : api->second) names.push_back(name);
   }
   return names;
 }

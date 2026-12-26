@@ -392,7 +392,7 @@ std::shared_ptr<const BoxStyle> BoxFromStyle(const style::ComputedStyle& compute
   if (above) Inherit(s, *above);
   if (const dom::Attr* lang = element->FindAttribute("", "lang") ? element->FindAttribute("", "lang") : element->FindAttribute("http://www.w3.org/XML/1998/namespace", "lang")) {
     s.lang = lang->Value();
-    for (char& c : s.lang) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    { std::string low = s.lang; for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); s.lang = std::move(low); }
   }
   const std::vector<Apply>& apply = Appliers();
   static const PropertyId fontSize = style::PropertyIdOf("font-size"), lineHeight = style::PropertyIdOf("line-height");

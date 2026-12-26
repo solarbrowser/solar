@@ -49,6 +49,9 @@ class RuleSet {
   // may not be changed (`own`: nothing else holds it) or none of it is left.
   enum class Update : uint8_t { Same, Changed, Other };
   Update Refresh(const std::vector<css::CssStyleSheet*>& sheets, const css::MediaEnvironment& media, bool own);
+  // The set as it is, and the rules of `more`, sheets that came after all the others, added to it: nothing of what is there is gone through again. False (nothing done)
+  // where that is not the same as making it anew: a cascade layer, in what is there or in what came, has its rank by all of them.
+  bool Append(const std::vector<css::CssStyleSheet*>& more, const css::MediaEnvironment& media);
   // The @keyframes rule that a name is of: the last of the highest layer (what script's walk of the sheets found by hand, for every animation it made). Null where there is none.
   const css::CssRule* Keyframes(const std::string& name) const {
     const auto found = keyframes_.find(name);
@@ -160,6 +163,7 @@ class RuleSet {
   uint64_t serial_ = 0;
   void Sign(const Rule& rule, const css::CssRule& selectors, uint32_t key);
   int unlayered_ = kUnlayered, layerBase_ = 0;
+  bool layered_ = false;  // some rule names a cascade layer
   std::vector<Rule> rules_;
   std::vector<Selector> selectors_;
   // The selectors (into selectors_) by what an element must have: those for elements, and apart from them those for a pseudo-element.

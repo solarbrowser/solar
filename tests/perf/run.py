@@ -47,7 +47,7 @@ def main():
         url = "http://127.0.0.1:%d/style.html?feed=%s&only=%s&runs=%d" % (port, args.feed, urllib.parse.quote(args.only), args.runs)
     else:
         url = "http://127.0.0.1:%d/bench.html?cards=%s&layout=%s&only=%s&runs=%d" % (port, args.cards, args.layout, urllib.parse.quote(args.only), args.runs)
-    proc = subprocess.Popen(["./solar", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    proc = subprocess.Popen([os.environ.get("SOLAR_BIN", "./solar"), url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     rows, info = [], []
     try:
         for line in proc.stdout:
@@ -58,8 +58,31 @@ def main():
             elif line.startswith("INFO "):
                 info.append(line[5:])
             elif line.startswith("BENCHDONE"):
+                try:
+                    pids, todo = [], [proc.pid]
+                    while todo:  # (the page runs in a process of its own: the memory is the tree's)
+                        pid = todo.pop()
+                        pids.append(pid)
+                        for t in os.listdir("/proc/%d/task" % pid):
+                            todo += [int(c) for c in open("/proc/%d/task/%s/children" % (pid, t)).read().split()]
+                    each = [(open("/proc/%d/comm" % p).read().strip(), int(re.search(r"VmRSS:\s+(\d+)", open("/proc/%d/status" % p).read()).group(1)) // 1024) for p in pids]
+                    info.append("memory: %d MB resident in %d processes (%s)" % (sum(m for _, m in each), len(each), ", ".join("%s %d" % e for e in each)))
+                except (OSError, AttributeError):
+                    pass
                 break
     finally:
+        if os.environ.get("LLVM_PROFILE_FILE"):  # (an instrumented build: every process of the tree writes its profile on SIGTERM; make pgo-train)
+            import signal, time
+            todo, tree = [proc.pid], []
+            while todo:
+                pid = todo.pop()
+                tree.append(pid)
+                for t in os.listdir("/proc/%d/task" % pid):
+                    todo += [int(c) for c in open("/proc/%d/task/%s/children" % (pid, t)).read().split()]
+            for pid in tree[1:]:
+                os.kill(pid, signal.SIGTERM)
+            proc.terminate()
+            time.sleep(3)
         proc.kill()
         server.shutdown()
     if not rows:

@@ -513,7 +513,15 @@ struct KeptProps {
 };
 // The props made for the last tree, and those of the tree before it: a list after a change made the props of every box of the page again, reading its style
 // for each (most of the time of a list on a page that grows, as one of comments does).
+// Where a box and everything under it may paint, from its border box's corner: what lies wholly outside the window is not looked at at all.
+struct Bounds {
+  float left = 0, top = 0, right = 0, bottom = 0;
+  bool unbounded = false;  // something in it may paint anywhere (transformed, fixed or sticky): it is always looked at
+  bool layered = false;    // something under it is positioned or a stacking context (painted by the context above it)
+};
+
 struct PropsCache {
+  std::unordered_map<const Box*, Bounds> bounds;  // of the boxes that have something in them, worked out as they are first asked for
   PropsMap props;
   std::unordered_map<const Box*, KeptProps> kept;
 };
@@ -633,6 +641,66 @@ class Painter {
     const double room = 300;
     const double roomY = room + overscan_;
     return x > scrollX_ + tree_.viewportWidth + room || x + width < scrollX_ - room || y > scrollY_ + tree_.viewportHeight + roomY || y + height < scrollY_ - roomY;
+  }
+
+  static void Join(Bounds& into, double x, double y, double width, double height) {
+    into.left = std::min(into.left, F(x));
+    into.top = std::min(into.top, F(y));
+    into.right = std::max(into.right, F(x + width));
+    into.bottom = std::max(into.bottom, F(y + height));
+  }
+
+  static void NoteStyle(Bounds& into, const Box& box) {
+    if (!box.style) return;
+    const layout::BoxStyle& s = *box.style;
+    if (s.position == layout::Position::Fixed || s.position == layout::Position::Sticky || s.transform != "none" || s.translate != "none" || s.rotate != "none" || s.scale != "none") into.unbounded = true;
+  }
+
+  // The children of `parent`, whose border box is at (px, py) from the box the bounds are of; an inline-level one is placed from the block it is in, at (bx, by).
+  void JoinChildren(Bounds& into, const Box& parent, double px, double py, double bx, double by) {
+    for (const auto& child : parent.children) {
+      const Box& c = *child;
+      if (c.kind == Box::Kind::Text || c.kind == Box::Kind::LineBreak) continue;  // (the lines have them)
+      if (c.style && (Positioned(c) || layout::IsStackingContext(c))) into.layered = true;
+      const double x = (c.inlineLevel ? bx : px) + c.x, y = (c.inlineLevel ? by : py) + c.y;
+      if (c.kind == Box::Kind::Inline) {
+        NoteStyle(into, c);
+        for (const Rect& f : c.fragments) Join(into, bx + f.x, by + f.y, f.width, f.height);
+        JoinChildren(into, c, x, y, bx, by);
+        continue;
+      }
+      const Bounds under = BoundsOf(c);
+      Join(into, x + under.left, y + under.top, under.right - under.left, under.bottom - under.top);
+      // (A block in an inline box is collected from the inline box's corner: either way of placing it is allowed for.)
+      if (parent.kind == Box::Kind::Inline) Join(into, bx + c.x + under.left, by + c.y + under.top, under.right - under.left, under.bottom - under.top);
+      into.unbounded = into.unbounded || under.unbounded;
+      into.layered = into.layered || under.layered;
+    }
+  }
+
+  Bounds BoundsOf(const Box& box) {
+    Bounds out{0, 0, F(box.width), F(box.height), false, false};
+    NoteStyle(out, box);
+    if (box.children.empty() && box.lines.empty()) return out;
+    if (box.children.size() + box.lines.size() > 1) {
+      const auto found = cache_->bounds.find(&box);
+      if (found != cache_->bounds.end()) return found->second;
+    }
+    const size_t before = boundsWork_++;
+    for (const Line& line : box.lines) {
+      for (const LineItem& item : line.items) Join(out, item.rect.x, item.rect.y, item.rect.width, item.rect.height);
+    }
+    JoinChildren(out, box, 0, 0, 0, 0);
+    // (Kept where working it out again is more than a few boxes' work: a page of thousands of cards keeps one for each card, not one for each box.)
+    if (box.children.size() + box.lines.size() > 1 && boundsWork_ - before > 4) cache_->bounds.emplace(&box, out);
+    return out;
+  }
+
+  // Whether nothing of a box whose border box's corner is at (x, y), or of anything under it, can be seen.
+  bool Offscreen(const Box& box, double x, double y) {
+    if (transformDepth_ != 1 || NoCull()) return false;
+    const Bounds b = BoundsOf(box);
+    return !b.unbounded && Culled(x + b.left, y + b.top, b.right - b.left, b.bottom - b.top);
   }
 
   void PushTransformOf(double dx, double dy) {
@@ -1802,9 +1870,9 @@ class Painter {
     if (lo > hi || lo > length) return;
     const size_t loByte = layout::BytesBeforeUnit(data, static_cast<size_t>(lo)), hiByte = layout::BytesBeforeUnit(data, static_cast<size_t>(std::max<int64_t>(hi, 0)));
     // Where the piece's processed text has those bytes of the data: the first processed byte that comes from at or after each.
-    const auto processedAt = [&](size_t dataByte) {
+    const auto processedAt = [&](size_t dataByte) -> size_t {
       for (size_t p = piece.begin; p < piece.end && p < box.SourceCount(); ++p) {
-        if (box.textOffset + box.SourceByte(p) >= dataByte) return p;
+        if (box.R().textOffset + box.SourceByte(p) >= dataByte) return p;
       }
       return piece.end;
     };
@@ -1839,7 +1907,7 @@ class Painter {
     if (!color.Transparent()) {
       // (Each stretch of glyphs is of its own face: the ids are of that font.)
       const std::vector<Shadow>& shadows = TextShadowsOf(*box);
-      std::vector<layout::TextPiece::FaceRun> faces = piece.faceRuns;
+      std::vector<layout::TextPiece::FaceRun> faces(piece.faceRuns.begin(), piece.faceRuns.end());
       if (faces.empty()) faces.push_back({piece.face, 0, piece.glyphs.size()});
       double pen = 0;
       for (const layout::TextPiece::FaceRun& stretch : faces) {
@@ -1888,7 +1956,7 @@ class Painter {
         for (const LineItem& item : line.items) {
           if (item.kind == LineItem::Kind::Atomic) { plain = false; break; }
           if (!any) { left = item.rect.x; top = item.rect.y; right = item.rect.x + item.rect.width; bottom = item.rect.y + item.rect.height; any = true; }
-          else { left = std::min(left, item.rect.x); top = std::min(top, item.rect.y); right = std::max(right, item.rect.x + item.rect.width); bottom = std::max(bottom, item.rect.y + item.rect.height); }
+          else { left = std::min(left, double(item.rect.x)); top = std::min(top, double(item.rect.y)); right = std::max(right, item.rect.x + item.rect.width); bottom = std::max(bottom, item.rect.y + item.rect.height); }
         }
         if (!plain) break;
       }
@@ -2064,7 +2132,8 @@ class Painter {
       if (!c.style) continue;
       const bool context = layout::IsStackingContext(c);
       if (c.kind == Box::Kind::Block && !c.inlineLevel && (Positioned(c) || context)) AddByZ(c, lists);
-      if (!context) Hoist(c, lists);
+      // (Where nothing under it is positioned or a context there is nothing to find.)
+      if (!context && (c.kind != Box::Kind::Block || BoundsOf(c).layered)) Hoist(c, lists);
     }
   }
 
@@ -2082,6 +2151,8 @@ class Painter {
       const Box& c = *child;
       if (!c.style) continue;
       if (c.kind == Box::Kind::Block) {
+        // (Wholly out of the window, with everything in it: not collected. Only where its place is known from here: in an inline box it is not.)
+        if (!c.inlineLevel && parent.kind == Box::Kind::Block && Offscreen(c, c.x + parentAbs.x, c.y + parentAbs.y)) continue;
         const bool context = layout::IsStackingContext(c);
         if (c.inlineLevel) {
           // An atomic inline is painted with the line it is in.
@@ -2239,8 +2310,9 @@ class Painter {
   // The effects of a box on what is painted of it, then the box as a stacking context (its own, or for the purpose of the one it is in).
   void PaintStackingChild(const Box& box, bool pseudo = false) {
     if (!box.style || box.kind != Box::Kind::Block) return;
-    EnsureClipsFor(box);
     const Rect absolute = layout::AbsoluteBorderBox(box);
+    if (Offscreen(box, absolute.x, absolute.y)) return;
+    EnsureClipsFor(box);
     bool layer = false, transformed = false, fixedUndo = false, stickyUndo = false;
     if (box.style->opacity < 1 || box.style->filtered) {
       PushLayer item;
@@ -2388,6 +2460,7 @@ class Painter {
   std::unordered_map<const Box*, std::vector<const Box*>> clipChains_;
   std::set<const Box*> scrollPushed_;
   int transformDepth_ = 0;
+  size_t boundsWork_ = 0;  // the boxes whose bounds were worked out
 };
 
 }  // namespace
@@ -2488,8 +2561,8 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
     }
   }
   // The processed byte back to the node's data, and that to UTF-16 units.
-  size_t dataByte = text.textOffset + text.text.size();
-  if (at < text.SourceCount()) dataByte = text.textOffset + text.SourceByte(at);
+  size_t dataByte = text.R().textOffset + text.text.size();
+  if (at < text.SourceCount()) dataByte = text.R().textOffset + text.SourceByte(at);
   const std::string& data = static_cast<const dom::CharacterData*>(text.node)->Data();
   node = text.node;
   offset = static_cast<uint32_t>(layout::UnitsBeforeByte(data, std::min(dataByte, data.size())));

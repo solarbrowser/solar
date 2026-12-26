@@ -121,8 +121,8 @@ void LayoutRuby(LayoutContext& lc, Box& box, double contentWidth, double& conten
     x += column.width;
     // (position: relative moves a member from where it was put.)
     for (Box* b : column.members) {
-      b->x += b->shiftX;
-      b->y += b->shiftY;
+      b->x += b->ShiftX();
+      b->y += b->ShiftY();
     }
   }
   contentHeight = maxAscent + maxDescent;
@@ -133,7 +133,7 @@ void LayoutRuby(LayoutContext& lc, Box& box, double contentWidth, double& conten
     if (base->lines.empty() || base->lines[0].items.empty()) continue;
     const Line& line = base->lines[0];
     double content = 0;
-    for (const LineItem& item : line.items) if (item.kind == LineItem::Kind::Text) content = std::max(content, item.rect.height);
+    for (const LineItem& item : line.items) if (item.kind == LineItem::Kind::Text) content = std::max(content, double(item.rect.height));
     if (content <= 0) continue;
     const double half = std::max(0.0, (line.rect.height - content) / 2);
     leadingOver = std::max(leadingOver, half);

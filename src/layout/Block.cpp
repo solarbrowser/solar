@@ -304,23 +304,23 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     return;
   }
   if (s.display == Display::Ruby && !box.children.empty() && box.children[0]->R().rubyRole != 0) {
-    RubyContentSizes(lc, box, box.minContent, box.maxContent);
+    { double mn = box.minContent, mx = box.maxContent; RubyContentSizes(lc, box, mn, mx); box.minContent = mn; box.maxContent = mx; }
     return;
   }
   if (IsFlexDisplay(s.display)) {
-    FlexContentSizes(lc, box, box.minContent, box.maxContent);
+    { double mn = box.minContent, mx = box.maxContent; FlexContentSizes(lc, box, mn, mx); box.minContent = mn; box.maxContent = mx; }
     return;
   }
   if (IsGridDisplay(s.display)) {
-    GridContentSizes(lc, box, box.minContent, box.maxContent);
+    { double mn = box.minContent, mx = box.maxContent; GridContentSizes(lc, box, mn, mx); box.minContent = mn; box.maxContent = mx; }
     return;
   }
   if (IsTableDisplay(s.display) && !box.replaced) {
-    TableContentSizes(lc, box, box.minContent, box.maxContent);
+    { double mn = box.minContent, mx = box.maxContent; TableContentSizes(lc, box, mn, mx); box.minContent = mn; box.maxContent = mx; }
     return;
   }
   if (box.hasInlineContent) {
-    InlineContentSizes(lc, box, box.minContent, box.maxContent);
+    { double mn = box.minContent, mx = box.maxContent; InlineContentSizes(lc, box, mn, mx); box.minContent = mn; box.maxContent = mx; }
     return;
   }
   for (auto& child : box.children) {
@@ -346,16 +346,16 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
     }
     const double maxW = ResolveSize(cs.maxWidth, kNaN);
     if (Known(maxW)) { mn = std::min(mn, maxW); mx = std::min(mx, maxW); }
-    else if (cs.maxWidth.kind == Length::Kind::MinContent) { mn = std::min(mn, child->minContent); mx = std::min(mx, child->minContent); }
-    else if (cs.maxWidth.kind == Length::Kind::MaxContent) { mn = std::min(mn, child->maxContent); mx = std::min(mx, child->maxContent); }
-    else if (cs.maxWidth.kind == Length::Kind::FitContent) { mn = std::min(mn, child->minContent); mx = std::min(mx, child->maxContent); }
+    else if (cs.maxWidth.kind == Length::Kind::MinContent) { mn = std::min(mn, double(child->minContent)); mx = std::min(mx, double(child->minContent)); }
+    else if (cs.maxWidth.kind == Length::Kind::MaxContent) { mn = std::min(mn, double(child->maxContent)); mx = std::min(mx, double(child->maxContent)); }
+    else if (cs.maxWidth.kind == Length::Kind::FitContent) { mn = std::min(mn, double(child->minContent)); mx = std::min(mx, double(child->maxContent)); }
     const double minW = ResolveSize(cs.minWidth, kNaN);
     if (Known(minW)) { mn = std::max(mn, minW); mx = std::max(mx, minW); }
-    else if (cs.minWidth.kind == Length::Kind::MinContent) { mn = std::max(mn, child->minContent); mx = std::max(mx, child->minContent); }
-    else if (cs.minWidth.kind == Length::Kind::MaxContent) { mn = std::max(mn, child->maxContent); mx = std::max(mx, child->maxContent); }
-    else if (cs.minWidth.kind == Length::Kind::FitContent) { mn = std::max(mn, child->minContent); mx = std::max(mx, child->maxContent); }
-    box.minContent = std::max(box.minContent, mn + extras);
-    box.maxContent = std::max(box.maxContent, mx + extras);
+    else if (cs.minWidth.kind == Length::Kind::MinContent) { mn = std::max(mn, double(child->minContent)); mx = std::max(mx, double(child->minContent)); }
+    else if (cs.minWidth.kind == Length::Kind::MaxContent) { mn = std::max(mn, double(child->maxContent)); mx = std::max(mx, double(child->maxContent)); }
+    else if (cs.minWidth.kind == Length::Kind::FitContent) { mn = std::max(mn, double(child->minContent)); mx = std::max(mx, double(child->maxContent)); }
+    box.minContent = std::max(double(box.minContent), mn + extras);
+    box.maxContent = std::max(double(box.maxContent), mx + extras);
   }
 }
 
@@ -472,7 +472,7 @@ void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double 
       top = {child.topPositive, child.topNegative};
       bottom = {child.bottomPositive, child.bottomNegative};
     }
-    const double relativeX = child.shiftX, relativeY = child.shiftY;
+    const double relativeX = child.ShiftX(), relativeY = child.ShiftY();
     if (child.collapsedThrough) {
       pending.Add(top);
       pending.Add(bottom);
@@ -533,20 +533,20 @@ void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double 
     // Everything pending touches the box's top: it is the margin of the box's own, and of its bottom if that is open too.
     escapedTop = pending;
     if (bottomOpen) {
-      P.bottomPositive = std::max(P.bottomPositive, pending.positive);
-      P.bottomNegative = std::min(P.bottomNegative, pending.negative);
+      P.bottomPositive = std::max(double(P.bottomPositive), pending.positive);
+      P.bottomNegative = std::min(double(P.bottomNegative), pending.negative);
     }
     contentHeight = 0;
   } else if (bottomOpen) {
-    P.bottomPositive = std::max(P.bottomPositive, pending.positive);
-    P.bottomNegative = std::min(P.bottomNegative, pending.negative);
+    P.bottomPositive = std::max(double(P.bottomPositive), pending.positive);
+    P.bottomNegative = std::min(double(P.bottomNegative), pending.negative);
     contentHeight = placedAny ? y : 0;
   } else {
     contentHeight = y + pending.Sum();
   }
   // The margins that escaped the top join the box's own.
-  P.topPositive = std::max(P.topPositive, escapedTop.positive);
-  P.topNegative = std::min(P.topNegative, escapedTop.negative);
+  P.topPositive = std::max(double(P.topPositive), escapedTop.positive);
+  P.topNegative = std::min(double(P.topNegative), escapedTop.negative);
 }
 
 }  // namespace
@@ -663,7 +663,7 @@ static void LayoutBlockLevelDetecting(LayoutContext& lc, Box& box, double cbWidt
 
 namespace {
 
-bool SameNumber(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+bool SameNumber(Coord a, double b) { const Coord c(b); return a.v == c.v || (std::isnan(a.v) && std::isnan(c.v)); }
 
 // A box in a block container's flow, whose parent only places it (and does not reach into what is inside it afterwards), outside of multicol containers.
 bool InlineAtomMemoOff() {
@@ -771,7 +771,7 @@ void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
   box.scrollbarForce[0] = memo.scrollbarForce[0]; box.scrollbarForce[1] = memo.scrollbarForce[1];
   box.topPositive = memo.topPositive; box.topNegative = memo.topNegative; box.bottomPositive = memo.bottomPositive; box.bottomNegative = memo.bottomNegative;
   box.collapsedThrough = memo.collapsedThrough;
-  box.staticX = memo.staticX; box.staticY = memo.staticY; box.shiftX = memo.shiftX; box.shiftY = memo.shiftY;
+  box.staticX = memo.staticX; box.staticY = memo.staticY; box.SetShift(memo.shiftX, memo.shiftY);
   box.baseline = memo.baseline; box.firstBaseline = memo.firstBaseline; box.minContent = memo.minContent; box.maxContent = memo.maxContent;
   box.ownFirstBaseline = memo.ownFirstBaseline; box.ownLastBaseline = memo.ownLastBaseline;
 }
@@ -784,7 +784,7 @@ void StoreInMemo(LayoutMemo& memo, const LayoutMemo& key, const Box& box) {
   memo.scrollbarForce[0] = box.scrollbarForce[0]; memo.scrollbarForce[1] = box.scrollbarForce[1];
   memo.topPositive = box.topPositive; memo.topNegative = box.topNegative; memo.bottomPositive = box.bottomPositive; memo.bottomNegative = box.bottomNegative;
   memo.collapsedThrough = box.collapsedThrough;
-  memo.staticX = box.staticX; memo.staticY = box.staticY; memo.shiftX = box.shiftX; memo.shiftY = box.shiftY;
+  memo.staticX = box.staticX; memo.staticY = box.staticY; memo.shiftX = box.ShiftX(); memo.shiftY = box.ShiftY();
   memo.baseline = box.baseline; memo.firstBaseline = box.firstBaseline; memo.minContent = box.minContent; memo.maxContent = box.maxContent;
   memo.ownFirstBaseline = box.ownFirstBaseline; memo.ownLastBaseline = box.ownLastBaseline;
 }
@@ -917,7 +917,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     ComputeContentSizes(lc, box);
     if (s.width.kind == Length::Kind::MinContent) width = box.minContent;
     else if (s.width.kind == Length::Kind::MaxContent) width = box.maxContent;
-    else width = std::min(std::max(box.minContent, availableWidth - ml - mr - extrasH), box.maxContent);
+    else width = std::min(std::max(double(box.minContent), availableWidth - ml - mr - extrasH), double(box.maxContent));
     widthAuto = false;
   } else if (s.width.kind == Length::Kind::Stretch && Known(availableWidth)) {
     // stretch: the margin box fills the containing block.
@@ -976,8 +976,8 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
     // A table is as wide as its columns want, within what there is, and never narrower than they can be.
     ComputeContentSizes(lc, box);
     const double available = std::max(0.0, availableWidth - ml - mr - extrasH);
-    if (widthAuto) width = std::min(std::max(box.minContent, available), box.maxContent);
-    else width = std::max(width, box.minContent);
+    if (widthAuto) width = std::min(std::max(double(box.minContent), available), double(box.maxContent));
+    else width = std::max(width, double(box.minContent));
     widthAuto = false;
     // Collapsed borders make the table's own border half of the collapsed ones; the width is as given.
   }
@@ -994,7 +994,7 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   if (widthAuto) {
     if (shrinkToFit || box.formControl) {
       ComputeContentSizes(lc, box);
-      const double twice = box.formControl ? std::min(sbH, box.maxContent) : 0;
+      const double twice = box.formControl ? std::min(sbH, double(box.maxContent)) : 0;
       const double available = std::max(0.0, availableWidth - ml - mr - extrasH);
       width = std::min(std::max(box.minContent - twice, available), box.maxContent - twice);
     } else {
@@ -1079,10 +1079,10 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   // A box's top margin is the first child's too if nothing is between them.
   const bool topOpen = !establishes && box.border.top == 0 && box.padding.top == 0;
   const bool bottomOpen = !establishes && box.border.bottom == 0 && box.padding.bottom == 0 && heightIsAuto && minH == 0;
-  box.topPositive = std::max(0.0, box.margin.top);
-  box.topNegative = std::min(0.0, box.margin.top);
-  box.bottomPositive = std::max(0.0, box.margin.bottom);
-  box.bottomNegative = std::min(0.0, box.margin.bottom);
+  box.topPositive = std::max(0.0, double(box.margin.top));
+  box.topNegative = std::min(0.0, double(box.margin.top));
+  box.bottomPositive = std::max(0.0, double(box.margin.bottom));
+  box.bottomNegative = std::min(0.0, double(box.margin.bottom));
 
   // The formatting context the contents are in, and where the content box is in it.
   Bfc ownBfc;
@@ -1205,21 +1205,22 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   }
 
   // position: relative moves the box and its contents, and nothing else.
-  box.shiftX = box.shiftY = 0;
+  double shiftX = 0, shiftY = 0;
   if (s.position == Position::Relative) {
     const double left = ResolveSize(s.inset[3], cbWidth), right = ResolveSize(s.inset[1], cbWidth);
     const double top = ResolveSize(s.inset[0], cbHeight), bottom = ResolveSize(s.inset[2], cbHeight);
-    if (Known(left)) box.shiftX = left;
-    else if (Known(right)) box.shiftX = -right;
-    if (CbDirection(box) == Direction::Rtl && Known(left) && Known(right)) box.shiftX = -right;
-    if (Known(top)) box.shiftY = top;
-    else if (Known(bottom)) box.shiftY = -bottom;
+    if (Known(left)) shiftX = left;
+    else if (Known(right)) shiftX = -right;
+    if (CbDirection(box) == Direction::Rtl && Known(left) && Known(right)) shiftX = -right;
+    if (Known(top)) shiftY = top;
+    else if (Known(bottom)) shiftY = -bottom;
+  box.SetShift(shiftX, shiftY);
   }
 
   // The baselines of a scroll container are kept within its border box: what overflows it does not count.
   if (s.overflowY != Overflow::Visible && s.overflowY != Overflow::Clip && !box.replaced) {
-    if (box.firstBaseline >= 0) box.firstBaseline = std::min(std::max(box.firstBaseline, 0.0), box.height);
-    if (box.baseline >= 0) box.baseline = std::min(std::max(box.baseline, 0.0), box.height);
+    if (box.firstBaseline >= 0) box.firstBaseline = std::min(std::max(double(box.firstBaseline), 0.0), double(box.height));
+    if (box.baseline >= 0) box.baseline = std::min(std::max(double(box.baseline), 0.0), double(box.height));
   }
   box.ownFirstBaseline = box.firstBaseline;
   box.ownLastBaseline = box.baseline;
@@ -1627,7 +1628,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
     key.inlineSide = static_cast<int>(inlineSide); key.blockSide = static_cast<int>(blockSide); key.cbMode = static_cast<int>(cbMode); key.cbDirection = static_cast<int>(cbDirection);
     key.orthogonal = orthogonalToCb;
     const PlacedMemo* was = a.memoStore ? a.memoStore->placed.get() : nullptr;
-    if (was && was->out.valid && a.placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
+    if (was && was->out.valid && a.memoStore->placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
       const double sx = a.staticX, sy = a.staticY;
       RestoreFromMemo(a, was->out);
       a.staticX = sx;
@@ -1676,7 +1677,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   const auto shrink = [&](double avail) {
     if (stretchW) return std::max(0.0, avail);  // stretch: all of the room
     ComputeContentSizes(lc, a);
-    return std::min(std::max(a.minContent, std::max(0.0, avail)), a.maxContent);
+    return std::min(std::max(double(a.minContent), std::max(0.0, avail)), double(a.maxContent));
   };
   // What stretch comes to: all the room from the inset (the static position for an inset that is auto) to the other.
   const auto stretchAvailable = [&]() { return std::max(0.0, cw - (Known(L) ? L : (Known(R) ? 0.0 : staticLeft)) - (Known(R) ? R : 0.0) - ml - mr - extrasH); };
@@ -1687,7 +1688,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
     ComputeContentSizes(lc, a);
     if (l.kind == Length::Kind::MinContent) return a.minContent;
     if (l.kind == Length::Kind::MaxContent) return a.maxContent;
-    return std::min(std::max(a.minContent, stretchAvailable()), a.maxContent);
+    return std::min(std::max(double(a.minContent), stretchAvailable()), double(a.maxContent));
   };
   const auto clampW = [&](double w) {
     const double maxW = ResolveSize(s.maxWidth, cw);
@@ -1826,7 +1827,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
     PlacedMemo& placed = *a.memoStore->placed;
     placed = key;
     StoreInMemo(placed.out, LayoutMemo(), a);
-    a.placedSerial = static_cast<uint32_t>(lc.tree.serial);
+    a.memoStore->placedSerial = static_cast<uint32_t>(lc.tree.serial);
   } else if (a.memoStore && a.memoStore->placed) {
     a.memoStore->placed->out.valid = false;
   }
@@ -1868,8 +1869,8 @@ void LayoutRoot(LayoutContext& lc) {
     lc.cbX = 0;
     lc.boxY = 0;
     LayoutBlockLevel(lc, *child, inlineSize, blockSize);
-    child->x = child->margin.left + child->shiftX;
-    child->y = child->margin.top + child->shiftY;
+    child->x = child->margin.left + child->ShiftX();
+    child->y = child->margin.top + child->ShiftY();
     bottom = std::max(bottom, child->y + child->height + child->margin.bottom);
   }
   icb.ownWidth = inlineSize;

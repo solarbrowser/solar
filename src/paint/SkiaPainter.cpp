@@ -1003,6 +1003,103 @@ void DrawBorderSide(SkCanvas& canvas, const DrawBorder& b, int side, const SkRRe
   canvas.restore();
 }
 
+// Where the items of each layer of opacity draw, in the coordinates the layer is made in: a layer is made no larger than that (without it each is of the whole
+// picture, however small what is in it, and a page with a few half-seen boxes took tens of milliseconds a frame), and one that is out of the picture is not drawn at all.
+struct LayerExtent {
+  SkRect bounds = SkRect::MakeEmpty();
+  bool known = false;  // false: what is in it may draw anywhere (a filter, a mask, a matrix that is not of the plane, something that moves with the scroll)
+  size_t end = 0;      // the PopLayer of it
+};
+
+std::vector<LayerExtent> LayerExtents(const DisplayList& list) {
+  struct Open {
+    size_t item;  // the PushLayer
+    SkRect bounds;
+    bool known;
+    size_t matrices;  // how many there were when it was made
+  };
+  std::vector<LayerExtent> out;
+  std::vector<Open> open;
+  std::vector<SkMatrix> matrices{SkMatrix::I()};  // of each transform, clip, mask and layer there is, which are popped in turn
+  const auto rectOf = [](const RectF& r) { return SkRect::MakeXYWH(r.x, r.y, r.width, r.height); };
+  const auto unknown = [&] {
+    for (Open& layer : open) layer.known = false;
+  };
+  const auto add = [&](SkRect local) {
+    if (open.empty()) return;
+    local.outset(2, 2);  // (room for the edges that are smoothed)
+    SkRect moved;
+    matrices.back().mapRect(&moved, local);
+    open.back().bounds.join(moved);
+  };
+  for (size_t i = 0; i < list.items.size(); ++i) {
+    const Item& item = list.items[i];
+    if (const auto* layer = std::get_if<PushLayer>(&item)) {
+      if (out.empty()) out.resize(list.items.size());
+      if (!layer->filter.empty()) unknown();
+      open.push_back({i, SkRect::MakeEmpty(), layer->filter.empty(), matrices.size()});
+      matrices.push_back(SkMatrix::I());  // (what is in the layer is measured in the coordinates it is made in)
+    } else if (std::holds_alternative<PushClip>(item)) {
+      matrices.push_back(matrices.back());
+    } else if (const auto* transform = std::get_if<PushTransform>(&item)) {
+      const float* m = transform->matrix.m;
+      SkMatrix next = matrices.back();
+      if (transform->followsScroll || transform->sticky.valid || m[2] != 0 || m[3] != 0 || m[6] != 0 || m[7] != 0) unknown();
+      else next.preConcat(SkMatrix::MakeAll(m[0], m[4], m[12], m[1], m[5], m[13], 0, 0, 1));
+      matrices.push_back(next);
+    } else if (std::holds_alternative<PushMask>(item)) {
+      unknown();
+      matrices.push_back(matrices.back());
+    } else if (std::holds_alternative<PopClip>(item) || std::holds_alternative<PopTransform>(item) || std::holds_alternative<PopMask>(item)) {
+      if (matrices.size() > 1) matrices.pop_back();
+    } else if (std::holds_alternative<PopLayer>(item)) {
+      if (open.empty()) continue;
+      const Open done = open.back();
+      open.pop_back();
+      matrices.resize(done.matrices);
+      out[done.item] = {done.bounds, done.known, i};
+      if (!done.known) unknown();
+      else add(done.bounds);
+    } else if (open.empty()) {
+      continue;
+    } else if (const auto* fill = std::get_if<FillRoundedRect>(&item)) {
+      add(rectOf(fill->rect.rect));
+    } else if (const auto* border = std::get_if<DrawBorder>(&item)) {
+      add(rectOf(border->outer.rect));
+    } else if (const auto* glyphs = std::get_if<DrawGlyphs>(&item)) {
+      float left = 0, right = 0, top = 0, bottom = 0;
+      for (size_t k = 0; k + 1 < glyphs->offsets.size(); k += 2) {
+        left = std::min(left, glyphs->offsets[k]);
+        right = std::max(right, glyphs->offsets[k]);
+        top = std::min(top, glyphs->offsets[k + 1]);
+        bottom = std::max(bottom, glyphs->offsets[k + 1]);
+      }
+      // (A glyph reaches past where it is put: two sizes of the font are allowed on every side.)
+      const float room = glyphs->size * 2;
+      const SkRect run = SkRect::MakeLTRB(glyphs->x + left - room, glyphs->y + top - room, glyphs->x + right + room, glyphs->y + bottom + room);
+      add(run);
+      for (const Shadow& shadow : glyphs->shadows) add(run.makeOffset(shadow.dx, shadow.dy).makeOutset(shadow.blur * 2, shadow.blur * 2));
+    } else if (const auto* box = std::get_if<DrawBoxShadow>(&item)) {
+      SkRect shape = rectOf(box->shape.rect);
+      const float reach = box->shadow.blur * 2 + std::fabs(box->shadow.spread);
+      if (!box->shadow.inset) shape = shape.makeOffset(box->shadow.dx, box->shadow.dy).makeOutset(reach, reach);
+      add(shape);
+    } else if (const auto* outline = std::get_if<DrawOutline>(&item)) {
+      const float reach = std::max(0.0f, outline->offset + outline->width);
+      add(rectOf(outline->shape.rect).makeOutset(reach, reach));
+    } else if (const auto* image = std::get_if<DrawImage>(&item)) {
+      add(rectOf(image->clip.rect));
+    } else if (const auto* background = std::get_if<DrawImageLayer>(&item)) {
+      add(rectOf(background->layer.clip.rect));
+    } else if (const auto* video = std::get_if<DrawVideo>(&item)) {
+      add(rectOf(video->clip.rect));
+    } else if (const auto* canvas = std::get_if<DrawCanvas>(&item)) {
+      add(rectOf(canvas->clip.rect));
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas) { Draw(list, canvas, list.scrollX, list.scrollY); }
@@ -1019,7 +1116,9 @@ void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas, double scrollX
     SkCanvas& canvas;
     ~Restore() { canvas.restore(); }
   } restore{canvas};
-  for (const Item& item : list.items) {
+  const std::vector<LayerExtent> extents = LayerExtents(list);  // (empty where there is no layer)
+  for (size_t at = 0; at < list.items.size(); ++at) {
+    const Item& item = list.items[at];
     if (const auto* fill = std::get_if<FillRoundedRect>(&item)) {
       SkPaint paint;
       paint.setAntiAlias(true);
@@ -1133,7 +1232,12 @@ void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas, double scrollX
       canvas.restore();
     } else if (const auto* layer = std::get_if<PushLayer>(&item)) {
       if (layer->filter.empty()) {
-        canvas.saveLayerAlphaf(nullptr, layer->opacity);
+        const LayerExtent& extent = extents[at];
+        if (extent.known && (extent.bounds.isEmpty() || canvas.quickReject(extent.bounds))) {
+          at = extent.end;  // (nothing of it is in the picture: it, and its end, are passed over)
+          continue;
+        }
+        canvas.saveLayerAlphaf(extent.known ? &extent.bounds : nullptr, layer->opacity);
       } else {
         SkPaint paint;
         paint.setAlphaf(layer->opacity);

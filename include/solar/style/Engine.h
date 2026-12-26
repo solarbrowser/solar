@@ -134,14 +134,22 @@ class Engine {
   // What comes from outside the document, asked for once after each change.
   const Environment& Outside();
   // ... with the sizes of the element's container, for a style of these that has a unit of them; `asked` told when it has.
-  Environment OutsideOf(dom::Element* element, const std::vector<Won>& winners, const std::vector<CustomDeclared>& custom, const ComputedStyle* parent, bool pseudoElement, bool* asked);
+  Environment OutsideOf(dom::Element* element, const Winners& winners, const ComputedStyle* parent, bool pseudoElement, bool* asked);
   // Whether the element's style was made from a size of a container, or a rule's question of one; and whether it or one above it is a size container.
  public:
   bool AsksContainers(const dom::Element* element) const;
   bool InSizeContainer(dom::Element* element);
 
  private:
-  std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::vector<Won> winners, std::vector<CustomDeclared> custom, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked = nullptr);
+  std::shared_ptr<const ComputedStyle> Make(const dom::Element* element, std::shared_ptr<const Winners> winners, std::shared_ptr<const ComputedStyle> parent, const std::string& pseudo, bool* asked = nullptr);
+  // The one there is of winners alike, or these.
+  std::shared_ptr<const Winners> Interned(Winners&& winners);
+  std::unordered_multimap<size_t, std::weak_ptr<const Winners>> winners_;
+  size_t sweepWinnersAt_ = 1024;
+  // The environment there is that says the same, or one that says this.
+  std::shared_ptr<const Environment> Kept(Environment&& environment);
+  std::shared_ptr<const Environment> kept_[4];
+  unsigned keptNext_ = 0;
   // The stamps of a slot: of itself, of what is under it, of its children; the last two for all of them (key 0) or for those with a key.
   enum class Which : uint8_t { Self, Below, Children, ChildTrees };
   struct Uncommitted {

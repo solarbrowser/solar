@@ -8,6 +8,7 @@
 
 #include "solar/css/HideRules.h"
 #include "solar/dom/Node.h"
+#include "solar/gui/FilterPages.h"
 #include "solar/net/ContentFilter.h"
 #include "solar/net/Http1Parser.h"
 #include "solar/url/UrlApi.h"
@@ -44,7 +45,10 @@ const css::HideRules* HidesOf(dom::Document* document) {
   if (address && (address->scheme == "http" || address->scheme == "https")) {
     const std::string host = url::GetHostname(*address);
     auto found = kept.find(host);
-    if (found == kept.end() && kept.size() < 1000) found = kept.emplace(host, Cosmetics().ForHost(host)).first;
+    if (found == kept.end() && kept.size() < 1000) {
+      found = kept.emplace(host, Cosmetics().ForHost(host)).first;
+      ReleaseFilterLists();
+    }
     if (found != kept.end()) rules = found->second.get();
   }
   lastDocument = document;

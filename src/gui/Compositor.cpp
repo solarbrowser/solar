@@ -34,6 +34,19 @@ namespace solar::gui {
 
 using net::ipc::Writer;
 
+namespace {
+
+// Whether drawing `b` comes to the picture `a` does (at the same scroll). A canvas and a video are asked for their picture as they are drawn: a list with one is never the same.
+bool SameDrawing(const paint::DisplayList& a, const paint::DisplayList& b) {
+  if (a.items.size() != b.items.size()) return false;
+  for (size_t i = 0; i < a.items.size(); ++i) {
+    if (std::holds_alternative<paint::DrawCanvas>(b.items[i]) || std::holds_alternative<paint::DrawVideo>(b.items[i]) || !(a.items[i] == b.items[i])) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 // The compositor: the scroll of the page (a wheel step is a glide), the scrollbar, and the drawing of the display list the page made, at the scroll it has now, into a picture the window
 // shows. It is on a thread of its own so that a script that runs long does not stop the page from scrolling. Returns when the program is to end.
 void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
@@ -78,6 +91,8 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
     return true;
   };
   bool dirty = true;
+  // When the scrollbar, left alone, begins to fade: nothing is drawn until then.
+  Clock::time_point fadeAt = Clock::time_point::max();
   bool running = true;
   std::string shotPath;
   wire::Geometry known;  // (what the window last said it is)
@@ -150,10 +165,15 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
       const double sinceDrawn = std::chrono::duration<double>(Clock::now() - lastDrawn).count();
       pictureIn = std::min(pictureIn, std::max(0.0, 0.25 - sinceDrawn));
     }
-    const bool animating = pictureIn <= 0 || gliding || (std::chrono::duration<double>(Clock::now() - scrollActive).count() < 1.5 && frame.maxY > 0.5);
+    const bool animating = pictureIn <= 0 || gliding;
     // (It waits for the window, the page, or the test script to tell it something, or for a time to pass: a frame is due only while something moves.)
-    if (!dirty && !animating) shared.WaitCompositor(std::chrono::microseconds(std::clamp<int64_t>(static_cast<int64_t>(pictureIn * 1e6), 1000, 50000)));
-    else if (stalledForBuffer) shared.WaitCompositor(std::chrono::milliseconds(4));
+    if (!dirty && !animating) {
+      int64_t wait = std::clamp<int64_t>(static_cast<int64_t>(pictureIn * 1e6), 1000, 50000);
+      if (fadeAt != Clock::time_point::max()) wait = std::clamp<int64_t>(std::chrono::duration_cast<std::chrono::microseconds>(fadeAt - Clock::now()).count(), 0, wait);
+      shared.WaitCompositor(std::chrono::microseconds(wait));
+    } else if (stalledForBuffer) {
+      shared.WaitCompositor(std::chrono::milliseconds(4));
+    }
     for (Shared::CompositorInput& input : shared.TakeCompositor()) {
       if (input.kind == Shared::CompositorInput::Kind::Released) {
         if (input.index < slots.size()) slots[input.index].held = false;
@@ -287,11 +307,14 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
       }
     }
     if (Frame next; shared.TakeFrame(next)) {
+      // (A page that changed in nothing that is seen posts a list that draws what the last one did: it is not drawn, sent to the GPU's process and shown again.)
+      const bool same = frame.list && next.list && next.maxX == frame.maxX && next.maxY == frame.maxY && SameDrawing(*frame.list, *next.list);
+      if (same) next.list = frame.list;
       frame = std::move(next);
       // (What can be scrolled to is what the page says it is now.)
       clampTargets();
       if (y > std::max(0.0, frame.maxY) || x > std::max(0.0, frame.maxX)) scrollTo(x, y);
-      dirty = true;
+      if (!same) dirty = true;
     }
     if (gliding) {
       const auto now = Clock::now();
@@ -308,6 +331,10 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
         gliding = false;
       }
       publish();
+      dirty = true;
+    }
+    if (fadeAt <= Clock::now()) {
+      fadeAt = Clock::time_point::max();
       dirty = true;
     }
     if (!dirty && !animating) continue;
@@ -375,7 +402,8 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
         shape.height = static_cast<float>(bar.height);
         shape.windowWidth = shared.width.load();
         shape.windowHeight = shared.height.load();
-        if (alpha < 1.0 || idle < 1.4) dirty = true;
+        if (alpha < 1.0) dirty = true;  // (fading: the next picture is another, the last of them without the bar)
+        else if (!barHover && !barDrag) fadeAt = scrollActive + std::chrono::milliseconds(1001);
       }
     }
     const auto rasterStart = Clock::now();
