@@ -68,6 +68,8 @@ struct JsCollection : Quanta::DOMObject {
   static uint32_t IndexedLength(Quanta::Context& ctx, JsCollection& self);
   static bool NamedGetter(Quanta::Context& ctx, JsCollection& self, const std::string& name, Quanta::Value& out);
   static std::vector<std::string> NamedKeys(Quanta::Context& ctx, JsCollection& self);
+  // A NodeList has no named properties: a name that is not an index is its plain object's, which the engine can cache like an ordinary one's.
+  static bool HasNamedProperties(const JsCollection& self) { return !self.isNodeList; }
   static constexpr bool LegacyUnenumerableNamedProperties = true;
 
   void Visit(Quanta::Visitor& visitor) {
