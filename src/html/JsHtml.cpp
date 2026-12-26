@@ -2068,16 +2068,18 @@ const char* const kLazyScript = R"JS(
   const sourceOf = globalThis.__solarLazySource, done = globalThis.__solarLazyDone, indirectEval = globalThis.eval;
   delete globalThis.__solarLazySource;
   delete globalThis.__solarLazyDone;
-  Object.defineProperty(globalThis, "__solarLazy", { configurable: true, value: (id, specs) => {
+  Object.defineProperty(globalThis, "__solarLazy", { configurable: true, value: (id, specs, around) => {
     const stubs = [];
     let loaded = false;
     const ensure = () => {
       if (loaded) return;
       loaded = true;
       for (const [target, name] of stubs) delete target[name];
-      // (Run as the global code it is, which a nested Evaluate of the host would not be: it would disturb the script that is running.)
+      // (Run as the global code it is, which a nested Evaluate of the host would not be: it would disturb the script that is running. What the program gave it to run with
+      // is given back for the time it runs: see kWebApiLazySpec.)
       const source = sourceOf(id);
-      try { (0, indirectEval)(source); } finally { done(); }
+      if (around) around.before();
+      try { (0, indirectEval)(source); } finally { done(); if (around) around.after(); }
     };
     for (const [target, names, enumerable] of specs) {
       for (const name of names) {
@@ -2101,8 +2103,39 @@ __solarLazy("typedom", [
   [CSS, "number percent fr em ex cap ch ic lh rem rex rcap rch ric rlh vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax cm mm Q in pt pc px deg grad rad turn s ms Hz kHz dpi dpcm dppx x".split(" "), true],
   ...["CSSStyleRule", "CSSKeyframeRule", "CSSPageRule", "CSSNestedDeclarations"].filter((n) => typeof globalThis[n] === "function").map((n) => [globalThis[n].prototype, ["styleMap"], true]),
 ]);
-delete globalThis.__solarLazy;
 )JS";
+
+// The Web APIs of src/web-api/js that a page uses only if it is written for them, and that make nothing but what is listed here when they run (no listener, nothing put in
+// place of what was there, nothing of the page's read). Each is run when one of its members is first touched. `helpers` are what the program gave the script to run with:
+// they are kept until it runs, and those it alone uses are taken off the window at once (they were there until it took them).
+struct LazyWebApi {
+  const char* file;
+  const char* specs;  // the arguments of __solarLazy after the id, as script
+  const char* helpers;  // the globals it reads as it starts, separated by spaces
+  const char* own;  // of those, the ones nothing else reads
+};
+const LazyWebApi kLazyWebApis[] = {
+  {"xpath.js", R"([[globalThis, ["XPathResult", "XPathExpression", "XPathEvaluator"], false], [Document.prototype, ["createExpression", "createNSResolver", "evaluate"], true]])", "", ""},
+  {"urlpattern.js", R"([[globalThis, ["URLPattern"], false]])", "", ""},
+  {"webrtc.js", R"([[globalThis, ["RTCPeerConnection", "RTCSessionDescription", "RTCIceCandidate", "RTCPeerConnectionIceEvent", "RTCDataChannel", "webkitRTCPeerConnection"], false]])",
+   "__solarMarkTrusted", ""},
+  {"indexeddb.js", R"([[globalThis, ["IDBFactory", "IDBRequest", "IDBOpenDBRequest", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBKeyRange", "IDBCursor", "IDBCursorWithValue", "IDBVersionChangeEvent"], false], [globalThis, ["indexedDB"], true]])",
+   "__solarMarkTrusted __solarIdbRead __solarIdbWrite __solarIdbDelete __solarIdbList __solarCryptoKeys", "__solarIdbRead __solarIdbWrite __solarIdbDelete __solarIdbList __solarCryptoKeys"},
+  {"observable.js", R"([[globalThis, ["Observable", "Subscriber"], false], [EventTarget.prototype, ["when"], false]])", "", ""},
+  {"websocketstream.js", R"([[globalThis, ["WebSocketError", "WebSocketStream"], false]])", "", ""},
+  {"locks.js", R"([[globalThis, ["LockManager", "Lock"], false], [Navigator.prototype, ["locks"], true]])", "", ""},
+  {"compression.js", R"([[globalThis, ["CompressionStream", "DecompressionStream"], false]])", "__solarZNew __solarZWrite __solarZFinish __solarZFree", "__solarZNew __solarZWrite __solarZFinish __solarZFree"},
+};
+
+// Registers them (before the program's helpers are taken off the window: what they need is kept for them).
+std::string WebApiLazySpec() {
+  std::string out = "(() => {\n  const lazy = globalThis.__solarLazy;\n  const keep = (names) => names.filter((n) => Object.prototype.hasOwnProperty.call(globalThis, n)).map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]);\n";
+  out += "  const around = (kept) => { let put = []; return { before() { put = kept.filter(([n]) => !Object.prototype.hasOwnProperty.call(globalThis, n)); for (const [n, d] of put) Object.defineProperty(globalThis, n, d); }, after() { for (const [n] of put) delete globalThis[n]; } }; };\n";
+  for (const LazyWebApi& api : kLazyWebApis) {
+    out += "  { const kept = keep(\"" + std::string(api.helpers) + "\".split(\" \").filter(Boolean)); lazy(\"webapi:" + api.file + "\", " + api.specs + ", around(kept)); for (const n of \"" + api.own + "\".split(\" \").filter(Boolean)) delete globalThis[n]; }\n";
+  }
+  return out + "})();\n";
+}
 
 // The browser's own scripts are the same text in every window: they are parsed once more for the thread, and each window after runs what was parsed, with functions of its own (a page with five
 // frames parsed the megabyte and a half of them six times, which was most of the time and memory of a frame). The text is held once, and given to the environment that keeps what it compiled.
@@ -2129,7 +2162,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   // go by their addresses, so none of these names is one of them.)
   static const bool hidden = [] {
     for (const char* name : {"animations.js", "events.js", "fontloading.js", "forms.js", "handlers.js", "layout.js", "lazy.js", "link", "page", "platform.js", "reflect.js", "resize", "streams.js",
-                             "stubs.js", "typedom-geometry.js", "typedom-lazy.js", "typedom.js", "web-api.js", "window.js", "worker-scope.js", "xhr.js"}) {
+                             "stubs.js", "typedom-geometry.js", "typedom-lazy.js", "typedom.js", "web-api.js", "web-api-lazy.js", "window.js", "worker-scope.js", "xhr.js"}) {
       qe::HideFromStackTraces(name);
     }
     return true;
@@ -2233,10 +2266,34 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   for (const char* const* piece = web::kScriptAnimations; *piece; ++piece) animations += *piece;
   const auto animationsResult = EvaluateBuiltin(host, animations, "animations.js");
   if (!animationsResult.ok) std::fprintf(stderr, "animations.js: %s\n", animationsResult.error.c_str());
-  // And the Web APIs of src/web-api that are written in script.
+  // And the Web APIs of src/web-api that are written in script (in a window, those most pages never use when they are first asked for: see kLazyWebApis).
   qe::DefineGlobalFunction(ctx, "__solarSetHelper", SetHelper, 2);  // (for these too: forms.js took it away)
-  const auto webApiResult = EvaluateBuiltin(host, webapi::Script(), "web-api.js");
-  if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
+  static const bool eagerWebApis = std::getenv("SOLAR_EAGER_WEB_APIS") != nullptr;
+  if constexpr (std::is_same_v<Host, qe::Realm>) {
+    if (!eagerWebApis) {
+      // (Made again for each window, not kept: it is three quarters of a megabyte.)
+      std::string eager;
+      eager.reserve(800000);
+      webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
+        const bool lazy = std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
+        if (!lazy) {
+          eager += source;
+          eager += '\n';
+        } else if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) {
+          kept = source;
+        }
+      });
+      const auto webApiResult = EvaluateBuiltin(host, eager, "web-api.js");
+      if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
+      const auto lazyResult = EvaluateBuiltin(host, WebApiLazySpec(), "web-api-lazy.js");
+      if (!lazyResult.ok) std::fprintf(stderr, "web-api-lazy.js: %s\n", lazyResult.error.c_str());
+    }
+  }
+  if (!std::is_same_v<Host, qe::Realm> || eagerWebApis) {
+    const auto webApiResult = EvaluateBuiltin(host, webapi::Script(), "web-api.js");
+    if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
+  }
+  host.Evaluate("delete globalThis.__solarLazy;", "web-api.js");
   host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper; globalThis.__solarTakePaintTools?.(); delete globalThis.__solarTakePaintTools;", "web-api.js");  // (each of the program's scripts has taken it by now)
   host.Evaluate(kHideEngineGlobalsScript, "web-api.js");
 }
