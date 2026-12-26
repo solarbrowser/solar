@@ -75,7 +75,9 @@ const std::vector<Node*>& JsCollection::Items() {
       }
       break;
     case Kind::ByTagName: {
-      const bool htmlDocument = root->nodeDocument && root->nodeDocument->isHtml;
+      // (A document is its own: its nodeDocument is null, and document.getElementsByTagName("HEAD") found nothing.)
+      const Document* document = root->IsDocument() ? AsDocument(root) : root->nodeDocument;
+      const bool htmlDocument = document && document->isHtml;
       const std::string lowered = Lower(name);
       for (Node* node = root->NextInTree(root); node; node = node->NextInTree(root)) {
         Element* element = AsElement(node);
