@@ -176,7 +176,7 @@ class TreeBuilder {
   static bool IsSpecial(const dom::Element* element);
   static bool IsFormatting(std::string_view name);
   void SwitchMode(Mode mode) { mode_ = mode; }
-  void StopParsing() { done_ = true; }
+  void StopParsing();
 
   Quanta::Context& ctx_;
   dom::Document* document_;

@@ -844,6 +844,7 @@ void AfterRemove(dom::Node* node, bool) {
   Watched watched;
   WatchedIn(node, watched);
   for (dom::Element* style : watched.styles) {
+    if (style->extras) style->extras->styleOpenInParser = false;  // (out of the document, it is no parser's to finish)
     if (style->nodeDocument && style->nodeDocument->context) UpdateStyle(style);
   }
   for (dom::Element* link : watched.links) {
@@ -1249,7 +1250,7 @@ bool LoadPageIn(Quanta::Embed::Realm& realm, dom::Document* document, const std:
 // The text of a style element changed: its sheet is made again.
 void ChildrenChanged(dom::Node* parent) {
   dom::Element* element = dom::AsElement(parent);
-  if (element && element->IsHtml("style") && element->nodeDocument && element->nodeDocument->context) UpdateStyle(element);
+  if (element && element->IsHtml("style") && !element->X().styleOpenInParser && element->nodeDocument && element->nodeDocument->context) UpdateStyle(element);
 }
 
 void InstallFrameHooks() {

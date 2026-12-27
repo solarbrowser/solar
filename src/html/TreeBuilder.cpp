@@ -10,6 +10,7 @@
 #include "solar/dom/Mutation.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "solar/html/Tables.h"
 
@@ -440,8 +441,21 @@ void TreeBuilder::InsertProcessingInstruction(const Token& token, const Location
   dom::InsertUnchecked(dom::NewProcessingInstruction(ctx_, document, token.name, token.data), location.parent, location.reference);
 }
 
+void TreeBuilder::StopParsing() {
+  done_ = true;
+  // (A style element left open is one the parser is done with: its sheet is made of what it has, as if it were popped.)
+  for (dom::Element* element : open_) {
+    if (element->X().styleOpenInParser) {
+      element->MakeX().styleOpenInParser = false;
+      dom::NotifyChildrenParsed(element);
+    }
+  }
+}
+
 void TreeBuilder::GenericTextElement(Token& token, Tokenizer::State state) {
   InsertHtmlElement(token);
+  static const bool eager = std::getenv("SOLAR_STYLE_EACH_PIECE") != nullptr;
+  if (!eager && IsHtmlElement(CurrentNode(), "style")) CurrentNode()->MakeX().styleOpenInParser = true;
   tokenizer_.SetState(state);
   originalMode_ = mode_;
   mode_ = Mode::Text;
@@ -1341,7 +1355,10 @@ void TreeBuilder::TextMode(Token& token) {
     Error("expected-named-closing-tag-but-got-eof");
     Element* current = CurrentNode();
     Pop();
-    if (IsHtmlElement(current, "style")) dom::NotifyChildrenParsed(current);
+    if (IsHtmlElement(current, "style")) {
+      current->MakeX().styleOpenInParser = false;
+      dom::NotifyChildrenParsed(current);
+    }
     mode_ = originalMode_;
     Process(token);
     return;
@@ -1357,7 +1374,10 @@ void TreeBuilder::TextMode(Token& token) {
       std::string& data = static_cast<dom::CharacterData*>(child)->data;
       if (data.capacity() - data.size() > 4096) data.shrink_to_fit();
     }
-    if (IsHtmlElement(current, "style")) dom::NotifyChildrenParsed(current);
+    if (IsHtmlElement(current, "style")) {
+      current->MakeX().styleOpenInParser = false;
+      dom::NotifyChildrenParsed(current);
+    }
     // A script's end tag is where the script runs, and the parser waits for it.
     if (token.name == "script" && scriptHandler_ && IsHtmlElement(current, "script")) {
       // While the script runs, what it document.writes goes in the input where the parser is.

@@ -463,6 +463,9 @@ struct Element : Node {
     bool scriptStarted = false;
     bool scriptParserInserted = false;
     bool scriptForceAsync = true;  // a script a page makes is async until its async is set (the parser's is not)
+    // A style element on the stack of open elements of a parser: what its children are changes nothing until it is popped off it (the HTML standard's "update a
+    // style block": its text came in pieces, and the sheet was parsed for the first of them and again at the end).
+    bool styleOpenInParser = false;
     Quanta::Object* inlineStyle = nullptr;
     Quanta::Object* dataset = nullptr;  // HTMLElement.dataset
     // A template element's contents, which are not its children.
