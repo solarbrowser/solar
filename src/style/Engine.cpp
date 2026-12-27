@@ -935,15 +935,18 @@ uint64_t Engine::EpochOf(dom::Element* element) {
   return SlotOf(element)->epoch;
 }
 
-bool Engine::MayGiveContent(dom::Element* element) {
+bool Engine::MayGiveContent(dom::Element* element, bool inDocument) {
   StyleOf(element);
-  return AnyContentRule(element);
+  return AnyContentRule(element, inDocument);
 }
 
-bool Engine::AnyContentRule(dom::Element* element) {
+bool Engine::AnyContentRule(dom::Element* element, bool inDocument) {
   if (sources_.agentGivesContent(element)) return true;
+  // (An element in the document's tree, where there are no shadow trees, is in the document's: the walk up to the root was made for each element at each restyle.)
+  static const bool walk = std::getenv("SOLAR_CONTENT_WALK") != nullptr;
   dom::Node* tree = element;
-  while (dom::ParentOf(tree)) tree = dom::ParentOf(tree);
+  if (inDocument && !walk && !dom::HasShadowTrees() && element->nodeDocument) tree = element->nodeDocument;
+  else while (dom::ParentOf(tree)) tree = dom::ParentOf(tree);
   if (const RuleSet* set = Rules(tree, false); set && set->MayGiveContent(element)) return true;
   // (A host and a slotted element take rules from other trees: not looked into.)
   return element->ShadowRootInView() || dom::AssignedSlotOf(element) || (tree->IsFragment() && element->FindAttribute("part"));

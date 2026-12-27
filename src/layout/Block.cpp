@@ -1668,7 +1668,10 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
       return;
     }
   }
-  if (lc.tree.paintFrom) lc.tree.paintTouched.push_back(&a);  // (placed anew: the boxes it is in may have been left as they were)
+  if (lc.tree.paintFrom) {
+    lc.tree.paintTouched.push_back(&a);  // (placed anew: the boxes it is in may have been left as they were)
+    lc.tree.geometryTouched.push_back(&a);
+  }
   // Trial layout, for the width the contents want and the box's edges.
   Bfc scratch;
   lc.bfc = &scratch;

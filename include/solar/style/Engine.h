@@ -114,7 +114,7 @@ class Engine {
   // Brings every style there is up to date: what layout looks at before it goes by the numbers, as it does not go where nothing says to.
   void Recalc(dom::Element* root);
   // False where no rule can give ::before or ::after of the element a content: it has no box, and nothing is matched to find that out.
-  bool MayGiveContent(dom::Element* element);
+  bool MayGiveContent(dom::Element* element, bool inDocument = false);  // (inDocument: the caller knows the element is in the document's tree)
   // The style of a pseudo-element of the element ("before"), on the element's.
   std::shared_ptr<const ComputedStyle> PseudoStyleOf(dom::Element* element, const std::string& pseudo);
   // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`. `starting`: the style it comes from (@starting-style counts).
@@ -162,7 +162,7 @@ class Engine {
   // The :has() that may have changed their answer for a change at `element` (`inside`: among its children).
   void ApplyHas(dom::Element* element, bool inside);
   void Everything();
-  bool AnyContentRule(dom::Element* element);
+  bool AnyContentRule(dom::Element* element, bool inDocument = false);
   // Stamps what the rules of a tree that came, went or changed since last time can be for. `of` is the root, or the host of the tree.
   void CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree);
   // (`keys`: null for the element itself, whose stamp asks for none.)

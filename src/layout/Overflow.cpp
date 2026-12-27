@@ -174,7 +174,7 @@ struct Collector {
     const OverflowPart* part = nullptr;
     if (const auto found = parts.find(key); found != parts.end()) {
       part = &found->second;
-    } else if (tree.overflowPartsBefore && tree.KeptFromBefore(c)) {
+    } else if (tree.overflowPartsBefore && tree.GeometryKeptFromBefore(c)) {
       const OverflowParts& before = *static_cast<const OverflowParts*>(tree.overflowPartsBefore.get());
       if (const auto was = before.find(key); was != before.end()) part = &parts.emplace(key, was->second).first->second;
     }

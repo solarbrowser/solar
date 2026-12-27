@@ -461,6 +461,21 @@ struct Tree {
   }
   bool touchedKnown = false;
   std::unordered_set<const Box*> touched;  // the boxes of paintTouched and those they are in
+  // The same for what the scrollable overflow and the features of boxes are made of: the boxes of paintTouched but those that were only given other colors (their
+  // places, sizes and every other part of their styles are as they were), and those they are in.
+  std::vector<const Box*> geometryTouched;
+  bool GeometryKeptFromBefore(const Box& box) {
+    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!geometryTouchedKnown) {
+      geometryTouchedKnown = true;
+      for (const Box* b : geometryTouched) {
+        for (; b && geometryTouchedSet.insert(b).second; b = b->parent) {}
+      }
+    }
+    return !geometryTouchedSet.count(&box);
+  }
+  bool geometryTouchedKnown = false;
+  std::unordered_set<const Box*> geometryTouchedSet;
   // What the boxes under a box add to the scrollable overflow of the viewport (see ScrollableOverflow), of this tree and of the one it was made from.
   std::shared_ptr<void> overflowParts, overflowPartsBefore;
   // The scrollable overflow of the viewport, worked out once for the tree.

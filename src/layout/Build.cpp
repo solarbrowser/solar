@@ -1264,10 +1264,17 @@ class Builder {
       }
       return false;
     }
+    // (A box given only other colors keeps what its features and its part of the overflow were: the theme of a page changed every box of it, and each was walked
+    // again for both. SOLAR_RECOLOR_STRICT=1 forgets them all the same.)
+    static const bool recolorStrict = std::getenv("SOLAR_RECOLOR_STRICT") != nullptr;
     for (auto& [box, style] : plan.styles) {
+      const bool recolored = !recolorStrict && box->style && style && LayoutSameStyle(*box->style, *style);
       box->style = std::move(style);
-      box->ForgetFeatures();
-      if (lc_.tree.paintFrom) lc_.tree.paintTouched.push_back(box);
+      if (!recolored) box->ForgetFeatures();
+      if (lc_.tree.paintFrom) {
+        lc_.tree.paintTouched.push_back(box);
+        if (!recolored) lc_.tree.geometryTouched.push_back(box);
+      }
     }
     // (The boxes of the elements that have none now go, out of the registry too; those made for the elements that have one now are put where their elements are among the
     // children, and their parents are laid out again.)
@@ -1380,10 +1387,17 @@ class Builder {
     std::string lang;
   };
   std::array<KeptLang, 256> langs_;
+  // (The slot of a node: its address mixed, as elements are a size class apart and the low bits of their addresses fell on an eighth of the slots, which the walk up
+  // to the root took over from one another. SOLAR_LANG_SLOT_LOW=1 takes the low bits as they are.)
+  static size_t LangSlot(const dom::Node* node) {
+    static const bool low = std::getenv("SOLAR_LANG_SLOT_LOW") != nullptr;
+    const uintptr_t at = reinterpret_cast<uintptr_t>(node) >> 4;
+    return low ? (at & 255) : static_cast<size_t>((static_cast<uint64_t>(at) * 0x9E3779B97F4A7C15ull) >> 56);
+  }
   const std::string& LangOfKept(const dom::Node* node) {
     static const std::string none;
     if (!node) return none;
-    KeptLang& slot = langs_[(reinterpret_cast<uintptr_t>(node) >> 4) & 255];
+    KeptLang& slot = langs_[LangSlot(node)];
     if (slot.node == node) return slot.lang;
     std::string lang;
     bool own = false;
@@ -1398,7 +1412,7 @@ class Builder {
       }
     }
     if (!own) lang = LangOfKept(dom::ParentOf(node));
-    KeptLang& again = langs_[(reinterpret_cast<uintptr_t>(node) >> 4) & 255];  // (the same slot: the ones above may have taken it)
+    KeptLang& again = langs_[LangSlot(node)];  // (the same slot: the ones above may have taken it)
     again.node = node;
     again.lang = std::move(lang);
     return again.lang;

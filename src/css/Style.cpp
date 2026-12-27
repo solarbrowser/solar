@@ -5885,7 +5885,7 @@ bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   // (The engine says of ::before and ::after from the indexes of its rules, which is closer and cheaper.)
   if (!(typed && pseudo != "marker") && !PseudoNameMayHaveRules(element, pseudo)) return false;
   if (typed) {
-    if (pseudo != "marker" && !DocumentEngine(element).MayGiveContent(element)) return false;
+    if (pseudo != "marker" && !DocumentEngine(element).MayGiveContent(element, true)) return false;
     const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).PseudoStyleOf(element, pseudo);
     if (mine->Winners().empty() && mine->CustomWinners().empty()) return false;
     static const style::PropertyId content = style::PropertyIdOf("content");
@@ -5905,7 +5905,7 @@ bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
 
 bool HasBeforeOrAfterStyle(dom::Element* element) {
   static const std::string before = "before", after = "after";
-  if (NewEngine() && InDocumentTree(element) && !DocumentEngine(element).MayGiveContent(element)) return false;
+  if (NewEngine() && InDocumentTree(element) && !DocumentEngine(element).MayGiveContent(element, true)) return false;
   return HasPseudoStyle(element, before) || HasPseudoStyle(element, after);
 }
 
@@ -6134,7 +6134,7 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
 bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {
   if (NewEngine() && InDocumentTree(element) && (pseudo.empty() || pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
     style::Engine& engine = DocumentEngine(element);
-    if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element)) return false;  // (no box, nothing to animate)
+    if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element, true)) return false;  // (no box, nothing to animate)
     const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
     // (Found once for the winners, which many styles share: the winners of every element were looked through.)
     return mine->DeclaresAnimating();
