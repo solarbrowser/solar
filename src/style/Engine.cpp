@@ -284,19 +284,18 @@ const AncestorFilter& Engine::FilterAbove(const dom::Element* element) {
 
 namespace {
 
-// The attributes no rule of a page looks at, as a rule, and that are another on almost every element (an id, a link, a picture, what script keeps on it): where no
-// selector of the page's rules or of the user agent's looks at one, its value is not of what makes two elements alike, only that it is there. (The values of every
-// attribute of the element and of each one above it made the elements of a feed of posts, each with its own id and links, alike to none: 2 in 100 shared a style.)
-// Only of HTML elements: the attributes of SVG and MathML are much of their style.
-bool ValueSeldomLookedAt(std::string_view name) {
-  if (name.starts_with("data-") || name.starts_with("aria-")) return true;
-  if (name.size() > 2 && name[0] == 'o' && name[1] == 'n') return true;  // (onclick and the like)
+// What makes two elements alike is what the selectors look at, and the attributes whose values are style of their own (presentational hints, the style
+// attribute, the language and the direction). Of the other attributes of an HTML element, where no selector of the page's rules or of the user agent's looks at
+// one, only that it is there counts, not its value: an id, a link, a picture, what script keeps on an element, the attributes of a custom element. (The values of
+// every attribute of the element and of each one above it made the elements of a feed of posts, each with its own id and links, alike to none: 2 in 100 shared a
+// style.) A selector that asks only whether an attribute is there, as [thingid] does, does not make its value count. Only of HTML elements: the attributes of SVG
+// and MathML are much of their style.
+bool ValueIsStyle(std::string_view name) {
   static const std::unordered_set<std::string_view> names = {
-      "id", "href", "src", "srcset", "sizes", "alt", "title", "name", "for", "tabindex", "target", "rel", "action", "method", "role", "datetime", "loading",
-      "decoding", "fetchpriority", "crossorigin", "referrerpolicy", "integrity", "nonce", "itemprop", "itemscope", "itemtype", "itemid", "itemref",
-      "autocomplete", "placeholder", "value", "content", "charset", "http-equiv", "draggable", "spellcheck", "enterkeyhint", "inputmode", "poster", "preload",
-      "download", "ping", "hreflang", "form", "formaction", "jsaction", "jsname", "jscontroller", "jsmodel", "jslog", "aria", "nofollow", "label", "headers",
-      "accesskey", "autocapitalize", "autocorrect", "cite", "usemap", "media", "as", "blocking", "imagesrcset", "imagesizes"};
+      "style", "class", "lang", "dir", "type", "hidden", "align", "background", "bgcolor", "border", "bordercolor", "cellpadding", "cellspacing", "clear",
+      "color", "face", "height", "hspace", "noshade", "nowrap", "size", "text", "valign", "vspace", "width", "marginheight", "marginwidth", "leftmargin",
+      "rightmargin", "topmargin", "bottommargin", "link", "vlink", "alink", "frameborder", "rules", "frame", "span", "char", "charoff", "start", "reversed",
+      "open", "multiple", "disabled", "readonly", "required", "checked", "selected", "popover", "inert", "is", "contenteditable", "translate", "xmlns"};
   return names.count(name) != 0;
 }
 
@@ -332,10 +331,10 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
     text.append(attribute->localName.str()).push_back('\x1f');
     const std::string_view name = attribute->localName.str();
     bool value = true;
-    if (html && attribute->namespaceUri.str().empty() && ValueSeldomLookedAt(name)) {
+    if (html && attribute->namespaceUri.str().empty() && !ValueIsStyle(name)) {
       const Invalidation& features = rules->Features();
-      if (name == "id") value = features.OfId(attribute->Value()) || features.OfAttribute(name) || (sources_.agentLooksAt && sources_.agentLooksAt(name));
-      else value = features.OfAttribute(name) || !sources_.agentLooksAt || sources_.agentLooksAt(name);
+      if (name == "id") value = features.OfId(attribute->Value()) || features.ReadsValueOf(name) || (sources_.agentLooksAt && sources_.agentLooksAt(name));
+      else value = features.ReadsValueOf(name) || !sources_.agentLooksAt || sources_.agentLooksAt(name);
     }
     if (value) text.append(attribute->Value());
     text.push_back(value ? '\x1e' : '\x1d');
@@ -395,6 +394,8 @@ void Engine::SharingFresh() {
 
 std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
   ++matches;
+  static const bool stats = std::getenv("SOLAR_STYLE_STATS") != nullptr;
+  if (stats && matches % 5000 == 0) std::fprintf(stderr, "style: matches %llu shared %llu missed %llu\n", (unsigned long long)matches, (unsigned long long)sharedHits, (unsigned long long)sharedMisses);
   css::MatchContext matching = context;
   matchedInView_ = matchedInView_ || dom::InCommittedView();
   matching.quirks = sources_.quirks;

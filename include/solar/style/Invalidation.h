@@ -63,6 +63,8 @@ class Invalidation {
   const Effect* OfClass(std::string_view name) const { return Of(classes_, name); }
   const Effect* OfId(std::string_view name) const { return Of(ids_, name); }
   const Effect* OfAttribute(std::string_view name) const { return Of(attributes_, name); }
+  // Whether a selector asks what the value of the attribute is (and not only whether it is there). By the name in lower case.
+  bool ReadsValueOf(std::string_view name) const { return valued_.count(std::string(name)) != 0; }
   const Effect& OfState() const { return state_; }        // a pseudo-class of the element
   // Children put in or taken out: what the siblings are of each other, by a key of the parent the selector asks to be its parent (0: any parent).
   const std::unordered_map<uint32_t, Effect>& OfChildren() const { return children_; }
@@ -87,6 +89,7 @@ class Invalidation {
   void Simple(const css::SimpleSelector& simple, At at);
 
   Names classes_, ids_, attributes_;
+  std::unordered_set<std::string> valued_;  // the attributes a selector compares the value of
   Effect state_, empty_;
   bool fromEnd_ = false;
   std::unordered_map<uint32_t, Effect> children_;

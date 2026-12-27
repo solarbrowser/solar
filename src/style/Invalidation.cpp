@@ -148,7 +148,10 @@ void Invalidation::Simple(const css::SimpleSelector& simple, At at) {
   switch (simple.kind) {
     case Kind::Class: note(classes_[Lowered(simple.name.str())], at.reach); break;
     case Kind::Id: note(ids_[Lowered(simple.name.str())], at.reach); break;
-    case Kind::Attribute: note(attributes_[Lowered(simple.name.str())], at.reach); break;
+    case Kind::Attribute:
+      note(attributes_[Lowered(simple.name.str())], at.reach);
+      if (simple.op != css::AttributeOperator::Exists) valued_.insert(Lowered(simple.name.str()));
+      break;
     case Kind::Not: case Kind::Is: case Kind::Where: case Kind::Nesting: inside(at); break;
     case Kind::Has: {
       Anchor& anchor = anchors_[at.compound];
@@ -200,6 +203,7 @@ void Invalidation::Merge(const Invalidation& other) {
   for (const auto& [name, effect] : other.classes_) classes_[name].Merge(effect);
   for (const auto& [name, effect] : other.ids_) ids_[name].Merge(effect);
   for (const auto& [name, effect] : other.attributes_) attributes_[name].Merge(effect);
+  valued_.insert(other.valued_.begin(), other.valued_.end());
   state_.Merge(other.state_);
   fromEnd_ = fromEnd_ || other.fromEnd_;
   for (const auto& [key, effect] : other.children_) children_[key].Merge(effect);
