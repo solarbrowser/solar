@@ -2150,6 +2150,17 @@ const char* const kLazyScript = R"JS(
       }
     }
   };
+  // What a script reads of the window as it starts, as the window has it now (the program's helpers, which are taken off it after, and what a page may put its own in place of:
+  // URL, setTimeout): given to it for the time it runs, and what is there then is put back after.
+  lazy.around = (names) => {
+    const has = (n) => Object.prototype.hasOwnProperty.call(globalThis, n);
+    const kept = names.filter(has).map((n) => [n, describe(globalThis, n)]);
+    let then = [];
+    return {
+      before() { then = kept.map(([n]) => [n, describe(globalThis, n)]); for (const [n, d] of kept) define(globalThis, n, d); },
+      after() { for (const [n, d] of then) { if (d) define(globalThis, n, d); else delete globalThis[n]; } then = []; },
+    };
+  };
   lazy.waiting = (name) => waiting.has(name);
   lazy.whenThere = (name, f) => { const then = waiting.get(name); if (then) then.push(f); else f(); };
   define(globalThis, "__solarLazy", { configurable: true, value: lazy });
@@ -2160,15 +2171,21 @@ const char* const kLazyScript = R"JS(
 // them, and given back for the time it runs). (A window has ProgressEvent from the UI events: the script defines it only where there is none.)
 const char* const kXhrLazySpec = R"JS(
 (() => {
-  const helpers = ["__solarLoadText", "__solarSyncFetch", "__solarContentTypeOf"].filter((n) => Object.prototype.hasOwnProperty.call(globalThis, n));
-  const kept = helpers.map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]);
-  let put = [];
+  const helpers = ["__solarLoadText", "__solarSyncFetch", "__solarContentTypeOf"];
   const specs = [[globalThis, "XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest", false]];
   if (typeof globalThis.ProgressEvent !== "function") specs.push([globalThis, "ProgressEvent", false]);
-  globalThis.__solarLazy("xhr", specs, {
-    before() { put = kept.filter(([n]) => !Object.prototype.hasOwnProperty.call(globalThis, n)); for (const [n, d] of put) Object.defineProperty(globalThis, n, d); },
-    after() { for (const [n] of put) delete globalThis[n]; },
-  });
+  globalThis.__solarLazy("xhr", specs, globalThis.__solarLazy.around([...helpers, "__solarMarkTrusted", "URL"]));
+  for (const n of helpers) delete globalThis[n];
+})();
+)JS";
+
+// The font loading API (src/css/js/fontloading-*.js: FontFace, document.fonts), likewise.
+const char* const kFontLoadingLazySpec = R"JS(
+(() => {
+  const helpers = ["__solarFontOpen", "__solarFontFetch", "__solarFontLocal", "__solarFontDescriptor", "__solarFontShorthand", "__solarFontLoadRule", "__solarFontRuleState",
+                   "__solarFontsSetScript", "__solarDocumentFontFaces"];
+  globalThis.__solarLazy("fontloading", [[globalThis, "FontFace FontFaceSet FontFaceSetLoadEvent", false], [Document.prototype, ["fonts"], true]],
+                         globalThis.__solarLazy.around([...helpers, "__solarFontsPending", "setTimeout"]));
   for (const n of helpers) delete globalThis[n];
 })();
 )JS";
@@ -2395,13 +2412,15 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     std::string xhr;
     for (const char* const* piece = web::kScriptXhr; *piece; ++piece) xhr += *piece;
     static const bool eagerXhr = std::getenv("SOLAR_EAGER_XHR") != nullptr;
+    bool waits = false;
     if constexpr (std::is_same_v<Host, qe::Realm>) {
       if (!eagerXhr) {
-        if (std::string& kept = LazySources()["xhr"]; kept.empty()) kept = std::move(xhr);
+        if (std::string& kept = LazySources()["xhr"]; kept.empty()) kept = xhr;
         host.Evaluate(kXhrLazySpec, "lazy.js");
+        waits = true;
       }
     }
-    if (!xhr.empty() && (!std::is_same_v<Host, qe::Realm> || eagerXhr)) {
+    if (!waits) {
       const auto xhrResult = EvaluateBuiltin(host, xhr, "xhr.js");
       if (!xhrResult.ok) std::fprintf(stderr, "xhr.js: %s\n", xhrResult.error.c_str());
     }
@@ -2431,11 +2450,24 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   for (const char* const* piece = web::kScriptLayout; *piece; ++piece) geometry += *piece;
   const auto geometryResult = EvaluateBuiltin(host, geometry, "layout.js");
   if (!geometryResult.ok) std::fprintf(stderr, "layout.js: %s\n", geometryResult.error.c_str());
-  // And the font loading API.
-  std::string fontLoading;
-  for (const char* const* piece = web::kScriptFontLoading; *piece; ++piece) fontLoading += *piece;
-  const auto fontLoadingResult = EvaluateBuiltin(host, fontLoading, "fontloading.js");
-  if (!fontLoadingResult.ok) std::fprintf(stderr, "fontloading.js: %s\n", fontLoadingResult.error.c_str());
+  // And the font loading API, which waits as XMLHttpRequest does.
+  {
+    std::string fontLoading;
+    for (const char* const* piece = web::kScriptFontLoading; *piece; ++piece) fontLoading += *piece;
+    static const bool eager = std::getenv("SOLAR_EAGER_FONT_LOADING") != nullptr;
+    bool waits = false;
+    if constexpr (std::is_same_v<Host, qe::Realm>) {
+      if (!eager) {
+        if (std::string& kept = LazySources()["fontloading"]; kept.empty()) kept = fontLoading;
+        host.Evaluate(kFontLoadingLazySpec, "lazy.js");
+        waits = true;
+      }
+    }
+    if (!waits) {
+      const auto fontLoadingResult = EvaluateBuiltin(host, fontLoading, "fontloading.js");
+      if (!fontLoadingResult.ok) std::fprintf(stderr, "fontloading.js: %s\n", fontLoadingResult.error.c_str());
+    }
+  }
   // And Web Animations.
   std::string animations;
   for (const char* const* piece = web::kScriptAnimations; *piece; ++piece) animations += *piece;
