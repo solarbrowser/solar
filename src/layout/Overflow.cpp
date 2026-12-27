@@ -6,6 +6,8 @@
 
 // The scrollable overflow of a box (https://www.w3.org/TR/css-overflow-3/#scrollable): the area that can be scrolled to, from the padding box and what
 // sticks out of it, but not on the side where scrolling starts.
+#include <unordered_map>
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 
@@ -58,10 +60,20 @@ bool ContainingBlockInside(const Box& scroller, const Box& box) {
   return false;
 }
 
+// What the boxes under a box add to the overflow of the viewport, from the box's corner: the union of what they contribute and of the in-flow bounds, as Collector::Walk
+// adds them.
+struct OverflowPart {
+  bool any = false, anyInflow = false;
+  double left = 0, top = 0, right = 0, bottom = 0, inLeft = 0, inTop = 0, inRight = 0, inBottom = 0;
+};
+using OverflowParts = std::unordered_map<uint64_t, OverflowPart>;  // by the box and whether it was walked at the level of the flow
+uint64_t PartKey(const Box& b, bool inflowLevel) { return (reinterpret_cast<uintptr_t>(&b) << 1) | (inflowLevel ? 1 : 0); }
+
 struct Collector {
   Tree& tree;
   const Box& scroller;
   Rect origin;  // the scroller's padding box in document coordinates
+  size_t work = 0;  // the boxes walked
   bool any = false;
   double left = 0, top = 0, right = 0, bottom = 0;  // the union of what is contributed, in the padding box's coordinates
   // The in-flow bounds: the margin boxes of what is in the flow, where the flow put them (not where position: relative or a transform did).
@@ -139,8 +151,51 @@ struct Collector {
     fragments(fragments, b);
   }
 
+  // For the viewport, what is under a box that has more than a few boxes under it, and many siblings, is worked out from its corner and kept with the tree, and is taken over from the tree before
+  // for a box that layout left as it was, with nothing under it restyled or placed anew (see Tree::KeptFromBefore): a small change of a long page walked all of it again. (Only
+  // where nothing above it is transformed, which makes it the same wherever the box is, and with nothing sticky under it, which is placed by the scroll.)
+  bool WalkKept(const Box& c, const Rect& cabs, bool plain, bool inflowLevel) {
+    static const bool off = std::getenv("SOLAR_NO_KEPT_OVERFLOW") != nullptr;
+    // (Kept for one of many children, the cards of a feed: not again for the parts of a card, which would be kept as many times over.)
+    if (off || scroller.parent != nullptr || !plain || c.children.size() + c.lines.size() < 2 || !c.parent || c.parent->children.size() < 8 || (c.FeaturesBelow() & Box::kSticky)) return false;
+    if (!tree.overflowParts) tree.overflowParts = std::make_shared<OverflowParts>();
+    OverflowParts& parts = *static_cast<OverflowParts*>(tree.overflowParts.get());
+    const uint64_t key = PartKey(c, inflowLevel);
+    const OverflowPart* part = nullptr;
+    if (const auto found = parts.find(key); found != parts.end()) {
+      part = &found->second;
+    } else if (tree.overflowPartsBefore && tree.KeptFromBefore(c)) {
+      const OverflowParts& before = *static_cast<const OverflowParts*>(tree.overflowPartsBefore.get());
+      if (const auto was = before.find(key); was != before.end()) part = &parts.emplace(key, was->second).first->second;
+    }
+    if (!part) {
+      Collector sub{tree, scroller, {cabs.x, cabs.y, 0, 0}};
+      sub.Walk(c, cabs, plain, inflowLevel);
+      work += sub.work;
+      if (sub.work < 8) {
+        Merge(sub);
+        return true;
+      }
+      OverflowPart made;
+      made.any = sub.any;
+      made.left = sub.left; made.top = sub.top; made.right = sub.right; made.bottom = sub.bottom;
+      made.anyInflow = sub.anyInflow;
+      made.inLeft = sub.inLeft; made.inTop = sub.inTop; made.inRight = sub.inRight; made.inBottom = sub.inBottom;
+      part = &parts.emplace(key, made).first->second;
+    }
+    if (part->any) Add({cabs.x + part->left, cabs.y + part->top, part->right - part->left, part->bottom - part->top}, nullptr, true);
+    if (part->anyInflow) AddInflow({cabs.x + part->inLeft, cabs.y + part->inTop, part->inRight - part->inLeft, part->inBottom - part->inTop});
+    return true;
+  }
+  // (What a collector from another corner found, put in this one's.)
+  void Merge(const Collector& sub) {
+    if (sub.any) Add({sub.origin.x + sub.left, sub.origin.y + sub.top, sub.right - sub.left, sub.bottom - sub.top}, nullptr, true);
+    if (sub.anyInflow) AddInflow({sub.origin.x + sub.inLeft, sub.origin.y + sub.inTop, sub.inRight - sub.inLeft, sub.inBottom - sub.inTop});
+  }
+
   // abs: where b is (its border box in document coordinates); plain: as for Add, for b. Both are carried down, so that no box walks up to the scroller.
   void Walk(const Box& b, const Rect& abs, bool plain, bool inflowLevel = true) {
+    ++work;
     Lines(b, abs, plain, inflowLevel);
     // The perspective of b acts on its children (not that of the scroller, where the chain stops).
     const bool perspective = &b != &scroller && b.style && b.style->perspective != "none";
@@ -209,7 +264,8 @@ struct Collector {
       // (Only what is directly in the container counts for the in-flow bounds, and what is directly in a box of no name that stands in for blocks.)
       if (!Clips(*c.style)) {
         Matrix own;
-        Walk(c, cabs, plain && !perspective && !TransformOf(c, own), inflowLevel && c.anonymous);
+        const bool plainBelow = plain && !perspective && !TransformOf(c, own);
+        if (!WalkKept(c, cabs, plainBelow, inflowLevel && c.anonymous)) Walk(c, cabs, plainBelow, inflowLevel && c.anonymous);
       }
     }
     flush(true);
@@ -273,6 +329,7 @@ static Rect ScrollableOverflowUncached(Tree& tree, const Box& scroller, dom::Ele
 
   Collector collector{tree, scroller, padding};
   collector.Walk(scroller, abs, true);
+  if (viewport) tree.overflowPartsBefore.reset();  // (what this tree takes over is taken now)
   // The padding box, then what sticks out of it where scrolling can go; the padding at the end is added after the in-flow contents.
   double left = 0, right = padding.width, top = 0, bottom = padding.height;
   if (collector.any) {

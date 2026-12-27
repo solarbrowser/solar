@@ -672,7 +672,7 @@ class Painter {
         JoinChildren(into, c, x, y, bx, by);
         continue;
       }
-      const Bounds under = BoundsOf(c);
+      const Bounds under = BoundsOf(c, false);
       Join(into, x + under.left, y + under.top, under.right - under.left, under.bottom - under.top);
       // (A block in an inline box is collected from the inline box's corner: either way of placing it is allowed for.)
       if (parent.kind == Box::Kind::Inline) Join(into, bx + c.x + under.left, by + c.y + under.top, under.right - under.left, under.bottom - under.top);
@@ -681,7 +681,9 @@ class Painter {
     }
   }
 
-  Bounds BoundsOf(const Box& box) {
+  // within: asked for as a part of the bounds of a box above it, which keeps them (a part is kept only where it is one of many, a card of a feed: the parts of each card were
+  // kept as well, and only those that are painted are asked for again, as boxes of their own).
+  Bounds BoundsOf(const Box& box, bool asked = true) {
     Bounds out{0, 0, F(box.width), F(box.height), false, false};
     NoteStyle(out, box);
     if (box.children.empty() && box.lines.empty()) return out;
@@ -700,21 +702,14 @@ class Painter {
     }
     JoinChildren(out, box, 0, 0, 0, 0);
     // (Kept where working it out again is more than a few boxes' work: a page of thousands of cards keeps one for each card, not one for each box.)
-    if (box.children.size() + box.lines.size() > 1 && boundsWork_ - before > 4) cache_->bounds.emplace(&box, out);
+    if (box.children.size() + box.lines.size() > 1 && boundsWork_ - before > 4 && (asked || (box.parent && box.parent->children.size() >= 8))) cache_->bounds.emplace(&box, out);
     return out;
   }
 
   const Bounds* KeptBounds(const Box& box) {
     static const bool off = std::getenv("SOLAR_NO_KEPT_BOUNDS") != nullptr;
     if (off || !before_ || !tree_.paintFrom || before_->treeSerial != tree_.paintFrom) return nullptr;
-    if (box.hitSerial != static_cast<uint32_t>(tree_.serial) || !box.converted || box.memoInconsistent) return nullptr;
-    if (!touchedKnown_) {
-      touchedKnown_ = true;
-      for (const Box* b : tree_.paintTouched) {
-        for (; b && touched_.insert(b).second; b = b->parent) {}
-      }
-    }
-    if (touched_.count(&box)) return nullptr;
+    if (!tree_.KeptFromBefore(box)) return nullptr;
     const auto found = before_->bounds.find(&box);
     return found == before_->bounds.end() ? nullptr : &found->second;
   }
@@ -2497,8 +2492,6 @@ class Painter {
   std::unordered_map<std::string, ImageRef> images_;
   PropsMap* props_ = nullptr;
   PropsCache* cache_ = nullptr;
-  bool touchedKnown_ = false;
-  std::unordered_set<const Box*> touched_;  // the boxes of tree_.paintTouched and those they are in
   std::shared_ptr<PropsCache> before_;  // (the props of the tree before, while a new tree's are made)
   std::unordered_map<const Box*, Decoration> decorations_;
   std::unordered_map<const Box*, std::vector<const Box*>> clipChains_;

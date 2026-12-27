@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "solar/dom/Node.h"
@@ -441,6 +442,21 @@ struct Tree {
   // that layout left as it was is then as it was painted), 0 otherwise. And the boxes whose style, or whose place out of the flow, changed under a box left as it was.
   uint64_t paintFrom = 0;
   std::vector<const Box*> paintTouched;
+  // Whether what was worked out of a box for the tree before (paintFrom) is good for this one: layout left it as it was, and nothing under it is in paintTouched.
+  bool KeptFromBefore(const Box& box) {
+    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!touchedKnown) {
+      touchedKnown = true;
+      for (const Box* b : paintTouched) {
+        for (; b && touched.insert(b).second; b = b->parent) {}
+      }
+    }
+    return !touched.count(&box);
+  }
+  bool touchedKnown = false;
+  std::unordered_set<const Box*> touched;  // the boxes of paintTouched and those they are in
+  // What the boxes under a box add to the scrollable overflow of the viewport (see ScrollableOverflow), of this tree and of the one it was made from.
+  std::shared_ptr<void> overflowParts, overflowPartsBefore;
   // The scrollable overflow of the viewport, worked out once for the tree.
   bool overflowCached = false;
   dom::Element* overflowFor = nullptr;
