@@ -776,11 +776,19 @@ bool ForcedAsItWas(const LayoutMemo& memo, const LayoutContext& lc, const Box& b
   return content == lc.forceHeight;
 }
 
+// Whether the box, laid out again in a viewport of another height, comes to the same: the height of the viewport reaches it only through the containing blocks it is given
+// (which the memo compares), unless something under it is placed against the viewport or is in another writing mode. (A horizontal scrollbar that the first layout of a
+// long page found it needs took fifteen pixels off the viewport's height, and the whole page was laid out again.)
+bool ViewportHeightFree(const Box& box) {
+  static const bool off = std::getenv("SOLAR_VIEWPORT_HEIGHT_STRICT") != nullptr;
+  return !off && !(box.FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical));
+}
+
 bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
   return memo.valid && memo.shrinkToFit == shrinkToFit && memo.keepOwnFrame == lc.keepOwnFrame && memo.keepScrollbars == (lc.tree.keepScrollbars && SubtreeHasAutoOverflow(box)) &&
          SameNumber(memo.cbWidth, cbWidth) && (SameNumber(memo.cbHeight, cbHeight) || CbHeightFree(box)) && SameNumber(memo.forceWidth, lc.forceWidth) &&
          (SameNumber(memo.forceHeight, lc.forceHeight) || ForcedAsItWas(memo, lc, box)) &&
-         SameNumber(memo.availOverride, lc.availOverride) && SameNumber(memo.inlineCbHeight, box.style->IsMulticol() ? lc.inlineCbHeight : kNaN) && memo.viewportWidth == lc.viewportWidth && memo.viewportHeight == lc.viewportHeight;
+         SameNumber(memo.availOverride, lc.availOverride) && SameNumber(memo.inlineCbHeight, box.style->IsMulticol() ? lc.inlineCbHeight : kNaN) && memo.viewportWidth == lc.viewportWidth && (memo.viewportHeight == lc.viewportHeight || ViewportHeightFree(box));
 }
 
 void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
