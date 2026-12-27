@@ -10,6 +10,9 @@
 #include <optional>
 #include <sstream>
 #include <map>
+#include <set>
+#include <mutex>
+#include <cerrno>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +21,8 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <csignal>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -258,6 +263,20 @@ struct PyAnswer {
 };
 
 // Runs the handler in `file` for a request: the request is written for it as a file, and what it prints is the answer.
+#ifndef _WIN32
+// The handlers that are running, by their process groups: stopped when a file's run ends (see RunPythonHandler).
+struct PythonHandlers {
+  static std::mutex& Mutex() { static std::mutex m; return m; }
+  static std::set<pid_t>& Running() { static std::set<pid_t> s; return s; }
+  static void Add(pid_t p) { std::lock_guard<std::mutex> lock(Mutex()); Running().insert(p); }
+  static void Remove(pid_t p) { std::lock_guard<std::mutex> lock(Mutex()); Running().erase(p); }
+  static void StopAll() {
+    std::lock_guard<std::mutex> lock(Mutex());
+    for (pid_t p : Running()) ::kill(-p, SIGKILL);
+  }
+};
+#endif
+
 PyAnswer RunPythonHandler(const std::string& file, const std::string& method, const std::string& url, const std::string& headerLines, const std::string& body) {
   static std::atomic<int> counter{0};
   PyAnswer result;
@@ -268,12 +287,41 @@ PyAnswer RunPythonHandler(const std::string& file, const std::string& method, co
   }
   const std::string command = "python3 tools/wptpy.py '" + file + "' '" + requestFile + "'" + (std::getenv("WPT_PY_DEBUG") ? "" : " 2>/dev/null");
   std::string answer;
+#ifdef _WIN32
   if (FILE* pipe = POPEN(command.c_str(), "r")) {
     char buffer[65536];
     size_t got;
     while ((got = std::fread(buffer, 1, sizeof buffer, pipe)) > 0) answer.append(buffer, got);
     PCLOSE(pipe);
   }
+#else
+  // (In a process group of its own, which the end of the file's run stops: a handler that waits, as delay.py does for a request the page has long given up on, held the
+  // run until it was done.)
+  int fds[2];
+  if (::pipe(fds) == 0) {
+    const pid_t child = ::fork();
+    if (child == 0) {
+      ::setpgid(0, 0);
+      ::dup2(fds[1], 1);
+      ::close(fds[0]);
+      ::close(fds[1]);
+      ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+      ::_exit(127);
+    }
+    ::close(fds[1]);
+    if (child > 0) {
+      ::setpgid(child, child);
+      PythonHandlers::Add(child);
+      char buffer[65536];
+      ssize_t got;
+      while ((got = ::read(fds[0], buffer, sizeof buffer)) > 0 || (got < 0 && errno == EINTR)) if (got > 0) answer.append(buffer, static_cast<size_t>(got));
+      int status = 0;
+      while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+      PythonHandlers::Remove(child);
+    }
+    ::close(fds[0]);
+  }
+#endif
   std::filesystem::remove(requestFile);
   if (answer.starts_with("RAW\n")) {
     result.ok = result.raw = true;
@@ -1071,6 +1119,12 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   isolate->SetSourcePositionTracking(true);
   solar::test::TestServer server(ServeWpt);
   g_serverPort = server.port();
+#ifndef _WIN32
+  // (Before the server is let go, whose end waits for the requests it serves: what a handler would still answer is for a page that is gone.)
+  struct StopHandlers {
+    ~StopHandlers() { PythonHandlers::StopAll(); }
+  } stopHandlers;
+#endif
   // What the pages keep (databases, service worker registrations) is the run's own, and goes with it.
   if (!std::getenv("SOLAR_IDB_DIR")) {
     const std::filesystem::path keep = std::filesystem::temp_directory_path() / ("wpt-keep-" + std::to_string(static_cast<long>(::getpid())));
