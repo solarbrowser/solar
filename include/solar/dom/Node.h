@@ -645,6 +645,9 @@ struct Document : Node {
   // The function (script's, animations') that brings what animations give up to date before a computed style is read, and the style version it last ran for.
   Quanta::Object* styleFlush = nullptr;
   uint64_t styleFlushedVersion = 0;
+  // Which of the last two layouts made a box strict (bit 0 the last, bit 1 the one before): the flags are let go of at the start of the two after (see layout::UpdateLayout),
+  // and the tree is walked for that only then.
+  uint8_t layoutStrictRecent = 0;
   // Whether style has been seen to ask for animations or transitions (or script made animations): only then is the function run.
   bool animationStyleSeen = false;
   // Whether a style has asked for the size of a container: only then is layout done before a computed style is read.

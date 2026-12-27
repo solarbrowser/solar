@@ -21,6 +21,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "quanta/Embed.h"
@@ -521,6 +522,7 @@ struct Bounds {
 };
 
 struct PropsCache {
+  uint64_t treeSerial = 0;
   std::unordered_map<const Box*, Bounds> bounds;  // of the boxes that have something in them, worked out as they are first asked for
   PropsMap props;
   std::unordered_map<const Box*, KeptProps> kept;
@@ -561,6 +563,7 @@ class Painter {
   Painter(Quanta::Context& ctx, Tree& tree, double overscan) : ctx_(ctx), tree_(tree), overscan_(overscan) {
     if (!tree.paintCache || tree.paintCacheFor != tree.builtFor) {
       auto fresh = std::make_shared<PropsCache>();
+      fresh->treeSerial = tree.serial;
       std::shared_ptr<PropsCache>& last = LastPropsCache();
       before_ = std::move(last);
       last = fresh;
@@ -686,6 +689,11 @@ class Painter {
       const auto found = cache_->bounds.find(&box);
       if (found != cache_->bounds.end()) return found->second;
     }
+    // (A box that layout left as it was, with nothing under it restyled or placed anew, is where it was painted the time before, and so is what is under it.)
+    if (const Bounds* kept = box.children.size() + box.lines.size() > 1 ? KeptBounds(box) : nullptr) {
+      cache_->bounds.emplace(&box, *kept);
+      return *kept;
+    }
     const size_t before = boundsWork_++;
     for (const Line& line : box.lines) {
       for (const LineItem& item : line.items) Join(out, item.rect.x, item.rect.y, item.rect.width, item.rect.height);
@@ -694,6 +702,21 @@ class Painter {
     // (Kept where working it out again is more than a few boxes' work: a page of thousands of cards keeps one for each card, not one for each box.)
     if (box.children.size() + box.lines.size() > 1 && boundsWork_ - before > 4) cache_->bounds.emplace(&box, out);
     return out;
+  }
+
+  const Bounds* KeptBounds(const Box& box) {
+    static const bool off = std::getenv("SOLAR_NO_KEPT_BOUNDS") != nullptr;
+    if (off || !before_ || !tree_.paintFrom || before_->treeSerial != tree_.paintFrom) return nullptr;
+    if (box.hitSerial != static_cast<uint32_t>(tree_.serial) || !box.converted || box.memoInconsistent) return nullptr;
+    if (!touchedKnown_) {
+      touchedKnown_ = true;
+      for (const Box* b : tree_.paintTouched) {
+        for (; b && touched_.insert(b).second; b = b->parent) {}
+      }
+    }
+    if (touched_.count(&box)) return nullptr;
+    const auto found = before_->bounds.find(&box);
+    return found == before_->bounds.end() ? nullptr : &found->second;
   }
 
   // Whether nothing of a box whose border box's corner is at (x, y), or of anything under it, can be seen.
@@ -2474,6 +2497,8 @@ class Painter {
   std::unordered_map<std::string, ImageRef> images_;
   PropsMap* props_ = nullptr;
   PropsCache* cache_ = nullptr;
+  bool touchedKnown_ = false;
+  std::unordered_set<const Box*> touched_;  // the boxes of tree_.paintTouched and those they are in
   std::shared_ptr<PropsCache> before_;  // (the props of the tree before, while a new tree's are made)
   std::unordered_map<const Box*, Decoration> decorations_;
   std::unordered_map<const Box*, std::vector<const Box*>> clipChains_;

@@ -371,7 +371,11 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
   // flags were kept for good, and a page whose cards were measured in two ways once (a flex row that measures its items and then stretches them) laid out every box of them again at each
   // change of the page, from a text of a card (77 ms in a thousand cards) to the class of a block (79): without them 5 and 3.
   static const bool keepStrict = std::getenv("SOLAR_KEEP_STRICT") != nullptr;
-  if (!keepStrict && previous && previous->root) {
+  // (Only after a layout that made a box strict, or the one after it: otherwise there is no flag to let go of, and the walk was a twelfth of a small change.)
+  static const bool walkAlways = std::getenv("SOLAR_STRICT_WALK_ALWAYS") != nullptr;
+  const bool strictRecent = document->layoutStrictRecent != 0 || walkAlways;
+  document->layoutStrictRecent = static_cast<uint8_t>((document->layoutStrictRecent << 1) & 3);
+  if (!keepStrict && strictRecent && previous && previous->root) {
     // (A box that was made strict by the last layout stays so for this one; a box that was strict before that is not, unless the last layout found it unsettled again.)
     const auto walk = [&](auto&& self, Box& box) -> void {
       if (box.memoStrictFresh) box.memoStrictFresh = false;
@@ -425,6 +429,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
         (attempt > 0 && attemptBefore && attemptBefore->root && !attemptBefore->strictMemo && !noAttemptReuse ? attemptBefore.get() : nullptr));
       // The first layout of a document keeps nothing for the layouts after it (see DropMemos).
       tree->firstLayout = !document->layoutTree || document->layoutTree->truncated;
+      tree->paintFrom = reuseFrom && reuseFrom == previous.get() ? previous->serial : 0;
       BuildTree(lc, document, reuseFrom);
       // What is left of a tree whose boxes were taken over is nobody's: nothing reads a damaged tree, and its boxes (with their lines and glyphs) were held
       // through the whole layout of the new one, two trees of a page at once where every style changed (a font size: 352 MB at the peak of a long article).
@@ -461,6 +466,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
         }
         // (The boxes under it that were kept for two ways too are as likely to be left so: they are marked now, not one level at each round.)
         std::vector<Box*> stack;
+        if (!unsettled.empty()) document->layoutStrictRecent |= 1;
         for (Box* b : unsettled) {
           b->memoStrict = true;
           b->memoStrictFresh = true;
@@ -488,6 +494,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
           }
         }
         tree->memoInconsistent.clear();
+        tree->paintFrom = 0;  // (a box left as it was in this round may have been laid out anew in the one before)
         LayoutRoot(lc);
       }
       if (std::getenv("SOLAR_LAYOUT_DEBUG")) std::fprintf(stderr, "[%.0f ms] layout pass %d attempt %d [doc %llu style %llu cache %llu author %llu anim %llu state %llu cascades %llu] (%s): build %.1f ms, layout %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count() - 0, pass, attempt, (unsigned long long)dom::DocumentVersion(), (unsigned long long)css::StyleVersion(), (unsigned long long)css::StyleCacheVersion(), (unsigned long long)css::SheetsVersion(), (unsigned long long)css::AnimationVersion(), (unsigned long long)dom::StateVersion(), (unsigned long long)css::BuildCountForDebug(), g_layoutCause, std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());

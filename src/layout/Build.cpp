@@ -1264,7 +1264,10 @@ class Builder {
       }
       return false;
     }
-    for (auto& [box, style] : plan.styles) box->style = std::move(style);
+    for (auto& [box, style] : plan.styles) {
+      box->style = std::move(style);
+      if (lc_.tree.paintFrom) lc_.tree.paintTouched.push_back(box);
+    }
     // (The boxes of the elements that have none now go, out of the registry too; those made for the elements that have one now are put where their elements are among the
     // children, and their parents are laid out again.)
     for (Box* box : plan.removed) {

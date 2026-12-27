@@ -802,7 +802,10 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   const bool establishes = eligible && Establishes(box);
   const bool floatsEmpty = !lc.bfc || lc.bfc->floats.empty();
   int hit = -1;
-  if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) box.memoStrict = true;  // (it was left unsettled before, as another box of the element)
+  if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) {
+    box.memoStrict = true;
+    if (dom::Document* document = box.node->nodeDocument) document->layoutStrictRecent |= 1;  // (let go of at the next layout: see UpdateLayout)
+  }  // (it was left unsettled before, as another box of the element)
   if (eligible && (floatsEmpty || establishes)) {
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
     else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot && !box.inlineLevel) {  // (an atomic inline is given back only as its contents are: the line may not ask it again)
@@ -827,6 +830,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   } else {
     const uint64_t events = lc.floatEvents;
     box.converted = false;
+    box.hitSerial = 0;  // (laid out anew in this tree: not as it was, should a round after leave it so)
     // Where the boxes taken out of the flow would have been is worked out again by this layout (what the last one left is in another frame by now).
     if (!box.style->IsOutOfFlow()) box.staticX = box.staticY = 0;
     ResetStatics(box);
@@ -1638,6 +1642,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
       return;
     }
   }
+  if (lc.tree.paintFrom) lc.tree.paintTouched.push_back(&a);  // (placed anew: the boxes it is in may have been left as they were)
   // Trial layout, for the width the contents want and the box's edges.
   Bfc scratch;
   lc.bfc = &scratch;
