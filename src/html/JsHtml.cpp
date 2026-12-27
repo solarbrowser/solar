@@ -2156,6 +2156,23 @@ const char* const kLazyScript = R"JS(
 })();
 )JS";
 
+// XMLHttpRequest (src/web/js/xhr-*.js): its three interfaces wait, with the program's helpers it reads as it starts (they are taken off the window as it would have taken
+// them, and given back for the time it runs). (A window has ProgressEvent from the UI events: the script defines it only where there is none.)
+const char* const kXhrLazySpec = R"JS(
+(() => {
+  const helpers = ["__solarLoadText", "__solarSyncFetch", "__solarContentTypeOf"].filter((n) => Object.prototype.hasOwnProperty.call(globalThis, n));
+  const kept = helpers.map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]);
+  let put = [];
+  const specs = [[globalThis, "XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest", false]];
+  if (typeof globalThis.ProgressEvent !== "function") specs.push([globalThis, "ProgressEvent", false]);
+  globalThis.__solarLazy("xhr", specs, {
+    before() { put = kept.filter(([n]) => !Object.prototype.hasOwnProperty.call(globalThis, n)); for (const [n, d] of put) Object.defineProperty(globalThis, n, d); },
+    after() { for (const [n] of put) delete globalThis[n]; },
+  });
+  for (const n of helpers) delete globalThis[n];
+})();
+)JS";
+
 // The Typed OM (the style values: CSSUnitValue, CSS.px, attributeStyleMap...): nothing in a page uses it unless it is written for it.
 const char* const kTypedOmLazySpec = R"JS(
 __solarLazy("typedom", [
@@ -2365,10 +2382,30 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   { const auto stubs = EvaluateBuiltin(host, kStubScript, "stubs.js"); if (!stubs.ok) std::fprintf(stderr, "stubs.js: %s\n", stubs.error.c_str()); }
   { const auto reflect = EvaluateBuiltin(host, ReflectScript(), "reflect.js"); if (!reflect.ok) std::fprintf(stderr, "reflect.js: %s\n", reflect.error.c_str()); }
   { const auto forms = EvaluateBuiltin(host, FormScript(), "forms.js"); if (!forms.ok) std::fprintf(stderr, "forms.js: %s\n", forms.error.c_str()); }
-  std::string xhr;
-  for (const char* const* piece = web::kScriptXhr; *piece; ++piece) xhr += *piece;
-  const auto xhrResult = EvaluateBuiltin(host, xhr, "xhr.js");
-  if (!xhrResult.ok) std::fprintf(stderr, "xhr.js: %s\n", xhrResult.error.c_str());
+  if constexpr (std::is_same_v<Host, qe::Realm>) {
+    // (What runs the scripts that wait: see kLazyScript. Here, before the first of them.)
+    qe::DefineGlobalFunction(ctx, "__solarLazySource", LazySource, 1);
+    qe::DefineGlobalFunction(ctx, "__solarLazyDone", LazyDone, 0);
+    qe::DefineGlobalFunction(ctx, "__solarMarkLazyStub", MarkLazyStub, 1);
+    EvaluateBuiltin(host, kLazyScript, "lazy.js");
+  }
+  // XMLHttpRequest, which a page of today seldom uses (it has fetch): run when the page first touches one of what it defines (it was two milliseconds of every
+  // window, and what it compiled was kept by each).
+  {
+    std::string xhr;
+    for (const char* const* piece = web::kScriptXhr; *piece; ++piece) xhr += *piece;
+    static const bool eagerXhr = std::getenv("SOLAR_EAGER_XHR") != nullptr;
+    if constexpr (std::is_same_v<Host, qe::Realm>) {
+      if (!eagerXhr) {
+        if (std::string& kept = LazySources()["xhr"]; kept.empty()) kept = std::move(xhr);
+        host.Evaluate(kXhrLazySpec, "lazy.js");
+      }
+    }
+    if (!xhr.empty() && (!std::is_same_v<Host, qe::Realm> || eagerXhr)) {
+      const auto xhrResult = EvaluateBuiltin(host, xhr, "xhr.js");
+      if (!xhrResult.ok) std::fprintf(stderr, "xhr.js: %s\n", xhrResult.error.c_str());
+    }
+  }
   // The Typed OM is written in script, over the CSS interfaces. The first piece is the geometry (DOMRect, DOMMatrix...), which getBoundingClientRect gives and so is made at once; the rest is
   // made when the page first touches it (a realm of a Runtime has no way to do that, and has it at once).
   {
@@ -2381,10 +2418,6 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     typedOm += "\n__solarTypedOm.install(); delete globalThis.__solarTypedOm;\n";
     if constexpr (std::is_same_v<Host, qe::Realm>) {
       LazySources()["typedom"] = std::move(typedOm);
-      qe::DefineGlobalFunction(ctx, "__solarLazySource", LazySource, 1);
-      qe::DefineGlobalFunction(ctx, "__solarLazyDone", LazyDone, 0);
-      qe::DefineGlobalFunction(ctx, "__solarMarkLazyStub", MarkLazyStub, 1);
-      EvaluateBuiltin(host, kLazyScript, "lazy.js");
       const auto lazyResult = EvaluateBuiltin(host, kTypedOmLazySpec, "typedom-lazy.js");
       if (!lazyResult.ok) std::fprintf(stderr, "typedom-lazy.js: %s\n", lazyResult.error.c_str());
     } else {
