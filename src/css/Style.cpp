@@ -346,6 +346,24 @@ uint64_t KeyHash(uint8_t kind, std::string_view text, bool lower) {
   return h;
 }
 
+// The key of an interned name (an element's or an attribute's, in lower case), found once for each: the names are never let go, so a name's text is where it
+// always is. (Each element asked for the key of its name and of each attribute's name, letter by letter, for every rule lookup.)
+uint64_t NameKeyHash(uint8_t kind, const std::string& name) {
+  struct Slot {
+    const std::string* text = nullptr;
+    uint8_t kind = 0;
+    uint64_t hash = 0;
+  };
+  thread_local Slot cache[256];
+  const uintptr_t at = reinterpret_cast<uintptr_t>(&name);
+  Slot& slot = cache[((at >> 4) ^ (at >> 12) ^ kind) & 255];
+  if (slot.text == &name && slot.kind == kind) return slot.hash;
+  slot.text = &name;
+  slot.kind = kind;
+  slot.hash = KeyHash(kind, name, true);
+  return slot.hash;
+}
+
 // The keys of an element: its id, its classes and its name. A style rule whose selectors all need a key the element has not can not match it.
 struct ElementKeys {
   // (A few in place: these are made for every element that is asked what rules may be for it, and each was a list on the heap.)
@@ -371,7 +389,7 @@ struct ElementKeys {
     // (Class names and ids are matched without regard to case in quirks mode: no key is used there.)
     if (!element->nodeDocument || element->nodeDocument->mode == dom::Document::Mode::Quirks) return;
     usable = true;
-    keys.push_back(KeyHash(3, element->localName, true));
+    keys.push_back(NameKeyHash(3, element->localName.str()));
     if (const dom::Attr* id = element->FindAttribute("id")) keys.push_back(KeyHash(1, id->Value(), false));
     if (const dom::Attr* cls = element->FindAttribute("class")) {
       const std::string& v = cls->Value();
@@ -385,7 +403,7 @@ struct ElementKeys {
       }
     }
     // (The names of the attributes: a rule whose selector asks for one of them ends in nothing else that is a key.)
-    for (const dom::Attr* attribute : element->AttributesInView()) keys.push_back(KeyHash(5, attribute->localName, true));
+    for (const dom::Attr* attribute : element->AttributesInView()) keys.push_back(NameKeyHash(5, attribute->localName.str()));
   }
   bool Has(uint64_t key) const {
     for (uint64_t k : keys) if (k == key) return true;
@@ -1142,7 +1160,7 @@ struct Gatherer {
       };
       for (uint64_t key : keys.keys) take(key ^ marker);
       if (marker) take(marker);
-      for (const dom::Attr* attribute : element->AttributesInView()) take(KeyHash(5, attribute->localName, true) ^ marker);
+      for (const dom::Attr* attribute : element->AttributesInView()) take(NameKeyHash(5, attribute->localName.str()) ^ marker);
       if (dom::ParentOf(element) && dom::ParentOf(element)->IsDocument()) take(KeyHash(6, "root", false) ^ marker);  // (the rules for :root)
       size_t total = 0;
       for (const Run& run : runs) total += static_cast<size_t>(run.end - run.at);
