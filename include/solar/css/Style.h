@@ -45,6 +45,9 @@ uint64_t StyleEpochOf(dom::Element* element);
 uint64_t StyleEpochOfConnected(dom::Element* element);
 // Whether its computed display is none, for such an element, where that is the engine's style as it is (nullopt: ask ComputedValue).
 std::optional<bool> DisplayNoneOfConnected(dom::Element* element);
+// The computed values of these longhands of such an element itself (no pseudo-element), as ComputedValue gives them, read from one look at the engine's style where that is
+// what ComputedValue would read: false where it is not (ask ComputedValue then). `ids` are property numbers (style::PropertyIdOf), `out` holds as many strings.
+bool LonghandTextsOfConnected(dom::Element* element, const uint16_t* ids, size_t count, std::string* out);
 // A number that changes when what the boxes of what is under the element are made from does (not for its padding, its size, its background: see StructureDiffers).
 uint64_t StructEpochOf(dom::Element* element);
 // Both of the above, for what asks for both: the style is found once.

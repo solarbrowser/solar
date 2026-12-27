@@ -5573,6 +5573,29 @@ std::optional<bool> DisplayNoneOfConnected(dom::Element* element) {
   return display->Text() == "none";
 }
 
+bool LonghandTextsOfConnected(dom::Element* element, const uint16_t* ids, size_t count, std::string* out) {
+  static const bool off = std::getenv("SOLAR_ANIM_MASK_EACH") != nullptr;
+  dom::Document* document = element->nodeDocument;
+  // (Where EngineValue reads the element's own style as it is, and nothing before it brings layout up to date: as DisplayNoneOfConnected.)
+  if (off || !NewEngine() || g_engineAsking || !document || document->containerQueriesSeen || StartingStyleFor(element, "")) return false;
+  // (And where ComputedValue would neither bring what animations give up to date first nor note that the document has some: its flush has nothing to do, and the
+  // document is known to declare them.)
+  if (!document->animationStyleSeen || (document->styleFlush && !StyleFlushSuppressed() && document->styleFlushedVersion != FlushVersion())) return false;
+  dom::CommittedViewScope view;
+  g_engineAsking = true;
+  std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
+  g_engineAsking = false;
+  if (!mine) return false;
+  if (AnimatedValuesSuppressed()) mine = style::ComputedStyle::Still(mine);
+  for (size_t i = 0; i < count; ++i) {
+    if (ids[i] == style::kNoProperty || IsShorthandProperty(style::Definition(ids[i]))) return false;
+    const std::optional<style::Value> value = mine->Get(ids[i]);
+    if (!value) return false;
+    out[i] = value->Text();
+  }
+  return true;
+}
+
 uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch) {
   if (NewEngine() && InDocumentTree(element)) return structEpoch = DocumentEngine(element).EpochOf(element);
   StyleOf(element);

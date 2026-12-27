@@ -842,6 +842,16 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
     if (i > 0 && !MayDeclareAnimation(element, pseudo)) continue;
     if (i > 0 && !HasPseudoStyle(element, pseudo)) continue;
     if (!DeclaresAnimation(element, pseudo)) continue;
+    // (The element's own three values from one look at its style, where that is what ComputedValue reads: the six thousand elements of a page with transitions
+    // went through the computed-value path three times each.)
+    if (i == 0) {
+      static const uint16_t ids[3] = {style::PropertyIdOf("animation-name"), style::PropertyIdOf("transition-duration"), style::PropertyIdOf("transition-delay")};
+      std::string texts[3];
+      if (LonghandTextsOfConnected(element, ids, 3, texts)) {
+        if ((!texts[0].empty() && texts[0] != "none") || NonZeroTime(texts[1]) || NonZeroTime(texts[2])) mask |= 1;
+        continue;
+      }
+    }
     const std::string name = ComputedValue(ctx, element, "animation-name", pseudo);
     if ((!name.empty() && name != "none") || NonZeroTime(ComputedValue(ctx, element, "transition-duration", pseudo)) ||
         NonZeroTime(ComputedValue(ctx, element, "transition-delay", pseudo))) {
