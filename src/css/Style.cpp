@@ -3133,16 +3133,20 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
 // The selectors of the user agent's rules by what an element must have, apart for elements and for pseudo-elements: (rule, selector) as one number.
 struct UserAgentKeys {
   struct Index {
-    std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;
+    std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName, byAttribute;
     std::vector<uint32_t> any;
   };
+  static bool Indexed() {
+    static const bool on = std::getenv("SOLAR_UA_ATTR_ANY") == nullptr;
+    return on;
+  }
   Index index[2];
   UserAgentKeys() {
     uint32_t rule = 0;
     for (const UserAgentRule& each : UserAgentRules()) {
       uint32_t selector = 0;
       for (const ComplexSelector& complex : each.selectors) {
-        const SimpleSelector *id = nullptr, *klass = nullptr, *name = nullptr;
+        const SimpleSelector *id = nullptr, *klass = nullptr, *name = nullptr, *attribute = nullptr;
         bool pseudo = false;
         if (!complex.compounds.empty()) {
           for (const SimpleSelector& simple : complex.compounds.back().simples) {
@@ -3150,6 +3154,7 @@ struct UserAgentKeys {
             if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
             else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
             else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
+            else if (simple.kind == SimpleSelector::Kind::Attribute) attribute = &simple;
           }
         }
         const uint32_t at = (rule << 8) | selector++;
@@ -3157,7 +3162,16 @@ struct UserAgentKeys {
         if (id) into.byId[id->name.str()].push_back(at);
         else if (klass) into.byClass[klass->name.str()].push_back(at);
         else if (name) into.byName[name->name.str()].push_back(at);
-        else into.any.push_back(at);
+        else if (attribute && Indexed()) {
+          // (By the attribute's name, as RuleSet keeps them: an HTML element has its attributes' names in lower case, another as they were written. An element
+          // with none of these attributes is not looked at for them: thirty-odd of the rules, [dir], [hidden], [popover] and the like, were tried on every element.)
+          std::string lowered = attribute->name.str();
+          for (char& c : lowered) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+          }
+          into.byAttribute[dom::Name(lowered).str()].push_back(at);
+          if (lowered != attribute->name.str()) into.byAttribute[attribute->name.str()].push_back(at);
+        } else into.any.push_back(at);
       }
       ++rule;
     }
@@ -3173,6 +3187,14 @@ struct UserAgentKeys {
     if (!keyed && !from.byClass.empty()) {
       for (const style::ElementAtoms::Class& c : atoms.List()) {
         if (from.byClass.count(atoms.Classes().substr(c.start, c.length))) {
+          keyed = true;
+          break;
+        }
+      }
+    }
+    if (!keyed && !from.byAttribute.empty()) {
+      for (const dom::Attr* attribute : element->AttributesInView()) {
+        if (from.byAttribute.count(attribute->localName.str())) {
           keyed = true;
           break;
         }
@@ -3200,6 +3222,9 @@ struct UserAgentKeys {
     if (atoms.hasId) take(out, from.byId, atoms.Id());
     for (const style::ElementAtoms::Class& c : atoms.List()) take(out, from.byClass, atoms.Classes().substr(c.start, c.length));
     take(out, from.byName, element->localName.str());
+    if (!from.byAttribute.empty()) {
+      for (const dom::Attr* attribute : element->AttributesInView()) take(out, from.byAttribute, attribute->localName.str());
+    }
     finish(out);
     return out;
   }
