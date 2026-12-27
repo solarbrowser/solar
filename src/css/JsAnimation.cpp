@@ -892,9 +892,12 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
 
 // What the walk saw of an element the last time: the elements whose styles were not made again since, with nothing around them that changed, are not looked at again (a walk of every element
 // of a page for each flush was a tenth of the time of a video page).
+// (Kept in 32 bits: equal is all that is asked of them, and 0 is "none" — a value whose low bits are 0 is kept as 1. The records are of every element of a page that has transitions: 104
+// bytes each with their 64-bit stamps and the pseudos' half, 8.5 MB on a page of 80000 elements; 56 now.)
+inline uint32_t Low32(uint64_t v) { return v == 0 ? 0 : static_cast<uint32_t>(v) == 0 ? 1 : static_cast<uint32_t>(v); }
 struct Walked {
   uint32_t subtree = 0, children = 0, childAttr = 0;
-  uint64_t stamp = 0, epoch = 0;
+  uint32_t stamp = 0, epoch = 0;
 };
 
 void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level) {
@@ -902,29 +905,36 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
   static const bool everything = std::getenv("SOLAR_ALL_ANIM_CANDIDATES") != nullptr;
   // What is kept of each element, in one table: the walk, its styles' ask and what was given (three tables were three looks for each element of a page at every flush).
   struct Seen {
-    uint64_t epoch = 0;
+    uint32_t epoch = 0;
     int mask = 0;
+  };
+  struct Given {
+    Seen seen;
+    uint32_t delivered = 0;
   };
   struct Record {
     Walked walked;
-    Seen seen[2];          // without pseudos, with them
-    uint64_t delivered[2] = {0, 0};
+    Given given;  // without pseudos (with them: pseudoRecords, made only where a walk asks for them)
   };
   static std::unordered_map<const dom::Element*, Record> records;
+  static std::unordered_map<const dom::Element*, Given> pseudoRecords;
   if (records.size() > 200000) records.clear();
+  if (pseudoRecords.size() > 200000) pseudoRecords.clear();
   for (dom::Node* child = node->firstChild; child; child = child->nextSibling) {
     if (!child->IsElement()) continue;
     dom::Element* element = static_cast<dom::Element*>(child);
     const dom::Element::Versions versions = element->VersionsInView();
     Record& entry = records[element];
     Walked& record = entry.walked;
-    const uint64_t stampHere = stamp * 2 + (pseudos ? 1 : 0);
+    const uint32_t stampHere = Low32(stamp * 2 + (pseudos ? 1 : 0));
     if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && !element->Shadow()) continue;
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
     // (The walk goes down from the document: what it comes to is in the document's tree.)
-    const uint64_t epoch = StyleEpochOfConnected(element);
-    Seen& slot = entry.seen[pseudos ? 1 : 0];
+    const uint64_t fullEpoch = StyleEpochOfConnected(element);
+    const uint32_t epoch = Low32(fullEpoch);
+    Given& given = pseudos ? pseudoRecords[element] : entry.given;
+    Seen& slot = given.seen;
     int mask;
     if (epoch != 0 && slot.epoch == epoch) {
       mask = slot.mask;
@@ -935,13 +945,13 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     if (mask) {
       // (Only what is new, or made again since it was last given: what asks for animations or transitions and has the same style as when it was given has nothing to start, and the ones that
       // have some are kept by the script. Every flush gave back the hundreds of elements of a page that have a transition, and the script looked at each.)
-      uint64_t& last = entry.delivered[pseudos ? 1 : 0];
+      uint32_t& last = given.delivered;
       if (epoch == 0 || last != epoch || everything) {
         const bool first = last == 0;
         last = epoch;
         bool kept = false;
         if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
-          FirstSeenList().push_back({element, epoch, kept});
+          FirstSeenList().push_back({element, fullEpoch, kept});
         } else {
           qe::ArrayPush(ctx, out, qe::FromObject(element));
           qe::ArrayPush(ctx, out, qe::FromInt32(mask));
