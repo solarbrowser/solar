@@ -671,6 +671,7 @@ class Builder {
     bool made = false, attrChanged = false, styleChanged = false, structureChanged = true;  // what StyleFor found
   };
   std::unordered_map<const dom::Element*, RestyleSaved> planned_;  // the elements a restyle that was not made worked out the styles of
+  std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> boxesSame_;
   std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> sameStyles_;
   std::unordered_map<const BoxStyle*, std::pair<const BoxStyle*, int>> madeFrom_;  // the copies of styles of the tree before, by what each was made from (see Rederived)
   bool madeFromBuilt_ = false;
@@ -958,6 +959,7 @@ class Builder {
     std::vector<std::pair<const BoxStyle*, std::shared_ptr<const BoxStyle>>> chain;  // the styles before of the boxes and elements above, with what they are now
     std::vector<dom::Element*> boxed;  // the elements of the boxes restyled
     std::vector<dom::Element*> fromPlanned;  // those of them a restyle above that was not made worked out
+    std::vector<Box*> relaid;  // the boxes whose style is another for layout: they, and the boxes above them, are laid out again
     const dom::Element* countFor = nullptr;  // the element whose children with boxes are being counted, and where
     size_t* counted = nullptr;
   };
@@ -979,6 +981,33 @@ class Builder {
     bool same = !FirstDifference(a, other) && !a.physicalStyle == !b.physicalStyle;
     if (same && a.physicalStyle) same = LayoutSameStyle(*a.physicalStyle, *b.physicalStyle);
     sameStyles_[key] = same;
+    return same;
+  }
+
+  // Whether a box made with `b` is one made with `a` but for its sizes, its place and how its text is set: the same kind of box, with the same boxes under it, which
+  // layout makes again (see RestyleInPlace). Only what is in this list may differ.
+  bool BoxesSameStyle(const BoxStyle& a, const BoxStyle& b) {
+    if (&a == &b) return true;
+    static const bool off = std::getenv("SOLAR_NO_LAYOUT_RESTYLE") != nullptr;
+    if (off) return false;
+    const auto key = std::make_pair(&a, &b);
+    const auto found = boxesSame_.find(key);
+    if (found != boxesSame_.end()) return found->second;
+    BoxStyle other = b;
+    other.color = a.color;
+    other.backgroundColor = a.backgroundColor;
+    other.width = a.width, other.height = a.height, other.minWidth = a.minWidth, other.minHeight = a.minHeight, other.maxWidth = a.maxWidth, other.maxHeight = a.maxHeight;
+    for (int i = 0; i < 4; ++i) {
+      other.margin[i] = a.margin[i], other.padding[i] = a.padding[i], other.inset[i] = a.inset[i];
+      other.border[i] = a.border[i], other.borderWidthRaw[i] = a.borderWidthRaw[i];
+    }
+    other.fontSize = a.fontSize, other.lineHeight = a.lineHeight, other.lineHeightNumber = a.lineHeightNumber;
+    other.letterSpacing = a.letterSpacing, other.wordSpacing = a.wordSpacing, other.textIndent = a.textIndent;
+    other.flexGrow = a.flexGrow, other.flexShrink = a.flexShrink, other.flexBasis = a.flexBasis, other.flexBasisContent = a.flexBasisContent;
+    other.rowGap = a.rowGap, other.columnGap = a.columnGap;
+    bool same = !FirstDifference(a, other) && !a.physicalStyle == !b.physicalStyle;
+    if (same && a.physicalStyle) same = BoxesSameStyle(*a.physicalStyle, *b.physicalStyle);
+    boxesSame_[key] = same;
     return same;
   }
 
@@ -1041,7 +1070,7 @@ class Builder {
       case Display::Ruby: case Display::RubyBase: case Display::RubyText: case Display::RubyBaseContainer: case Display::RubyTextContainer: return false;
       default: break;
     }
-    if (!LayoutSameStyle(now, before)) return false;
+    if (!LayoutSameStyle(now, before) && !BoxesSameStyle(now, before)) return false;
     return !solar::css::HasPseudoStyle(element, "before") && !solar::css::HasPseudoStyle(element, "after");
   }
 
@@ -1107,7 +1136,14 @@ class Builder {
       if (!now && parentNow && AnonymousStyle(box.parent->style, box.style->display).get() == box.style.get()) now = AnonymousStyle(parentNow, box.style->display);
     }
     if (!now) return Refused(5, box);
-    if (now != box.style) plan.styles.push_back({&box, now});
+    if (now != box.style) {
+      // (A text box's style is its element's: what layout makes of it is another where the font is.)
+      if (!LayoutSameStyle(*box.style, *now)) {
+        if (!BoxesSameStyle(*box.style, *now)) return Refused(9, box);
+        plan.relaid.push_back(&box);
+      }
+      plan.styles.push_back({&box, now});
+    }
     plan.chain.push_back({box.style.get(), now});
     size_t boxedChildren = 0;
     if (elementOfBox) plan.countFor = elementOfBox, plan.counted = &boxedChildren;
@@ -1150,6 +1186,16 @@ class Builder {
       return false;
     }
     for (auto& [box, style] : plan.styles) box->style = std::move(style);
+    // (What layout kept of how it laid out a box restyled for layout, and of every box above it up to this one, is of no use now: the ways it was laid out, and how a box out of
+    // the flow was placed, which was kept for a box under which nothing changed.)
+    for (Box* box : plan.relaid) {
+      for (Box* b = box; b; b = b->parent) {
+        b->InvalidateMemos();
+        b->memoDesc = -1;
+        if (b->memoStore) b->memoStore->placed.reset();
+        if (b == old) break;
+      }
+    }
     for (dom::Element* e : plan.fromPlanned) planned_.erase(e);
     // (Their styles were made again on the way, which counts as a change under those above them: the boxes are of what they are now.)
     for (dom::Element* e : plan.boxed) e->subtreeBuilt = e->VersionsInView().subtree;
