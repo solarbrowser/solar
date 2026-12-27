@@ -23,7 +23,8 @@ struct ElementStyleSlot;
 
 struct ElementAtoms {
   uint32_t version = 0;
-  bool hasId = false;
+  uint32_t hasId : 1 = 0;
+  uint32_t identityEpoch : 31 = 0;  // of the style engine's identities, when `identity` was found (style/Engine.h); none matches once the attributes change
   struct Class {  // (start is in Classes())
     uint32_t hash, start, length;
   };
@@ -39,6 +40,7 @@ struct ElementAtoms {
   std::string_view Classes() const { return std::string_view(words->text).substr(words->idLength); }
   const std::vector<Class>& List() const { return words->list; }
   std::shared_ptr<ElementStyleSlot> style;  // what the engine keeps of the element's style (style/Engine.h)
+  const void* identity = nullptr;  // which of the elements alike it is (Engine::Identity), as of identityEpoch
 };
 const ElementAtoms& AtomsOf(const dom::Element* element);
 

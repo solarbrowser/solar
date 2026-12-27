@@ -73,6 +73,7 @@ const ElementAtoms& AtomsOf(const dom::Element* element) {
   if (!owner->styleAtoms) owner->styleAtoms = std::make_shared<ElementAtoms>();
   ElementAtoms& atoms = *owner->styleAtoms;
   atoms.version = version;
+  atoms.identity = nullptr;  // (made of the attributes)
   const dom::Attr* id = element->FindAttribute("", "id");
   atoms.hasId = id != nullptr;
   const dom::Attr* classes = element->FindAttribute("", "class");

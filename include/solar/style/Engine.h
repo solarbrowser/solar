@@ -242,10 +242,12 @@ class Engine {
   std::unordered_map<size_t, const Identity*> identities_;
   std::deque<Identity> identityStore_;
   size_t identityCount_ = 0;
-  std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock)
+  std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock; with SOLAR_IDENTITY_BY_CLOCK only)
   uint64_t identityClock_ = 0;
   bool identityView_ = false;
-  const RuleSet* identityRules_ = nullptr;  // the document's rules the identities of identityOf_ were made for (what their selectors look at)
+  const RuleSet* identityRules_ = nullptr;  // the document's rules the identities were made for (what their selectors look at)
+  uint64_t identityVersion_ = 0;  // ... and their version
+  uint32_t identityEpoch_ = 0;  // what the identities kept with the elements are good for (ElementAtoms::identityEpoch): another number for each change of the above
   std::unordered_multimap<size_t, SharedMatch> sharing_;
   uint64_t sharingVersion_ = 0, sharingOutside_ = 0;
   bool sharingView_ = false;

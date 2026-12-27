@@ -306,13 +306,28 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   // (What the values of the attributes count for goes by what the rules of the document look at: made again with them.)
   static const bool allValues = std::getenv("SOLAR_IDENTITY_ALL_VALUES") != nullptr;
   const RuleSet* rules = !allValues && element->nodeDocument ? Rules(element->nodeDocument, false) : nullptr;
-  if (identityClock_ != clock_ || identityView_ != view || identityRules_ != rules) {
+  // (An identity is made of the element's name and attributes, its parent's identity and the document's rules: it is kept with the element, good until its
+  // attributes change or the rules do. Kept for a clock, it was made again for every element after each change anywhere: three and more times for each element of a
+  // page as it loaded.)
+  static const bool byClock = std::getenv("SOLAR_IDENTITY_BY_CLOCK") != nullptr;
+  if ((byClock && identityClock_ != clock_) || identityView_ != view || identityRules_ != rules || identityVersion_ != version_ || identityEpoch_ == 0) {
     identityOf_.clear();
     identityClock_ = clock_;
     identityView_ = view;
     identityRules_ = rules;
+    identityVersion_ = version_;
+    // (Of all the engines: an element that moves to another document keeps what this one gave it.)
+    static uint32_t epochs = 0;
+    epochs = (epochs + 1) & 0x7FFFFFFF;
+    if (epochs == 0) epochs = 1;
+    identityEpoch_ = epochs;
   }
-  if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
+  ElementAtoms* atoms = nullptr;
+  if (byClock) {
+    if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
+  } else {
+    atoms = const_cast<ElementAtoms*>(&AtomsOf(element));
+  }
   const dom::Node* up = dom::ParentOf(element);
   const Identity* parent = nullptr;
   bool inDocument = false;
@@ -320,6 +335,10 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   else if (up && up->IsElement()) {
     parent = IdentityOf(static_cast<const dom::Element*>(up));
     inDocument = parent->inDocument;
+  }
+  if (atoms && atoms->identity && atoms->identityEpoch == identityEpoch_) {
+    const Identity* kept = static_cast<const Identity*>(atoms->identity);
+    if (kept->parent == parent && kept->inDocument == inDocument) return kept;
   }
   static std::string text;
   text.clear();
@@ -370,7 +389,12 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
     found = head = &identityStore_.emplace_back(Identity{parent, hash, inDocument, first, second, head});
     ++identityCount_;
   }
-  identityOf_.emplace(element, found);
+  if (atoms) {
+    atoms->identity = found;
+    atoms->identityEpoch = identityEpoch_;
+  } else {
+    identityOf_.emplace(element, found);
+  }
   return found;
 }
 
@@ -383,6 +407,7 @@ void Engine::SharingFresh() {
   if (identityCount_ >= 65536 || sharingView_ != view) {
     identityOf_.clear();
     identityClock_ = 0;
+    identityEpoch_ = 0;  // (the identities are gone: a new number at the next)
     identities_.clear();
     identityStore_.clear();
     identityCount_ = 0;
