@@ -14,6 +14,7 @@
 #include "solar/net/UserAgent.h"
 #include "solar/web/FetchBindingsInternal.h"
 #include "solar/dom/NodeBindingsInternal.h"
+#include "solar/web/BuiltinScripts.h"
 #include "solar/html/Csp.h"
 #include "solar/html/HtmlBindings.h"
 #include "solar/dom/MediaHook.h"
@@ -2035,14 +2036,14 @@ qe::CrossOriginHooks WindowCrossOriginHooks() {
                       {"postMessage", false, false}};
   hooks.childCount = [](qe::Realm* target) -> uint32_t {
     dom::Document* document = DocumentOfRealm(target);
-    return document ? static_cast<uint32_t>(ChildWindowsOf(document).size()) : 0;
+    return ChildWindowCount(document);
   };
   hooks.childAt = [](qe::Realm* target, uint32_t index) -> std::optional<Value> {
     dom::Document* document = DocumentOfRealm(target);
     if (!document) return std::nullopt;
-    const std::vector<Object*> windows = ChildWindowsOf(document);
-    if (index >= windows.size()) return std::nullopt;
-    return qe::FromObject(windows[index]);
+    Object* window = ChildWindowAt(document, index);
+    if (!window) return std::nullopt;
+    return qe::FromObject(window);
   };
   hooks.childNamed = [](qe::Realm* target, const std::string& name) -> std::optional<Value> {
     dom::Document* document = DocumentOfRealm(target);
@@ -2289,6 +2290,12 @@ qe::EvaluateResult EvaluateBuiltin(Host& host, std::string_view source, const st
   }
   return host.Evaluate(source, filename);
 }
+
+// (What the other layers run of their own scripts, the events and the streams, goes the same way.)
+const bool g_builtinEvaluatorSet = [] {
+  web::g_builtinEvaluator = [](qe::Realm& realm, std::string_view source, const std::string& filename) { return EvaluateBuiltin(realm, source, filename); };
+  return true;
+}();
 
 template <typename Host>
 void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* realm, Object* reuseProxy) {

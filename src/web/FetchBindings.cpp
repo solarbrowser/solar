@@ -5,6 +5,7 @@
  */
 
 #include "solar/web/FetchBindings.h"
+#include "solar/web/BuiltinScripts.h"
 
 #include <cstdio>
 #include <string>
@@ -13,6 +14,8 @@
 #include "solar/web/Scripts.h"
 
 namespace solar::web {
+
+BuiltinEvaluator g_builtinEvaluator = nullptr;
 
 namespace {
 
@@ -35,7 +38,7 @@ void Install(Host& host) {
   // The streams are a script, run here, after the classes it uses (AbortController among them) exist.
   std::string streams;
   for (const char* const* piece = kScriptStreams; *piece; ++piece) streams += *piece;
-  const auto result = host.Evaluate(streams, "streams.js");
+  const auto result = EvaluateBuiltinScript(host, streams, "streams.js");
   if (!result.ok) std::fprintf(stderr, "streams.js: %s\n", result.error.c_str());
 
   // encodeInto returns a dictionary, a plain object, which a native cannot make; the native does the

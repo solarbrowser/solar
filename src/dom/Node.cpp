@@ -542,6 +542,7 @@ void DisposeDocument(Document* document) {
       e->rare.reset();
       if (e->extras) e->extras->contentDocument = nullptr;
       if (e->extras) e->extras->contentWindow = nullptr;
+      if (e->extras) e->extras->frameBlankPending = false;
       e->layoutStyle.reset();
     } else if (n->IsCharacterData()) {
       static_cast<CharacterData*>(n)->data.clear();

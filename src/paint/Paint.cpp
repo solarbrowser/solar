@@ -1432,9 +1432,11 @@ class Painter {
   void PaintFrameOf(const Box& box, const RectF& borderBox, const PaintProps& props) {
     if (!box.replaced || box.kind != Box::Kind::Block) return;
     dom::Element* element = box.element();
-    if (!element || !element->IsHtml("iframe") || !element->X().contentDocument) return;
+    if (!element || !element->IsHtml("iframe")) return;
+    const bool blank = !element->X().contentDocument && element->X().frameBlankPending;
+    if (!element->X().contentDocument && !blank) return;
     dom::Document* inner = element->X().contentDocument;
-    if (!inner->context || inner->frameElement != element) return;
+    if (inner && (!inner->context || inner->frameElement != element)) return;
     static int depth = 0;
     if (depth >= 4) return;
     layout::Edges insets;
@@ -1444,6 +1446,22 @@ class Painter {
     insets.left = box.border.left + box.padding.left;
     const RectF content{borderBox.x + F(insets.left), borderBox.y + F(insets.top), std::max(0.0f, borderBox.width - F(insets.Horizontal())), std::max(0.0f, borderBox.height - F(insets.Vertical()))};
     if (content.width <= 0 || content.height <= 0) return;
+    if (blank) {
+      // The initial about:blank document of a frame that is not made yet (see html::EnsureFrameDocument): what it would draw, its canvas, light (it has no style that
+      // could ask for dark), as far past its viewport as any canvas is filled.
+      if (g_transparentCanvas.load()) return;
+      PushClip clip;
+      clip.rect = Rounded(box, content, props, 1, &insets);
+      list_->items.push_back(clip);
+      PushTransform move;
+      move.matrix.m[12] = content.x;
+      move.matrix.m[13] = content.y;
+      list_->items.push_back(move);
+      Fill(RectF{0, 0, content.width + kCanvasRoom, content.height + kCanvasRoom}, Color{255, 255, 255, 255});
+      list_->items.push_back(PopTransform{});
+      list_->items.push_back(PopClip{});
+      return;
+    }
     ++depth;
     layout::Tree* frameTree = layout::UpdateLayout(*inner->context, inner);
     DisplayList frame;

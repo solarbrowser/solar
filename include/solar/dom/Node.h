@@ -471,6 +471,9 @@ struct Element : Node {
     Document* contentDocument = nullptr;
     Quanta::Object* contentWindow = nullptr;
     uint64_t frameLoad = 0;  // which load of the frame is the one that counts
+    // The frame's initial about:blank document is not made yet: it is made when something asks for the frame's document or window before what the iframe loads
+    // is there (most frames load something at once, and a window was most of the time and memory of a frame).
+    bool frameBlankPending = false;
     // The content box of an element that is a size container, as layout found it (negative: not known), for container queries.
     double containerWidth = -1, containerHeight = -1;
     double lastRenderedWidth = -1, lastRenderedHeight = -1;  // the content box it had when its contents were last rendered (contain-intrinsic-size: auto)

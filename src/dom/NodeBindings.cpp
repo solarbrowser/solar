@@ -15,6 +15,7 @@
 #include "solar/dom/Range.h"
 #include "solar/dom/Traversal.h"
 #include "solar/web/Scripts.h"
+#include "solar/web/BuiltinScripts.h"
 
 namespace solar::dom {
 
@@ -39,7 +40,7 @@ void Install(Host& host) {
   // The event interfaces written in script, and Document.createEvent, which needs the Document.
   std::string events;
   for (const char* const* piece = web::kScriptUiEvents; *piece; ++piece) events += *piece;
-  const auto eventsResult = host.Evaluate(events, "events.js");
+  const auto eventsResult = web::EvaluateBuiltinScript(host, events, "events.js");
   if (!eventsResult.ok) std::fprintf(stderr, "events.js: %s\n", eventsResult.error.c_str());
 
   // customElements, and the functions of script that the custom element algorithms are written in terms of.
