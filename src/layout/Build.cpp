@@ -888,6 +888,22 @@ class Builder {
 
   // (The registry of boxes is made from the final tree.)
   void Register(Box*) {}
+  // (But for what a restyle in place takes out of a box taken over, or puts in one: the walk that makes the registry does not go into those.)
+  void Forget(const Box& box) {
+    if (box.node) {
+      const auto found = lc_.tree.boxesOf.find(box.node);
+      if (found != lc_.tree.boxesOf.end()) {
+        std::erase(found->second, const_cast<Box*>(&box));
+        if (found->second.empty()) lc_.tree.boxesOf.erase(found);
+      }
+    }
+    for (const auto& c : box.children) if (c) Forget(*c);
+  }
+  void Remember(Box& box) {
+    box.reusedIn = static_cast<uint32_t>(serial_);
+    if (box.node && box.parent) lc_.tree.boxesOf[box.node].push_back(&box);
+    for (auto& c : box.children) if (c) Remember(*c);
+  }
 
   bool Reused(const Box& box) const { return box.reusedIn == static_cast<uint32_t>(serial_); }
 
@@ -960,6 +976,13 @@ class Builder {
     std::vector<dom::Element*> boxed;  // the elements of the boxes restyled
     std::vector<dom::Element*> fromPlanned;  // those of them a restyle above that was not made worked out
     std::vector<Box*> relaid;  // the boxes whose style is another for layout: they, and the boxes above them, are laid out again
+    std::vector<Box*> removed;  // the boxes of elements that have none now (display: none), taken out of their parents
+    struct Inserted {
+      Box* parent;
+      dom::Element* element;
+      std::unique_ptr<Box> box;
+    };
+    std::vector<Inserted> inserted;  // the boxes made for elements that had none, to be put among their parents' children
     const dom::Element* countFor = nullptr;  // the element whose children with boxes are being counted, and where
     size_t* counted = nullptr;
   };
@@ -1074,14 +1097,64 @@ class Builder {
     return !solar::css::HasPseudoStyle(element, "before") && !solar::css::HasPseudoStyle(element, "after");
   }
 
-  // The children of an element that have no box: they are to have none now either (display: none then and now).
-  bool RestyleUnboxedChildren(RestylePlan& plan, dom::Element* element) {
+  // Whether a box of a block or flex container may be taken out of it, or one put in it, with the boxes around it as they are: every child of the container is a box
+  // of an element in the flow, not one that wraps text or inline boxes (which would be joined, or split, by a box taken out or put among them).
+  static bool BlockChildrenOnly(const Box& container) {
+    if (container.kind != Box::Kind::Block || container.anonymous || container.replaced || container.formControl || !container.pseudo.empty()) return false;
+    switch (container.style->display) {
+      case Display::Block: case Display::FlowRoot: case Display::Flex: case Display::InlineBlock: case Display::InlineFlex: break;
+      default: return false;
+    }
+    if (container.style->IsMulticol()) return false;
+    for (const auto& child : container.children) {
+      if (!child || child->anonymous || child->inlineLevel || child->kind != Box::Kind::Block || !child->pseudo.empty() || child->outsideMarker || !child->element()) return false;
+    }
+    return true;
+  }
+  static bool PlainBlock(const Box& box) {
+    return box.kind == Box::Kind::Block && !box.anonymous && !box.inlineLevel && box.pseudo.empty() && !box.outsideMarker && box.style && !box.style->IsOutOfFlow() &&
+           !box.style->IsFloating() && box.element();
+  }
+  // (A box made for the restyle has no list item, generated content or counter in it: those are of where the box is in the document, which a box made apart does not know.)
+  static bool MadeApart(const Box& box) {
+    if (!box.pseudo.empty() || box.outsideMarker || box.R().listValue != 0 || !box.R().firstLineEdits.empty() || box.R().firstLineStyle) return false;
+    const auto none = [](const ThinString& counters) { return counters.empty() || counters == "none"; };
+    if (box.style && (box.style->display == Display::ListItem || !none(box.style->counterReset) || !none(box.style->counterIncrement) || !none(box.style->counterSet))) return false;
+    for (const auto& child : box.children) if (child && !MadeApart(*child)) return false;
+    return true;
+  }
+
+  // The children of an element that have no box: they are to have none now either (display: none then and now), or, in a container of block boxes only, the box made
+  // for one that has one now is put among the others.
+  bool RestyleUnboxedChildren(RestylePlan& plan, dom::Element* element, Box* container) {
+    static const bool noInsert = std::getenv("SOLAR_NO_RESTYLE_INSERT") != nullptr;
     for (dom::Node* child = dom::FirstChildOf(element); child; child = dom::NextSiblingOf(child)) {
       if (!child->IsElement()) continue;
       dom::Element* e = static_cast<dom::Element*>(child);
       if (lc_.tree.boxesOf.count(e)) continue;
       std::shared_ptr<const BoxStyle> before, now;
-      if (!RestyleElement(plan, e, before, now) || !before || before->display != Display::None || now->display != Display::None) return false;
+      if (!RestyleElement(plan, e, before, now) || !before || before->display != Display::None) return false;
+      if (now->display == Display::None) continue;
+      if (noInsert || !container || !BlockChildrenOnly(*container) || solar::css::g_firstLetterSeen || solar::css::g_firstLineSeen) {
+        static const bool debug = std::getenv("SOLAR_RESTYLE_DEBUG") != nullptr;
+        if (debug && container) std::fprintf(stderr, "restyle insert refused <%s>: container not of blocks only\n", e->localName.c_str());
+        return false;
+      }
+      Box scratch;
+      scratch.kind = Box::Kind::Block;
+      scratch.style = container->style;
+      scratch.node = container->node;
+      BuildElement(scratch, e);
+      // (As the build of the whole tree does: the items of a flex container are blockified, the inline content of a block wrapped.)
+      Normalize(scratch);
+      if (scratch.children.size() != 1 || !PlainBlock(*scratch.children[0]) || scratch.children[0]->node != e || !MadeApart(*scratch.children[0])) {
+        static const bool debug = std::getenv("SOLAR_RESTYLE_DEBUG") != nullptr;
+        if (debug) std::fprintf(stderr, "restyle insert refused <%s>: %zu children, plain %d, node %d, apart %d\n", e->localName.c_str(), scratch.children.size(),
+                                scratch.children.empty() ? -1 : (int)PlainBlock(*scratch.children[0]), scratch.children.empty() ? -1 : (int)(scratch.children[0]->node == e),
+                                scratch.children.empty() ? -1 : (int)MadeApart(*scratch.children[0]));
+        return false;
+      }
+      plan.inserted.push_back({container, e, std::move(scratch.children[0])});
     }
     return true;
   }
@@ -1126,6 +1199,12 @@ class Builder {
       } else if (!RestyleElement(plan, element, before, elementNow)) {
         return Refused(3, box);
       }
+      // (An element that has no box now: its box is taken out, where the boxes around it stay as they are.)
+      static const bool noRemove = std::getenv("SOLAR_NO_RESTYLE_INSERT") != nullptr;
+      if (!noRemove && before && elementNow->display == Display::None && before->display != Display::None && box.parent && PlainBlock(box) && BlockChildrenOnly(*box.parent)) {
+        plan.removed.push_back(&box);
+        return true;
+      }
       if (!before || !RestyleKeepsBoxes(*before, *elementNow, element)) return Refused(4, box);
       now = Rederived(box.style.get(), before, elementNow);
       if (now) plan.chain.push_back({before.get(), elementNow});
@@ -1154,7 +1233,7 @@ class Builder {
     if (elementOfBox && !box.replaced) {
       size_t elementChildren = 0;
       for (dom::Node* child = dom::FirstChildOf(elementOfBox); child; child = dom::NextSiblingOf(child)) elementChildren += child->IsElement();
-      if (elementChildren != boxedChildren && !RestyleUnboxedChildren(plan, elementOfBox)) return Refused(7, box);
+      if (elementChildren != boxedChildren && !RestyleUnboxedChildren(plan, elementOfBox, &box)) return Refused(7, box);
     }
     plan.chain.resize(chainSize);
     return true;
@@ -1186,6 +1265,32 @@ class Builder {
       return false;
     }
     for (auto& [box, style] : plan.styles) box->style = std::move(style);
+    // (The boxes of the elements that have none now go, out of the registry too; those made for the elements that have one now are put where their elements are among the
+    // children, and their parents are laid out again.)
+    for (Box* box : plan.removed) {
+      Box* container = box->parent;
+      Forget(*box);
+      for (auto it = container->children.begin(); it != container->children.end(); ++it) {
+        if (it->get() != box) continue;
+        lc_.tree.detached.push_back(std::move(*it));
+        container->children.erase(it);
+        break;
+      }
+      plan.relaid.push_back(container);
+    }
+    for (RestylePlan::Inserted& in : plan.inserted) {
+      Box* container = in.parent;
+      size_t at = 0;
+      for (const dom::Node* n = dom::FirstChildOf(dom::ParentOf(in.element)); n && at < container->children.size(); n = dom::NextSiblingOf(n)) {
+        if (n == in.element) break;
+        if (container->children[at]->node == n) ++at;
+      }
+      in.box->parent = container;
+      Box* added = in.box.get();
+      container->children.insert(container->children.begin() + static_cast<std::ptrdiff_t>(at), std::move(in.box));
+      Remember(*added);
+      plan.relaid.push_back(container);
+    }
     // (What layout kept of how it laid out a box restyled for layout, and of every box above it up to this one, is of no use now: the ways it was laid out, and how a box out of
     // the flow was placed, which was kept for a box under which nothing changed.)
     for (Box* box : plan.relaid) {
