@@ -5,6 +5,9 @@
  */
 
 // Line breaking (https://www.unicode.org/reports/tr14/), with the tailoring CSS asks for (https://drafts.csswg.org/css-text-3/#line-break-property).
+#include <array>
+#include <cstdint>
+#include <cstdlib>
 #include <unordered_map>
 #include "solar/text/Unicode.h"
 
@@ -34,8 +37,45 @@ bool IsInseparable(char32_t c) { return LineBreakOf(c) == C::IN; }
 
 std::vector<char> FindLineBreaksUncached(std::string_view text, const LineBreakOptions& options);
 
+namespace {
+
+// A text of ASCII letters, digits, spaces, full stops and commas, no stop before a digit (most of what a page says): it may break only after spaces, before a letter or a digit (LB7,
+// LB13, LB18, LB25, LB28, LB29 among AL, NU, IS and SP), and at its end (LB3). Found without the tables, the code points or the cache, which were the most of
+// the time of breaking and held a copy of every text laid out.
+bool PlainBreaks(std::string_view text, const LineBreakOptions& options, std::vector<char>& result) {
+  if (options.strictness == LineBreakOptions::Strictness::Anywhere || options.words == LineBreakOptions::Words::BreakAll || text.empty()) return false;
+  // (One pass: a character that is not of these leaves the result to the whole algorithm.)
+  static constexpr auto kinds = [] {
+    std::array<uint8_t, 256> k{};  // 0 not plain, 1 a letter or digit, 2 a space, 3 a stop or comma
+    for (int c = 'a'; c <= 'z'; ++c) k[c] = k[c - 32] = 1;
+    for (int c = '0'; c <= '9'; ++c) k[c] = 1;
+    k[' '] = 2;
+    k['.'] = k[','] = 3;
+    return k;
+  }();
+  result.assign(text.size() + 1, 0);
+  const unsigned char* t = reinterpret_cast<const unsigned char*>(text.data());
+  uint8_t before = kinds[t[0]];
+  if (before == 0) return false;
+  for (size_t i = 1; i < text.size(); ++i) {
+    const uint8_t kind = kinds[t[i]];
+    if (kind == 0 || (before == 3 && t[i] >= '0' && t[i] <= '9')) return false;  // (a number's stop, or one before a number: LB15c and LB25)
+    if (before == 2 && kind == 1) result[i] = 1;
+    before = kind;
+  }
+  result[text.size()] = 1;
+  return true;
+}
+
+}  // namespace
+
 // The same text is laid out again and again (every layout of a page that is made again): where its lines may break is kept for the text and the options.
 std::vector<char> FindLineBreaks(std::string_view text, const LineBreakOptions& options) {
+  static const bool plain = std::getenv("SOLAR_NO_PLAIN_BREAKS") == nullptr;
+  if (plain) {
+    std::vector<char> result;
+    if (PlainBreaks(text, options, result)) return result;
+  }
   if (text.size() > 8192) return FindLineBreaksUncached(text, options);
   struct Kept {
     std::unordered_map<std::string, std::vector<char>> byText[4][3][2];
