@@ -1094,7 +1094,7 @@ class Builder {
       default: break;
     }
     if (!LayoutSameStyle(now, before) && !BoxesSameStyle(now, before)) return false;
-    return !solar::css::HasPseudoStyle(element, "before") && !solar::css::HasPseudoStyle(element, "after");
+    return !solar::css::HasBeforeOrAfterStyle(element);
   }
 
   // Whether a box of a block or flex container may be taken out of it, or one put in it, with the boxes around it as they are: every child of the container is a box

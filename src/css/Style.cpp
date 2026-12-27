@@ -3315,10 +3315,14 @@ style::Engine& DocumentEngine(dom::Element* element) {
   sources.styleParent = [](dom::Element* element) { return StyleParentOf(element); };
   sources.agentGivesContent = [](const dom::Element* element) {
     static const UserAgentKeys keys;
+    // (Which rules of the sheet give content, found once: each element asked went through the declarations of each rule it may match, twice for each restyle.)
+    static const std::vector<char> givesContent = [] {
+      std::vector<char> out;
+      for (const UserAgentRule& rule : UserAgentRules()) out.push_back(std::any_of(rule.declarations.begin(), rule.declarations.end(), [](const DeclarationEntry& entry) { return entry.name == "content"; }));
+      return out;
+    }();
     for (const uint32_t at : keys.Candidates(element, true)) {
-      for (const DeclarationEntry& entry : UserAgentRules()[at >> 8].declarations) {
-        if (entry.name == "content") return true;
-      }
+      if (givesContent[at >> 8]) return true;
     }
     return false;
   };
@@ -5851,6 +5855,12 @@ bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   // box of, and the style of it is not worth working out.
   if ((pseudo == "before" || pseudo == "after") && !style.cascade.count("content") && !style.cascade.count("all")) return false;
   return true;
+}
+
+bool HasBeforeOrAfterStyle(dom::Element* element) {
+  static const std::string before = "before", after = "after";
+  if (NewEngine() && InDocumentTree(element) && !DocumentEngine(element).MayGiveContent(element)) return false;
+  return HasPseudoStyle(element, before) || HasPseudoStyle(element, after);
 }
 
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos) {

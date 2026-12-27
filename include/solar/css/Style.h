@@ -73,6 +73,8 @@ void NoteDrawAnimated();
 void SetLoadThrottle(bool on);
 // Whether any rule gives the pseudo-element of the element a style.
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo);
+// Whether the element has a ::before or an ::after (as HasPseudoStyle says of each): the rules that could give either content are looked at once for both.
+bool HasBeforeOrAfterStyle(dom::Element* element);
 // The width the vertical scrollbar or gutter of the viewport takes, and the height of the horizontal one.
 // Whether the overflow of the viewport is auto on each axis (a scrollbar of that thickness comes when the contents overflow).
 struct ViewportAuto {
