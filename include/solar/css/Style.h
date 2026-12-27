@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <optional>
 #include <memory>
 
 #include <initializer_list>
@@ -40,6 +41,10 @@ struct StyleReuse {
 StyleReuse StyleReuseFor(dom::Document* document);
 // A number that changes when the styles kept of the element are made anew (see Validate): what was read of them is good while it is the same.
 uint64_t StyleEpochOf(dom::Element* element);
+// The same, for an element known to be in a document's tree (shadow trees included): a walk down from the document does not ask each element to look up to the top.
+uint64_t StyleEpochOfConnected(dom::Element* element);
+// Whether its computed display is none, for such an element, where that is the engine's style as it is (nullopt: ask ComputedValue).
+std::optional<bool> DisplayNoneOfConnected(dom::Element* element);
 // A number that changes when what the boxes of what is under the element are made from does (not for its padding, its size, its background: see StructureDiffers).
 uint64_t StructEpochOf(dom::Element* element);
 // Both of the above, for what asks for both: the style is found once.

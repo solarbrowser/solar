@@ -922,7 +922,8 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && !element->Shadow()) continue;
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
-    const uint64_t epoch = StyleEpochOf(element);
+    // (The walk goes down from the document: what it comes to is in the document's tree.)
+    const uint64_t epoch = StyleEpochOfConnected(element);
     Seen& slot = entry.seen[pseudos ? 1 : 0];
     int mask;
     if (epoch != 0 && slot.epoch == epoch) {
@@ -953,7 +954,10 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     const bool childrenBelow = everythingBelow || record.children != versions.children || record.childAttr != versions.childAttr;
     record = {versions.subtree, versions.children, versions.childAttr, stampHere, epoch};
     // (Nothing under an element that has no box runs an animation or a transition, and its styles are not made for the sake of this: they are when it has a box again, and its own style is another then.)
-    if (!everything && ComputedValue(ctx, element, "display") == "none" && !element->Shadow()) continue;
+    if (!everything) {
+      const std::optional<bool> none = DisplayNoneOfConnected(element);
+      if ((none ? *none : ComputedValue(ctx, element, "display") == "none") && !element->Shadow()) continue;
+    }
     if (element->Shadow()) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true);
     CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow);
   }

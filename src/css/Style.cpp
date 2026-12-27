@@ -5475,6 +5475,25 @@ uint64_t StyleEpochOf(dom::Element* element) {
   return EntryOf(element).epoch;
 }
 
+uint64_t StyleEpochOfConnected(dom::Element* element) {
+  if (NewEngine()) return DocumentEngine(element).EpochOf(element);
+  return StyleEpochOf(element);
+}
+
+std::optional<bool> DisplayNoneOfConnected(dom::Element* element) {
+  static const style::PropertyId displayId = style::PropertyIdOf("display");
+  dom::Document* document = element->nodeDocument;
+  // (Only where reading the computed value would come to the engine's style as it is: no container to bring layout up to date for, no starting style, nothing held back.)
+  if (!NewEngine() || g_engineAsking || !document || document->containerQueriesSeen || AnimatedValuesSuppressed() || StartingStyleFor(element, "")) return std::nullopt;
+  g_engineAsking = true;
+  const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
+  g_engineAsking = false;
+  if (!mine) return std::nullopt;
+  const std::optional<style::Value> display = mine->Get(displayId);
+  if (!display) return std::nullopt;
+  return display->Text() == "none";
+}
+
 uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch) {
   if (NewEngine() && InDocumentTree(element)) return structEpoch = DocumentEngine(element).EpochOf(element);
   StyleOf(element);
