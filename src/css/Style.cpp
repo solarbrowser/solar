@@ -3364,6 +3364,9 @@ style::Engine& DocumentEngine(dom::Element* element) {
       for (const UserAgentRule& rule : UserAgentRules()) out.push_back(std::any_of(rule.declarations.begin(), rule.declarations.end(), [](const DeclarationEntry& entry) { return entry.name == "content"; }));
       return out;
     }();
+    // (The sheet gives no pseudo-element content at all: no element need be looked up in it.)
+    static const bool none = std::none_of(givesContent.begin(), givesContent.end(), [](char c) { return c != 0; });
+    if (none) return false;
     for (const uint32_t at : keys.Candidates(element, true)) {
       if (givesContent[at >> 8]) return true;
     }

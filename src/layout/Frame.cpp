@@ -6,6 +6,7 @@
 
 // Writing modes: layout works in the logical frame of each box (x along the lines, y from block-start to block-end); these turn what
 // one frame came to into another's, and into physical coordinates at the end.
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 
@@ -112,7 +113,11 @@ void ConvertContents(Box& b);
 uint64_t g_convertSerial = 0;
 
 // b's own rectangle, in the frame it was laid out in, as a physical one.
+// (In a horizontal frame each of these is the value as it is: SOLAR_CONVERT_EACH=1 works them out all the same.)
+bool g_convertEach = std::getenv("SOLAR_CONVERT_EACH") != nullptr;
+
 void ConvertSelf(Box& b, WritingMode mode, double fw, double fh) {
+  if (mode == WritingMode::HorizontalTb && !g_convertEach) return;
   Rect r;
   FrameToPhysical(mode, fw, fh, b.x, b.y, b.width, b.height, r);
   b.x = r.x;
@@ -169,6 +174,22 @@ void ConvertThroughInline(Box& inlineBox, WritingMode mode, double fw, double fh
 void ConvertContents(Box& b) {
   const WritingMode mode = b.Mode();
   const double fw = b.ownWidth, fh = b.ownHeight;
+  if (mode == WritingMode::HorizontalTb && !g_convertEach) {
+    // The frame is the physical one: only what is placed in a frame of its own (a block in the flow, an atomic inline) is looked into.
+    for (Line& line : b.lines) {
+      for (LineItem& item : line.items) item.text.x = item.rect.x;
+    }
+    for (auto& c : b.children) {
+      if (c->outsideMarker || c->kind == Box::Kind::Block) {
+        if (c->style->IsOutOfFlow() && !c->style->IsFloating()) continue;
+        if (!(c->hitSerial == static_cast<uint32_t>(g_convertSerial) && c->converted)) ConvertContents(*c);
+      } else if (c->kind == Box::Kind::Inline) {
+        ConvertThroughInline(*c, mode, fw, fh);
+      }
+    }
+    b.converted = true;
+    return;
+  }
   for (Line& line : b.lines) {
     Rect r;
     FrameToPhysical(mode, fw, fh, line.rect.x, line.rect.y, line.rect.width, line.rect.height, r);

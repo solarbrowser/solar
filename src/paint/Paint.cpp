@@ -595,7 +595,12 @@ class Painter {
     // (The canvas is filled well past the document: a window made larger is drawn with this list until the page is laid out for it, and what the larger
     // window shows then has the page's own background, not a white the page never had.)
     const RectF canvasRect{0, 0, out.width + kCanvasRoom, out.height + kCanvasRoom};
-    if (!g_transparentCanvas.load()) Fill(canvasRect, css::UsedColorScheme(ctx_, html->element()) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
+    // (The scheme is the root element's: where it has no box of its own, display: contents, the first box is another's or no element's.)
+    dom::Element* schemeOf = html->element();
+    if (const dom::Node* top = tree_.root->node; top && top->IsDocument()) {
+      if (dom::Element* root = static_cast<const dom::Document*>(top)->DocumentElement()) schemeOf = root;
+    }
+    if (!g_transparentCanvas.load()) Fill(canvasRect, schemeOf && css::UsedColorScheme(ctx_, schemeOf) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
     Color canvas = BackgroundOf(*html);
     const Box* body = nullptr;
     for (const auto& child : html->children) {
