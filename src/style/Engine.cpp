@@ -303,6 +303,15 @@ bool ValueIsStyle(std::string_view name) {
 
 const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   const bool view = dom::InCommittedView();
+  static const bool noClassFilter = std::getenv("SOLAR_IDENTITY_ALL_CLASSES") != nullptr;
+  constexpr uint32_t kNamedClassBits = 1u << 16;
+  // (As AtomsOf hashes a class: ElementAtoms::Class::hash.)
+  const auto ClassHash = [](std::string_view word) {
+    uint32_t h = 2166136261u;
+    for (const char c : word) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+    return h;
+  };
+  const auto IsClassSpace = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; };
   // (What the values of the attributes count for goes by what the rules of the document look at: made again with them.)
   static const bool allValues = std::getenv("SOLAR_IDENTITY_ALL_VALUES") != nullptr;
   const RuleSet* rules = !allValues && element->nodeDocument ? Rules(element->nodeDocument, false) : nullptr;
@@ -355,7 +364,44 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
       if (name == "id") value = features.OfId(attribute->Value()) || features.ReadsValueOf(name) || (sources_.agentLooksAt && sources_.agentLooksAt(name));
       else value = features.ReadsValueOf(name) || !sources_.agentLooksAt || sources_.agentLooksAt(name);
     }
-    if (value) text.append(attribute->Value());
+    if (value && html && name == "class" && attribute->namespaceUri.str().empty() && !noClassFilter && !rules->Features().ReadsValueOf(name)) {
+      // (Of the classes, only those a selector names: a class no rule looks at, as a script's hook or a number of its own, is nothing to the style. The comments
+      // of a thread each had a class of their own, and nothing under them was alike to anything.)
+      if (namedClassesRules_ != rules || namedClassesVersion_ != version_ || namedClasses_.empty()) {
+        namedClasses_.assign(kNamedClassBits / 64, 0);
+        rules->Features().ForEachClass([&](std::string_view named) {
+          const uint32_t bit = ClassHash(named) & (kNamedClassBits - 1);
+          namedClasses_[bit >> 6] |= uint64_t{1} << (bit & 63);
+        });
+        namedClassesRules_ = rules;
+        namedClassesVersion_ = version_;
+      }
+      // (A class whose bit is set may be another than the one named: it is kept, which is never wrong. The names are kept with A to Z in lower case, and the bits are of
+      // them: a class with a capital letter in it is kept too.)
+      const auto keep = [&](std::string_view word, uint32_t hash) {
+        if ((namedClasses_[(hash & (kNamedClassBits - 1)) >> 6] >> (hash & 63)) & 1) return true;
+        return std::any_of(word.begin(), word.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+      };
+      const std::string& all = attribute->Value();
+      if (atoms && atoms->words && atoms->Classes() == std::string_view(all)) {
+        // (The classes taken apart already, with their hashes: AtomsOf.)
+        for (const ElementAtoms::Class& c : atoms->List()) {
+          const std::string_view word = atoms->Classes().substr(c.start, c.length);
+          if (keep(word, c.hash)) text.append(word).push_back(' ');
+        }
+      } else {
+        for (size_t at = 0; at < all.size();) {
+          while (at < all.size() && IsClassSpace(all[at])) ++at;
+          size_t end = at;
+          while (end < all.size() && !IsClassSpace(all[end])) ++end;
+          const std::string_view word = std::string_view(all).substr(at, end - at);
+          if (end > at && keep(word, ClassHash(word))) text.append(word).push_back(' ');
+          at = end;
+        }
+      }
+    } else if (value) {
+      text.append(attribute->Value());
+    }
     text.push_back(value ? '\x1e' : '\x1d');
   }
   const uint64_t first = std::hash<std::string_view>()(text);

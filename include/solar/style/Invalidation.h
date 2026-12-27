@@ -61,6 +61,11 @@ class Invalidation {
   void Merge(const Invalidation& other);
 
   const Effect* OfClass(std::string_view name) const { return Of(classes_, name); }
+  // Each class a selector names (in lower case), for what wants all of them.
+  template <typename F>
+  void ForEachClass(F&& f) const {
+    for (const auto& [name, effect] : classes_) f(std::string_view(name));
+  }
   const Effect* OfId(std::string_view name) const { return Of(ids_, name); }
   const Effect* OfAttribute(std::string_view name) const { return Of(attributes_, name); }
   // Whether a selector asks what the value of the attribute is (and not only whether it is there). By the name in lower case.

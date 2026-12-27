@@ -249,7 +249,11 @@ class Engine {
   uint64_t identityVersion_ = 0;  // ... and their version
   uint32_t identityEpoch_ = 0;  // what the identities kept with the elements are good for (ElementAtoms::identityEpoch): another number for each change of the above
   std::unordered_multimap<size_t, SharedMatch> sharing_;
-  size_t sharingImpure_ = 0;  // the selectors to be asked again, of all that sharing_ holds
+  size_t sharingImpure_ = 0;
+  // The classes the document's rules name, as bits of their hashes (as ElementAtoms hashes a class): a class whose bit is clear is named by none (IdentityOf).
+  std::vector<uint64_t> namedClasses_;
+  const RuleSet* namedClassesRules_ = nullptr;
+  uint64_t namedClassesVersion_ = 0;  // the selectors to be asked again, of all that sharing_ holds
   uint64_t sharingVersion_ = 0, sharingOutside_ = 0;
   bool sharingView_ = false;
  public:
