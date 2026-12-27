@@ -3162,22 +3162,51 @@ struct UserAgentKeys {
       ++rule;
     }
   }
-  // The selectors that can be for the element, in the order of the rules.
-  std::vector<uint32_t> Candidates(const dom::Element* element, bool pseudo) const {
+  // The selectors that can be for the element, in the order of the rules. (Good until the next call.)
+  // (Those of an element whose id and classes the rules do not name are those of its name: made once for each name. They were gathered and sorted twice for
+  // every element that was matched, a list of a hundred and more.)
+  const std::vector<uint32_t>& Candidates(const dom::Element* element, bool pseudo) const {
     const Index& from = index[pseudo];
-    std::vector<uint32_t> out = from.any;
-    const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
+    const style::ElementAtoms& atoms = style::AtomsOf(element);
+    bool keyed = false;
+    if (atoms.hasId && !from.byId.empty()) keyed = from.byId.count(atoms.Id()) != 0;
+    if (!keyed && !from.byClass.empty()) {
+      for (const style::ElementAtoms::Class& c : atoms.List()) {
+        if (from.byClass.count(atoms.Classes().substr(c.start, c.length))) {
+          keyed = true;
+          break;
+        }
+      }
+    }
+    const auto take = [&](std::vector<uint32_t>& out, const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
       const auto found = map.find(key);
       if (found != map.end()) out.insert(out.end(), found->second.begin(), found->second.end());
     };
-    const style::ElementAtoms& atoms = style::AtomsOf(element);
-    if (atoms.hasId) take(from.byId, atoms.Id());
-    for (const style::ElementAtoms::Class& c : atoms.List()) take(from.byClass, atoms.Classes().substr(c.start, c.length));
-    take(from.byName, element->localName.str());
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
+    const auto finish = [](std::vector<uint32_t>& out) {
+      std::sort(out.begin(), out.end());
+      out.erase(std::unique(out.begin(), out.end()), out.end());
+    };
+    if (!keyed) {
+      auto [at, fresh] = byNameDone_[pseudo].try_emplace(&element->localName.str());
+      if (fresh) {
+        at->second = from.any;
+        take(at->second, from.byName, element->localName.str());
+        finish(at->second);
+      }
+      return at->second;
+    }
+    std::vector<uint32_t>& out = scratch_;
+    out = from.any;
+    if (atoms.hasId) take(out, from.byId, atoms.Id());
+    for (const style::ElementAtoms::Class& c : atoms.List()) take(out, from.byClass, atoms.Classes().substr(c.start, c.length));
+    take(out, from.byName, element->localName.str());
+    finish(out);
     return out;
   }
+
+ private:
+  mutable std::unordered_map<const std::string*, std::vector<uint32_t>> byNameDone_[2];  // by the interned name of the element
+  mutable std::vector<uint32_t> scratch_;
 };
 
 // The new engine answers for the old one, unless SOLAR_STYLE_OLD is set.
@@ -3228,7 +3257,7 @@ style::Engine& DocumentEngine(dom::Element* element) {
   sources.agent = [](const dom::Element* element, const MatchContext& context, const std::function<void(const style::Block&, Specificity)>& add) {
     static const UserAgentKeys keys;
     const std::vector<UserAgentCompiled>& rules = CompiledUserAgent();
-    const std::vector<uint32_t> candidates = keys.Candidates(element, context.pseudoElement != nullptr);
+    const std::vector<uint32_t>& candidates = keys.Candidates(element, context.pseudoElement != nullptr);
     for (size_t i = 0; i < candidates.size();) {
       const uint32_t number = candidates[i] >> 8;
       const UserAgentCompiled& rule = rules[number];
