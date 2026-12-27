@@ -623,6 +623,25 @@ std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, s
   return made;
 }
 
+// The element's keys: kept for the pass while it is made (for the elements above the one being made, asked again for each under them), otherwise found into `into`.
+const std::vector<uint32_t>& Engine::KeysOf(const dom::Element* element, std::vector<uint32_t>& into) {
+  static const bool off = std::getenv("SOLAR_NO_KEY_MEMO") != nullptr;
+  if (!recalcing_ || off) {
+    ForEachKey(element, [&](uint32_t k) { into.push_back(k); });
+    return into;
+  }
+  KeyMemo& memo = keyMemo_[(reinterpret_cast<uintptr_t>(element) >> 6) & 7];
+  const uint32_t version = element->VersionsInView().attr;
+  if (memo.of != element || memo.version != version || memo.pass != keyPass_) {
+    memo.of = element;
+    memo.version = version;
+    memo.pass = keyPass_;
+    memo.keys.clear();
+    ForEachKey(element, [&](uint32_t k) { memo.keys.push_back(k); });
+  }
+  return memo.keys;
+}
+
 // Brings the element's slot up to date, those above it first; the latest of the stamps that reach what is under it.
 uint64_t Engine::Ensure(dom::Element* element) {
   // (What was found good since the last change of anything is good, and so are those above it.)
@@ -648,8 +667,8 @@ uint64_t Engine::Ensure(dom::Element* element) {
   uint64_t keyed = 0;
   std::vector<uint32_t> keys, others;
   const auto has = [&](const dom::Element* of, std::vector<uint32_t>& known, const Invalidation::Keys& wanted) {
-    if (known.empty()) ForEachKey(of, [&](uint32_t k) { known.push_back(k); });
-    return std::any_of(known.begin(), known.end(), [&](uint32_t k) { return wanted.set.count(k) != 0; });
+    const std::vector<uint32_t>& ks = known.empty() ? KeysOf(of, known) : known;
+    return std::any_of(ks.begin(), ks.end(), [&](uint32_t k) { return wanted.set.count(k) != 0; });
   };
   const auto ask = [&](const dom::Element* of, std::vector<uint32_t>& known, const std::vector<ElementStyleSlot::Stamped>& stamps) {
     for (const ElementStyleSlot::Stamped& stamp : stamps) {
@@ -844,6 +863,7 @@ void Engine::Changed(dom::Element* element, ElementStyleSlot& slot) {
 void Engine::Recalc(dom::Element* root) {
   if (recalced_ == stamps_ || recalcing_) return;
   recalcing_ = true;  // (a container's question can come back here)
+  ++keyPass_;
   StyleOf(root);       // (the version and the address are looked at for the pass)
   const uint64_t since = recalced_;
   // (`reached`: something above says its children, or all under it, are to be looked at.)

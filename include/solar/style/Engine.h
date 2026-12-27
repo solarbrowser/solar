@@ -193,6 +193,17 @@ class Engine {
   uint64_t everything_ = 1;  // what it was when anything anywhere was last to be looked at
   void MarkDirty(const dom::Element* element, bool underneath);
   bool recalcing_ = false;
+  // The keys of the elements last asked about in a pass (those above an element are asked again for each element under them): the element, its attributes' count of changes,
+  // the pass, and the keys.
+  struct KeyMemo {
+    const dom::Element* of = nullptr;
+    uint32_t version = 0;
+    uint64_t pass = 0;
+    std::vector<uint32_t> keys;
+  };
+  KeyMemo keyMemo_[8];
+  uint64_t keyPass_ = 0;
+  const std::vector<uint32_t>& KeysOf(const dom::Element* element, std::vector<uint32_t>& into);
   // The styles there are, by a hash of what they are made of: elements made of the same share one, and what was worked out of it.
   std::unordered_multimap<size_t, std::weak_ptr<const ComputedStyle>> shared_;
   size_t sweepAt_ = 4096;

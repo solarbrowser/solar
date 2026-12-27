@@ -297,10 +297,31 @@ struct Collector {
   Collector(LayoutContext& l, Box& c) : lc(l), container(c) {}
 
   // The text after white space processing.
-  std::string Process(Box& text) {
+  // Whether collapsing leaves the text as it is (no tab, newline, return or form feed, no two spaces together, no space at its start after one), as most text is: then it is
+  // not made again, a byte at a time with where each came from.
+  bool CollapsesToItself(const std::string& in) const {
+    static const bool off = std::getenv("SOLAR_NO_SAME_TEXT") != nullptr;
+    if (off || (lastWasSpace && !in.empty() && in[0] == ' ')) return false;
+    char before = 0;
+    for (const char c : in) {
+      if (c == '\t' || c == '\n' || c == '\r' || c == '\f' || (c == ' ' && before == ' ')) return false;
+      before = c;
+    }
+    return true;
+  }
+
+  // The text as it is laid out; `same` when that is the box's text as it is.
+  std::string Process(Box& text, bool& same) {
     const BoxStyle& s = *text.style;
     std::string transformed;
     const bool transforms = s.textTransform == TextTransform::Uppercase || s.textTransform == TextTransform::Lowercase || s.textTransform == TextTransform::Capitalize;
+    same = false;
+    if (!transforms && s.whiteSpaceCollapse == WhiteSpaceCollapse::Collapse && CollapsesToItself(text.text.str())) {
+      if (!text.text.str().empty()) lastWasSpace = text.text.str().back() == ' ';
+      text.processedSource.reset();
+      same = true;
+      return std::string();
+    }
     if (transforms) transformed = Transform(text.text, s.textTransform, s.lang);
     const std::string& in = transforms ? transformed : text.text.str();
     std::string out;
@@ -440,8 +461,9 @@ struct Collector {
   }
 
   void AddText(Box& box) {
-    std::string made = Process(box);
-    if (made == box.text.str()) box.processed = box.text;  // (the characters are shared: nothing was collapsed or transformed, as in most text)
+    bool same = false;
+    std::string made = Process(box, same);
+    if (same || made == box.text.str()) box.processed = box.text;  // (the characters are shared: nothing was collapsed or transformed, as in most text)
     else box.processed = std::move(made);
     if (box.processed.empty()) return;
     auto data = std::make_unique<TextData>();
@@ -614,14 +636,26 @@ struct Collector {
       run.end = end;
       run.rtl = runRtl;
       run.face = runFace;
-      std::string slice = text.substr(runBegin, end - runBegin);
-      run.glyphs = runFace->Shape(slice, options);
+      run.glyphs = runFace->Shape(std::string_view(text).substr(runBegin, end - runBegin), options);
       for (font::Glyph& g : run.glyphs) g.cluster += static_cast<uint32_t>(runBegin);
       // tabs and word spacing
       data.runs.push_back(std::move(run));
     };
+    const bool levels = !data.levels.empty();
     for (size_t i = 0; i < text.size();) {
       const size_t start = i;
+      // (A printable ASCII character with its face known, in left to right text: what is below comes to that face, and the run goes on while it is the same.)
+      if (const unsigned char b = static_cast<unsigned char>(text[i]); b >= 0x20 && b < 0x7F && set.ascii[b] && !levels) {
+        const std::shared_ptr<font::Face>* face = set.ascii[b];
+        if (*face != runFace || runRtl) {
+          flush(start);
+          runBegin = start;
+          runFace = *face;
+          runRtl = false;
+        }
+        ++i;
+        continue;
+      }
       const char32_t cp = DecodeAt(text, i);
       // (A mark or a line's end is drawn with the first font; a mark then with what is before it, below.)
       // (By reference: a face for each character was a count up and down of it.)
