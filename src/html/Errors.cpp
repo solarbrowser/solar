@@ -173,7 +173,7 @@ std::optional<std::string> FormatNode(Context&, const Value& value) {
     case dom::NodeType::DocumentFragment: return static_cast<const dom::DocumentFragment*>(node)->isShadowRoot ? "#shadow-root" : "#document-fragment";
     case dom::NodeType::DocumentType: return "<!DOCTYPE " + static_cast<const dom::DocumentType*>(node)->name + ">";
     case dom::NodeType::Attribute: {
-      const auto* attribute = static_cast<const dom::Attr*>(node);
+      const dom::Attr* attribute = static_cast<const dom::AttrNode*>(node)->attr;
       return attribute->QualifiedName() + "=\"" + attribute->value + "\"";
     }
   }

@@ -73,6 +73,7 @@ struct Document;
 struct Element;
 struct ShadowRoot;
 struct Attr;
+struct AttrNode;
 struct CustomDefinition;
 class DamageTracker;
 }  // namespace solar::dom
@@ -199,6 +200,8 @@ struct Node : web::JsEventTarget {
     ShadowRoot* shadowRoot = nullptr;
     ShadowRoot* committedShadowRoot = nullptr;
     std::unique_ptr<std::vector<Attr*>> committedAttributes;
+    // An element's attributes that were taken off while committedAttributes still has them: let go at the commit.
+    std::vector<Attr*> attributesGone;
   };
   std::unique_ptr<Lists> lists;
   Lists& MakeLists() {
@@ -356,20 +359,30 @@ struct ShadowRoot : DocumentFragment {
 };
 
 // An attribute: a node of its own, so that script can hold one and see it change.
-struct Attr : Node {
-  using Parent = Node;
+// An attribute, as its element keeps it (or as an Attr node that is on no element keeps its own). It is not a node: the Attr node of it is made only when script asks
+// for one (see NodeOfAttr), and from then on the two go together. (Every attribute of a page was a node in the script heap, of 216 bytes, which the collector
+// went through: tens of thousands of them on a page, nearly none of which a script ever looks at as a node.)
+struct Attr {
   Name namespaceUri;  // empty: none
   Name prefix;        // empty: none
   Name localName;
   std::string value;
   std::unique_ptr<std::string> committedValue_;  // what style and layout read, when it is not the value (see CharacterData::committedData_)
   Element* ownerElement = nullptr;
+  AttrNode* node = nullptr;  // the Attr node of it, once one was asked for
   // The value as style and layout see it: the committed one in a committed view.
   const std::string& Value() const { return g_committedViewDepth && committedValue_ ? *committedValue_ : value; }
   void KeepCommitted();  // before value is changed
 
   // The qualified name: prefix:localName, or the local name alone.
   std::string QualifiedName() const { return prefix.empty() ? localName : prefix + ":" + localName; }
+};
+
+// The Attr node of an attribute: the attribute of an element while it is on one (which keeps the element), its own otherwise.
+struct AttrNode : Node {
+  using Parent = Node;
+  Attr* attr = nullptr;
+  std::unique_ptr<Attr> own;  // while it is on no element
   void Visit(Quanta::Visitor& visitor);
 };
 
@@ -592,12 +605,13 @@ struct Element : Node {
   bool IsHtml() const { return namespaceUri == kHtmlNamespace; }
   bool IsHtml(std::string_view local) const { return IsHtml() && localName == local; }
   void Visit(Quanta::Visitor& visitor);
+  ~Element();  // (its attributes)
 };
 // A page has tens of thousands of these, each in a cell of the script heap, whose size classes go 192, 208, 224, 232, 240, 256, 320, 384, 448, 512: a field more can cost a class.
 static_assert(sizeof(Element) <= 384, "Element grew past its size class");
 static_assert(sizeof(CharacterData) <= 192, "A text node grew past its size class");
 static_assert(sizeof(CharacterData) <= 208, "CharacterData grew past its size class");
-static_assert(sizeof(Attr) <= 232, "Attr grew past its size class");
+static_assert(sizeof(AttrNode) <= 160, "AttrNode grew past its size class");
 
 struct Document : Node {
   using Parent = Node;
@@ -749,7 +763,12 @@ DocumentType* NewDocumentType(Quanta::Context& ctx, Document* document, std::str
 DocumentFragment* NewDocumentFragment(Quanta::Context& ctx, Document* document);
 // The inert document that the contents of the template elements of `document` belong to.
 Document* TemplateContentsOwner(Quanta::Context& ctx, Document* document);
+// An attribute to put on an element (AppendAttr); the context and the document are not asked.
 Attr* NewAttr(Quanta::Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value);
+// An Attr node on no element, with an attribute of its own (createAttribute).
+AttrNode* NewAttrNode(Quanta::Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value);
+// The Attr node of an attribute: the one it has, or one made for it now.
+AttrNode* NodeOfAttr(Quanta::Context& ctx, Attr* attribute);
 
 // A number that changes whenever any tree does, which the live collections check to know whether what
 // they have found is still so.
@@ -928,8 +947,8 @@ std::optional<DomError> ValidateAndExtract(std::string_view namespaceUri, std::s
 // ---- Attributes ----
 // "set an attribute": puts `attribute` in the element's list, in the place of the one with its namespace
 // and local name if there is one, which is `replaced`. InUseAttributeError if another element has it.
-std::optional<DomError> SetAttributeNode(Element* element, Attr* attribute, Attr*& replaced);
-// "remove an attribute".
+std::optional<DomError> SetAttributeNode(Quanta::Context& ctx, Element* element, AttrNode* attribute, AttrNode*& replaced);
+// "remove an attribute" (an attribute of the element: its node, if it has one, keeps a copy of it).
 void RemoveAttributeNode(Element* element, Attr* attribute);
 
 // setAttribute-style access on an element: the name is lowered on an HTML element in an HTML document.

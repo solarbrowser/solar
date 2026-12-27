@@ -242,7 +242,7 @@ Value GetAttributeNode(Context& ctx, Value t, qe::Args args, Value) {
   std::string name = qe::ToWtf8(ctx, args[0]);
   if (qe::HasException(ctx)) return qe::Undefined();
   if (self->IsHtml() && self->nodeDocument && self->nodeDocument->isHtml) name = Lower(name);
-  return NodeValue(self->FindAttribute(name));
+  return NodeValue(NodeOfAttr(ctx, self->FindAttribute(name)));
 }
 
 Value GetAttributeNodeNs(Context& ctx, Value t, qe::Args args, Value) {
@@ -251,7 +251,7 @@ Value GetAttributeNodeNs(Context& ctx, Value t, qe::Args args, Value) {
   const std::optional<std::string> ns = NullableString(ctx, args[0]);
   const std::string local = qe::HasException(ctx) ? "" : qe::ToWtf8(ctx, args[1]);
   if (qe::HasException(ctx)) return qe::Undefined();
-  return NodeValue(self->FindAttribute(ns.value_or(""), local));
+  return NodeValue(NodeOfAttr(ctx, self->FindAttribute(ns.value_or(""), local)));
 }
 
 Value SetAttributeNodeMethod(Context& ctx, Value t, qe::Args args, Value) {
@@ -262,8 +262,8 @@ Value SetAttributeNodeMethod(Context& ctx, Value t, qe::Args args, Value) {
     qe::ThrowTypeError(ctx, "Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
     return qe::Undefined();
   }
-  Attr* replaced = nullptr;
-  if (auto error = SetAttributeNode(self, static_cast<Attr*>(node), replaced)) {
+  AttrNode* replaced = nullptr;
+  if (auto error = SetAttributeNode(ctx, self, static_cast<AttrNode*>(node), replaced)) {
     Throw(ctx, *error);
     return qe::Undefined();
   }
@@ -278,13 +278,13 @@ Value RemoveAttributeNodeMethod(Context& ctx, Value t, qe::Args args, Value) {
     qe::ThrowTypeError(ctx, "Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
     return qe::Undefined();
   }
-  Attr* attribute = static_cast<Attr*>(node);
-  if (attribute->ownerElement != self) {
+  AttrNode* attributeNode = static_cast<AttrNode*>(node);
+  if (attributeNode->attr->ownerElement != self) {
     Throw(ctx, {"NotFoundError", "The attribute is not an attribute of this element"});
     return qe::Undefined();
   }
-  RemoveAttributeNode(self, attribute);
-  return qe::FromObject(attribute);
+  RemoveAttributeNode(self, attributeNode->attr);
+  return qe::FromObject(attributeNode);
 }
 
 Value GetElementsByTagNameMethod(Context& ctx, Value t, qe::Args args, Value) {

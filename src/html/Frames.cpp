@@ -878,12 +878,12 @@ void TreeAdopted(dom::Node* root) {
   const std::function<void(dom::Node*)> visit = [&](dom::Node* node) {
     if (node->IsElement()) {
       dom::Element* element = static_cast<dom::Element*>(node);
-      const std::vector<dom::Attr*> attributes = element->attributes;
-      for (const dom::Attr* attribute : attributes) {
-        if (!attribute->namespaceUri.empty()) continue;
-        const std::string name = attribute->localName;
-        if (name.size() > 2 && name.starts_with("on")) ContentHandlerChanged(element, name);
+      // (The names first: a handler that is compiled may change the attributes.)
+      std::vector<std::string> names;
+      for (const dom::Attr* attribute : element->attributes) {
+        if (attribute->namespaceUri.empty() && attribute->localName.str().size() > 2 && attribute->localName.str().starts_with("on")) names.push_back(attribute->localName);
       }
+      for (const std::string& name : names) ContentHandlerChanged(element, name);
     }
     for (dom::Node* child = node->firstChild; child; child = child->nextSibling) visit(child);
   };

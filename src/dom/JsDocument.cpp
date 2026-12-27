@@ -263,7 +263,7 @@ Value CreateAttribute(Context& ctx, Value t, qe::Args args, Value) {
     return qe::Undefined();
   }
   if (self->isHtml) name = Lower(name);
-  return qe::FromObject(NewAttr(ctx, self, "", "", name, ""));
+  return qe::FromObject(NewAttrNode(ctx, self, "", "", name, ""));
 }
 
 Value CreateAttributeNs(Context& ctx, Value t, qe::Args args, Value) {
@@ -277,7 +277,7 @@ Value CreateAttributeNs(Context& ctx, Value t, qe::Args args, Value) {
     Throw(ctx, *error);
     return qe::Undefined();
   }
-  return qe::FromObject(NewAttr(ctx, self, parts.namespaceUri, parts.prefix, parts.localName, ""));
+  return qe::FromObject(NewAttrNode(ctx, self, parts.namespaceUri, parts.prefix, parts.localName, ""));
 }
 
 Value ImportNode(Context& ctx, Value t, qe::Args args, Value) {

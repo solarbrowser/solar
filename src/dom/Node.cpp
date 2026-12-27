@@ -118,9 +118,9 @@ void DocumentFragment::Visit(Quanta::Visitor& visitor) {
   visitor.Mark(styleSheetList);
 }
 
-void Attr::Visit(Quanta::Visitor& visitor) {
+void AttrNode::Visit(Quanta::Visitor& visitor) {
   Node::Visit(visitor);
-  visitor.Mark(ownerElement);
+  if (attr) visitor.Mark(attr->ownerElement);
 }
 
 void Element::Visit(Quanta::Visitor& visitor) {
@@ -135,10 +135,10 @@ void Element::Visit(Quanta::Visitor& visitor) {
     visitor.Mark(extras->dataset);
     visitor.Mark(extras->templateContents);
   }
-  for (Attr* attribute : attributes) visitor.Mark(attribute);
+  for (Attr* attribute : attributes) visitor.Mark(attribute->node);
   if (lists) {
     if (lists->committedAttributes && *lists->committedAttributes != attributes) {
-      for (Attr* attribute : *lists->committedAttributes) visitor.Mark(attribute);
+      for (Attr* attribute : *lists->committedAttributes) visitor.Mark(attribute->node);
     }
     visitor.Mark(lists->committedShadowRoot);
     visitor.Mark(lists->shadowRoot);
@@ -173,6 +173,46 @@ void CharacterData::KeepCommitted() {
 void Attr::KeepCommitted() {
   if (!committedValue_ && ownerElement && ownerElement->committedOnce) committedValue_ = std::make_unique<std::string>(value);
 }
+namespace {
+
+// An attribute taken off its element: its node, if it has one, keeps a copy of it, as an Attr node on no element does; the attribute goes at once, or at the
+// commit if style and layout still see it there.
+void LetGoOfAttr(Element* element, Attr* attribute) {
+  if (AttrNode* node = attribute->node) {
+    auto copy = std::make_unique<Attr>();
+    copy->namespaceUri = attribute->namespaceUri;
+    copy->prefix = attribute->prefix;
+    copy->localName = attribute->localName;
+    copy->value = attribute->value;
+    copy->node = node;
+    node->own = std::move(copy);
+    node->attr = node->own.get();
+    node->NoteWrite();
+    attribute->node = nullptr;
+  }
+  attribute->ownerElement = nullptr;
+  if (const std::vector<Attr*>* committed = element->CommittedAttributes(); committed && std::find(committed->begin(), committed->end(), attribute) != committed->end()) {
+    element->lists->attributesGone.push_back(attribute);
+    return;
+  }
+  delete attribute;
+}
+
+void LetGoOfGoneAttributes(Element* element) {
+  if (!element->lists || element->lists->attributesGone.empty()) return;
+  for (Attr* attribute : element->lists->attributesGone) delete attribute;
+  element->lists->attributesGone.clear();
+}
+
+}  // namespace
+
+Element::~Element() {
+  for (Attr* attribute : attributes) delete attribute;
+  if (lists) {
+    for (Attr* attribute : lists->attributesGone) delete attribute;
+  }
+}
+
 void Element::KeepCommittedAttributes() {
   if (!CommittedAttributes() && committedOnce) MakeLists().committedAttributes = std::make_unique<std::vector<Attr*>>(attributes);
 }
@@ -405,6 +445,7 @@ void CommitPending() {
         for (Attr* attribute : *committed) attribute->committedValue_.reset();
         element->lists->committedAttributes.reset();
       }
+      LetGoOfGoneAttributes(element);
       for (Attr* attribute : element->attributes) attribute->committedValue_.reset();
     }
     if (mask & (kPendingLinks | kPendingShadow)) {
@@ -524,18 +565,24 @@ void DisposeDocument(Document* document) {
       // (What style and layout see of it stays until the commit: its shadow root and attributes as they were.)
       ShadowRoot* const committedShadow = n->lists->committedShadowRoot;
       std::unique_ptr<std::vector<Attr*>> committedAttributes = std::move(n->lists->committedAttributes);
+      std::vector<Attr*> attributesGone = std::move(n->lists->attributesGone);
       n->lists.reset();
-      if (committedShadow || committedAttributes) {
+      if (committedShadow || committedAttributes || !attributesGone.empty()) {
         Node::Lists& kept = n->MakeLists();
         kept.committedShadowRoot = committedShadow;
         kept.committedAttributes = std::move(committedAttributes);
+        kept.attributesGone = std::move(attributesGone);
       }
     }
     n->ClearEvents();
     if (n != document) n->nodeDocument = nullptr;
     if (n->IsElement()) {
       Element* e = static_cast<Element*>(n);
-      e->attributes.clear();
+      {
+        std::vector<Attr*> attributes = std::move(e->attributes);
+        e->attributes.clear();
+        for (Attr* attribute : attributes) LetGoOfAttr(e, attribute);
+      }
       if (e->X().styleSheet) NoteSheetOwnersChanged();
       if (e->extras) e->extras->attributeMap = e->extras->tokenList = e->extras->styleSheet = e->extras->inlineStyle = e->extras->dataset = nullptr;
       if (e->extras) e->extras->templateContents = nullptr;
@@ -812,13 +859,33 @@ DocumentFragment* NewDocumentFragment(Context& ctx, Document* document) {
   return Make<DocumentFragment>(ctx, Interface::DocumentFragment, NodeType::DocumentFragment, document);
 }
 
-Attr* NewAttr(Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value) {
-  Attr* attribute = Make<Attr>(ctx, Interface::Attr, NodeType::Attribute, document);
+Attr* NewAttr(Context&, Document*, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value) {
+  Attr* attribute = new Attr();
   attribute->namespaceUri = namespaceUri;
   attribute->prefix = prefix;
   attribute->localName = localName;
   attribute->value = std::move(value);
   return attribute;
+}
+
+AttrNode* NewAttrNode(Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value) {
+  AttrNode* node = Make<AttrNode>(ctx, Interface::Attr, NodeType::Attribute, document);
+  node->own.reset(NewAttr(ctx, document, namespaceUri, prefix, localName, std::move(value)));
+  node->attr = node->own.get();
+  node->attr->node = node;
+  return node;
+}
+
+AttrNode* NodeOfAttr(Context& ctx, Attr* attribute) {
+  if (!attribute) return nullptr;
+  if (attribute->node) return attribute->node;
+  Element* owner = attribute->ownerElement;
+  AttrNode* node = Make<AttrNode>(ctx, Interface::Attr, NodeType::Attribute, owner ? owner->nodeDocument : nullptr);
+  node->attr = attribute;
+  attribute->node = node;
+  node->NoteWrite();
+  if (owner) owner->NoteWrite();
+  return node;
 }
 
 // ---- Queries ----
@@ -1041,8 +1108,10 @@ void SetDocumentOfTree(Node* node, Document* document) {
     }
     if (Element* element = AsElement(n)) {
       for (Attr* attribute : element->attributes) {
-        attribute->nodeDocument = document;
-        attribute->NoteWrite();
+        if (AttrNode* attributeNode = attribute->node) {
+          attributeNode->nodeDocument = document;
+          attributeNode->NoteWrite();
+        }
       }
     }
   }
@@ -1446,11 +1515,13 @@ void SetAttrValue(Attr* attribute, std::string value) {
 void AppendAttr(Element* element, Attr* attribute) {
   NoteAttributeName(attribute, element);
   attribute->ownerElement = element;
-  attribute->nodeDocument = element->nodeDocument;
+  if (AttrNode* node = attribute->node) {
+    node->nodeDocument = element->nodeDocument;
+    node->NoteWrite();
+  }
   element->KeepCommittedAttributes();
   element->attributes.push_back(attribute);
   element->NoteWrite();
-  attribute->NoteWrite();
   const bool inert = AttributeIsInert(*attribute);
   if (!inert) NoteTreeChangeAt(element);
   if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, std::nullopt);
@@ -1532,8 +1603,8 @@ Node* CloneNode(Context& ctx, Node* node, bool deep, Document* into) {
       copy = NewDocumentFragment(ctx, document);
       break;
     case NodeType::Attribute: {
-      Attr* original = static_cast<Attr*>(node);
-      copy = NewAttr(ctx, document, original->namespaceUri, original->prefix, original->localName, original->value);
+      const Attr* original = static_cast<AttrNode*>(node)->attr;
+      copy = NewAttrNode(ctx, document, original->namespaceUri, original->prefix, original->localName, original->value);
       break;
     }
   }
@@ -1565,8 +1636,8 @@ bool IsEqualNode(const Node* a, const Node* b) {
       break;
     }
     case NodeType::Attribute: {
-      const auto* x = static_cast<const Attr*>(a);
-      const auto* y = static_cast<const Attr*>(b);
+      const Attr* x = static_cast<const AttrNode*>(a)->attr;
+      const Attr* y = static_cast<const AttrNode*>(b)->attr;
       if (x->namespaceUri != y->namespaceUri || x->localName != y->localName || x->value != y->value) return false;
       break;
     }
@@ -1656,11 +1727,11 @@ uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
   Attr* attr1 = nullptr;
   Attr* attr2 = nullptr;
   if (node1->nodeType == NodeType::Attribute) {
-    attr1 = static_cast<Attr*>(node1);
+    attr1 = static_cast<AttrNode*>(node1)->attr;
     node1 = attr1->ownerElement;
   }
   if (node2->nodeType == NodeType::Attribute) {
-    attr2 = static_cast<Attr*>(node2);
+    attr2 = static_cast<AttrNode*>(node2)->attr;
     node2 = attr2->ownerElement;
     if (attr1 && node1 && node1 == node2) {
       for (const Attr* attribute : static_cast<Element*>(node2)->attributes) {
@@ -1833,35 +1904,39 @@ std::optional<DomError> SetAttribute(Context& ctx, Element* element, std::string
   return std::nullopt;
 }
 
-std::optional<DomError> SetAttributeNode(Element* element, Attr* attribute, Attr*& replaced) {
+std::optional<DomError> SetAttributeNode(Context& ctx, Element* element, AttrNode* attributeNode, AttrNode*& replaced) {
   replaced = nullptr;
+  Attr* attribute = attributeNode->attr;
   if (attribute->ownerElement && attribute->ownerElement != element) return DomError{"InUseAttributeError", "The attribute is in use by another element"};
   NoteAttributeName(attribute, element);
   Attr* old = element->FindAttribute(attribute->namespaceUri, attribute->localName);
   if (old == attribute) {
-    replaced = attribute;
+    replaced = attributeNode;
     return std::nullopt;
   }
+  // (The node's own attribute goes to the element.)
+  attributeNode->own.release();
   if (old) {
+    AttrNode* oldNode = NodeOfAttr(ctx, old);
     if (HasMutationObservers()) QueueAttributeRecord(element, old->localName, old->namespaceUri, old->value);
     *std::find(element->attributes.begin(), element->attributes.end(), old) = attribute;
-    old->ownerElement = nullptr;
-    old->NoteWrite();
     attribute->ownerElement = element;
-    attribute->nodeDocument = element->nodeDocument;
-    attribute->NoteWrite();
+    attributeNode->nodeDocument = element->nodeDocument;
+    attributeNode->NoteWrite();
     element->NoteWrite();
     NoteTreeChangeAt(element);
-    if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, old->value);
-    if (HasShadowTrees()) ShadowAttributeChanged(element, attribute->localName, attribute->namespaceUri, old->value, attribute->value);
-    CustomAttributeChanged(element, attribute->localName, attribute->namespaceUri, old->value, attribute->value);
-    RecordAttrChange(element, *attribute, old->value, attribute->value);
+    const std::string oldValue = old->value;
+    LetGoOfAttr(element, old);
+    if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, oldValue);
+    if (HasShadowTrees()) ShadowAttributeChanged(element, attribute->localName, attribute->namespaceUri, oldValue, attribute->value);
+    CustomAttributeChanged(element, attribute->localName, attribute->namespaceUri, oldValue, attribute->value);
+    RecordAttrChange(element, *attribute, oldValue, attribute->value);
     NoteDamage(element, kDamageAttributes);
     if (g_hooks.attributeChanged) g_hooks.attributeChanged(element, attribute->localName);
+    replaced = oldNode;
   } else {
     AppendAttr(element, attribute);
   }
-  replaced = old;
   return std::nullopt;
 }
 
@@ -1870,8 +1945,7 @@ void RemoveAttributeNode(Element* element, Attr* attribute) {
   if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, attribute->value);
   element->KeepCommittedAttributes();
   element->attributes.erase(std::find(element->attributes.begin(), element->attributes.end(), attribute));
-  attribute->ownerElement = nullptr;
-  attribute->NoteWrite();
+  element->NoteWrite();
   const bool inert = AttributeIsInert(*attribute);
   if (!inert) NoteTreeChangeAt(element);
   if (HasShadowTrees()) ShadowAttributeChanged(element, attribute->localName, attribute->namespaceUri, attribute->value, std::nullopt);
@@ -1882,7 +1956,9 @@ void RemoveAttributeNode(Element* element, Attr* attribute) {
     RecordAttrChange(element, *attribute, attribute->value, "");
     NoteDamage(element, kDamageAttributes);
   }
-  if (g_hooks.attributeChanged) g_hooks.attributeChanged(element, attribute->localName);
+  const Name localName = attribute->localName;
+  LetGoOfAttr(element, attribute);
+  if (g_hooks.attributeChanged) g_hooks.attributeChanged(element, localName);
 }
 
 bool RemoveAttribute(Element* element, std::string_view name) {
