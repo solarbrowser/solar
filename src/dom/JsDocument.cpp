@@ -492,12 +492,13 @@ const NameIndex& NameIndexOf(Document* document) {
     }
   }
   // (Those that came in any order are put in the order of the tree where more than one has a name: that is what a collection of them is in.)
-  const auto inTreeOrder = [](Element* a, Element* b) { return TreeOrderLess(a, b); };
+  std::vector<std::vector<Element*>*> lists;
   for (auto* map : {&index.byName, &index.named}) {
     for (auto& entry : *map) {
-      if (entry.second.size() > 1) std::sort(entry.second.begin(), entry.second.end(), inTreeOrder);
+      if (entry.second.size() > 1) lists.push_back(&entry.second);
     }
   }
+  SortInTreeOrder(document, lists);
   ++builds;
   buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
   if (std::getenv("SOLAR_NAME_DEBUG") && builds % 50 == 0) std::fprintf(stderr, "name index: %llu builds, %.0f ms\n", (unsigned long long)builds, buildMs);

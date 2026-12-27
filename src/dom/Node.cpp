@@ -278,7 +278,7 @@ void DropFromId(IdIndex& index, Element* element) {
   }
   index.idOf.erase(at);
 }
-void SyncIds(IdIndex& index) {
+void SyncIds(IdIndex& index, const Document* document) {
   if (index.dirty.empty()) return;
   // What a bucket had is in the order of the tree. What comes into it is held apart, sorted, and merged in at the end: a page whose templates repeat ids has buckets
   // of hundreds, and sorting the whole of each again for every few elements added was most of what appending to such a page cost.
@@ -297,6 +297,22 @@ void SyncIds(IdIndex& index) {
     index.idOf[element] = now;
   }
   index.dirty.clear();
+  // (Many at once are put in order by one walk of the tree, the buckets they go into with them: see SortInTreeOrder.)
+  size_t comparisons = 0;
+  for (auto& [id, elements] : added) {
+    if (elements.size() > 1 || index.byId.count(id)) comparisons += elements.size() * 8;
+  }
+  static const bool comparing = std::getenv("SOLAR_TREE_ORDER_COMPARE") != nullptr;
+  if (document && !comparing && comparisons * 64 >= LiveNodes() && !InCommittedView()) {
+    std::vector<std::vector<Element*>*> buckets;
+    for (auto& [id, elements] : added) {
+      std::vector<Element*>* bucket = &index.byId[id];
+      bucket->insert(bucket->end(), elements.begin(), elements.end());
+      if (bucket->size() > 1) buckets.push_back(bucket);
+    }
+    SortInTreeOrder(document, buckets);
+    return;
+  }
   for (auto& [id, elements] : added) {
     std::vector<Element*>* bucket = &index.byId[id];
     if (elements.size() > 1) std::sort(elements.begin(), elements.end(), TreeOrderLess);
@@ -340,14 +356,14 @@ void NoteNamedSubtree(Node* root, Document* document, bool add) {
 Element* ElementById(Document* document, const std::string& id) {
   const auto found = IdIndexes().find(document);
   if (found == IdIndexes().end()) return nullptr;
-  SyncIds(found->second);
+  SyncIds(found->second, document);
   const auto bucket = found->second.byId.find(id);
   return bucket == found->second.byId.end() || bucket->second.empty() ? nullptr : bucket->second.front();
 }
 const std::vector<Element*>* ElementsById(Document* document, const std::string& id) {
   const auto found = IdIndexes().find(document);
   if (found == IdIndexes().end()) return nullptr;
-  SyncIds(found->second);
+  SyncIds(found->second, document);
   const auto bucket = found->second.byId.find(id);
   return bucket == found->second.byId.end() ? nullptr : &bucket->second;
 }
@@ -1749,6 +1765,48 @@ bool TreeOrderLess(const Node* a, const Node* b) {
       return std::less<const Node*>()(a, b);
   }
   return false;
+}
+
+void SortInTreeOrder(const Node* root, const std::vector<std::vector<Element*>*>& lists) {
+  static const bool comparing = std::getenv("SOLAR_TREE_ORDER_COMPARE") != nullptr;
+  size_t work = 0, total = 0;
+  for (const std::vector<Element*>* list : lists) {
+    const size_t n = list->size();
+    if (n < 2) continue;
+    total += n;
+    size_t log = 1;
+    while ((size_t(1) << log) < n) ++log;
+    work += n * log;
+  }
+  if (!total) return;
+  const auto byComparing = [&] {
+    for (std::vector<Element*>* list : lists) {
+      if (list->size() > 1) std::sort(list->begin(), list->end(), TreeOrderLess);
+    }
+  };
+  // (A comparison walks up from both nodes and along their siblings, a few hundred steps on a deep page; the walk of the tree is a step for each node.)
+  if (comparing || !root || InCommittedView() || work * 64 < LiveNodes()) return byComparing();
+  std::unordered_map<const Node*, uint32_t> number;
+  number.reserve(total);
+  for (const std::vector<Element*>* list : lists) {
+    if (list->size() > 1) {
+      for (const Element* element : *list) number.emplace(element, UINT32_MAX);
+    }
+  }
+  uint32_t next = 0;
+  size_t found = 0;
+  for (const Node* n = root; n && found < number.size(); n = const_cast<Node*>(n)->NextInTree(root)) {
+    if (!n->IsElement()) continue;
+    const auto at = number.find(n);
+    if (at != number.end() && at->second == UINT32_MAX) {
+      at->second = next++;
+      ++found;
+    }
+  }
+  if (found < number.size()) return byComparing();
+  for (std::vector<Element*>* list : lists) {
+    if (list->size() > 1) std::sort(list->begin(), list->end(), [&](const Element* a, const Element* b) { return number.at(a) < number.at(b); });
+  }
 }
 
 uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {

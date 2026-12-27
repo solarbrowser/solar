@@ -6050,6 +6050,13 @@ bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, c
     std::unordered_map<uint64_t, std::vector<Entry>> byKey;
     std::vector<Entry> anyKey;
     bool indexed = false;
+    // The pseudo-element markers that any entry is for (an element asked for one that none is for has nothing to look at), and whether one is for every marker.
+    std::vector<uint64_t> markers;
+    bool everyMarker = false;
+    void Note(uint64_t marker) {
+      if (marker == ~uint64_t(0)) everyMarker = true;
+      else if (std::find(markers.begin(), markers.end(), marker) == markers.end()) markers.push_back(marker);
+    }
   };
   static Kept kept;
   // What the sheets of the tree are is told by the version the style flush is told by (the structure of the tree and everything that changes an author style): the
@@ -6075,12 +6082,13 @@ bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, c
             if (!rule->selectors) continue;
             if (rule->quickState() == 0) WorkOutQuickKeys(*const_cast<CssRule*>(rule));
             if (rule->quickState() != 1) {
-              kept.anyKey.push_back({rule, ~uint64_t(0)});
+              kept.anyKey.push_back({rule, ~uint64_t(0)}), kept.Note(~uint64_t(0));
               continue;
             }
             for (size_t j = 0; j < rule->quickKeys().size(); ++j) {
               const uint64_t base = rule->quickKeys()[j] ^ rule->quickMarkers()[j];
-              if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
+              kept.Note(rule->quickMarkers()[j]);
+if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
               else kept.byKey[base].push_back({rule, rule->quickMarkers()[j]});
             }
           }
@@ -6116,17 +6124,20 @@ bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, c
       if (!rule->selectors) continue;
       if (rule->quickState() == 0) WorkOutQuickKeys(*const_cast<CssRule*>(rule));
       if (rule->quickState() != 1) {
-        kept.anyKey.push_back({rule, ~uint64_t(0)});     // (a marker that no element asks for says "every marker")
+        kept.anyKey.push_back({rule, ~uint64_t(0)}), kept.Note(~uint64_t(0));     // (a marker that no element asks for says "every marker")
         continue;
       }
       for (size_t j = 0; j < rule->quickKeys().size(); ++j) {
         const uint64_t base = rule->quickKeys()[j] ^ rule->quickMarkers()[j];
-        if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
+        kept.Note(rule->quickMarkers()[j]);
+if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
         else kept.byKey[base].push_back({rule, rule->quickMarkers()[j]});
       }
     }
   }
   if (keys.usable) {
+    static const bool noMarkerSkip = std::getenv("SOLAR_ANIM_NO_MARKER_SKIP") != nullptr;
+    if (!noMarkerSkip && !kept.everyMarker && std::find(kept.markers.begin(), kept.markers.end(), marker) == kept.markers.end()) return false;
     for (const Kept::Entry& entry : kept.anyKey) {
       if (entry.marker != ~uint64_t(0) && entry.marker != marker) continue;
       if (MatchesAny(*entry.rule->selectors, element, context)) return true;

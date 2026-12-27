@@ -927,6 +927,9 @@ uint16_t CompareDocumentPosition(Node* a, Node* b);
 // `a` comes before `b` in tree order (an ancestor before what it holds); nodes of two trees are put in an order of their own, which is fixed. A strict weak order, for sorting:
 // what CompareDocumentPosition(a, b) & kFollowing says, worked out in one walk up from each.
 bool TreeOrderLess(const Node* a, const Node* b);
+// Puts each of `lists` in the order TreeOrderLess sorts it in. Where that would take many comparisons (each a walk up from both nodes), the elements are numbered
+// instead by one walk of the tree from `root`, and sorted by their numbers; where any is not found in that walk each list is sorted by TreeOrderLess.
+void SortInTreeOrder(const Node* root, const std::vector<std::vector<Element*>*>& lists);
 
 // ---- Names ----
 // Whether `name` is an XML Name (the Name production), and an NCName (one without a colon).
