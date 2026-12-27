@@ -28,6 +28,16 @@ uint8_t Box::FeaturesBelow() const {
     if (style->position == Position::Sticky) found |= kSticky;
     if (style->IsOutOfFlow()) found |= kOutOfFlow;
     if (p.writingMode != WritingMode::HorizontalTb) found |= kVertical;
+    if (kind == Kind::Block || kind == Kind::Inline) {
+      const auto heightish = [](const Length& l) { return l.IsPercentage() || l.kind == Length::Kind::Stretch || l.IsAnchor(); };
+      const Display d = p.display;
+      if (heightish(p.height) || heightish(p.minHeight) || heightish(p.maxHeight) || p.flexBasis.IsPercentage() || p.flexBasis.IsAnchor() ||
+          (p.position != Position::Static && (heightish(p.inset[0]) || heightish(p.inset[2]))) || replaced || formControl || (p.aspectRatio > 0 && !p.aspectRatioAuto) ||
+          d == Display::Grid || d == Display::InlineGrid || d == Display::Table || d == Display::InlineTable || d == Display::TableRowGroup || d == Display::TableHeaderGroup ||
+          d == Display::TableFooterGroup || d == Display::TableRow || d == Display::TableCell || d == Display::TableCaption || p.IsMulticol() || p.containSizeBlock) {
+        found |= kHeights;
+      }
+    }
   }
   for (const auto& child : children) {
     if (child) found |= child->FeaturesBelow() & ~kKnown;

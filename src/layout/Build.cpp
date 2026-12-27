@@ -1266,6 +1266,7 @@ class Builder {
     }
     for (auto& [box, style] : plan.styles) {
       box->style = std::move(style);
+      box->ForgetFeatures();
       if (lc_.tree.paintFrom) lc_.tree.paintTouched.push_back(box);
     }
     // (The boxes of the elements that have none now go, out of the registry too; those made for the elements that have one now are put where their elements are among the
@@ -1280,8 +1281,10 @@ class Builder {
         break;
       }
       plan.relaid.push_back(container);
+      container->ForgetFeatures();
     }
     for (RestylePlan::Inserted& in : plan.inserted) {
+      in.parent->ForgetFeatures();
       Box* container = in.parent;
       size_t at = 0;
       for (const dom::Node* n = dom::FirstChildOf(dom::ParentOf(in.element)); n && at < container->children.size(); n = dom::NextSiblingOf(n)) {

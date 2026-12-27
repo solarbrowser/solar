@@ -332,8 +332,14 @@ struct Box {
   uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
-  enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kVertical = 16, kKnown = 128 };
+  // kHeights: a box whose layout reads the height of its containing block, or whose children read whether its own is definite (a percentage height, min-height or max-height,
+  // stretch, a percentage flex-basis or top or bottom; a replaced box, a ratio, a grid, a table, columns, a control): without one, a box is laid out the same whatever that height is.
+  enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kVertical = 16, kHeights = 32, kKnown = 128 };
   uint8_t FeaturesBelow() const;
+  // What is under it is to be looked at again (its styles or its children changed where they are): for it and the boxes it is in.
+  void ForgetFeatures() {
+    for (Box* b = this; b; b = b->parent) b->featuresBelow = 0;
+  }
   // Intrinsic widths, cached.
   Coord minContent{-1}, maxContent{-1};
   uint32_t selectorBuilt = UINT32_MAX;  // an element's box: the count of changes in its nodes (not in their styles) when they were last known to be what its boxes are of (see RestyleInPlace)

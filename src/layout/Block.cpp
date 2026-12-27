@@ -759,9 +759,27 @@ bool SubtreeHasAutoOverflow(const Box& box) {
 
 namespace {
 
+// Whether nothing of the flex item or under it reads the height of its containing block (see Box::kHeights): asked again with another, it is laid out as it was.
+bool CbHeightFree(const Box& box) {
+  static const bool off = std::getenv("SOLAR_CB_HEIGHT_STRICT") != nullptr;
+  // Only for a flex item, whose container gives it its height in the passes it is laid out in: a grid or a table hands its items heights that tell its passes apart.
+  if (off || !box.parent || !IsFlexDisplay(box.parent->style->display) || (box.FeaturesBelow() & (Box::kHeights | Box::kOutOfFlow | Box::kVertical))) return false;
+  const dom::Document* document = box.node ? box.node->nodeDocument : nullptr;
+  return document && document->mode == dom::Document::Mode::NoQuirks;
+}
+
+// Whether the box is asked for the height it came to by itself when it was laid out that way, and nothing of it or under it tells a height that is given from one that is not
+// (a flex item measured and then given its measure as its main size): it comes to the same.
+bool ForcedAsItWas(const LayoutMemo& memo, const LayoutContext& lc, const Box& box) {
+  if (Known(memo.forceHeight) || !Known(lc.forceHeight) || !CbHeightFree(box)) return false;
+  const double content = memo.height - memo.border.Vertical() - memo.padding.Vertical() - memo.scrollbar.Vertical();
+  return content == lc.forceHeight;
+}
+
 bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
   return memo.valid && memo.shrinkToFit == shrinkToFit && memo.keepOwnFrame == lc.keepOwnFrame && memo.keepScrollbars == (lc.tree.keepScrollbars && SubtreeHasAutoOverflow(box)) &&
-         SameNumber(memo.cbWidth, cbWidth) && SameNumber(memo.cbHeight, cbHeight) && SameNumber(memo.forceWidth, lc.forceWidth) && SameNumber(memo.forceHeight, lc.forceHeight) &&
+         SameNumber(memo.cbWidth, cbWidth) && (SameNumber(memo.cbHeight, cbHeight) || CbHeightFree(box)) && SameNumber(memo.forceWidth, lc.forceWidth) &&
+         (SameNumber(memo.forceHeight, lc.forceHeight) || ForcedAsItWas(memo, lc, box)) &&
          SameNumber(memo.availOverride, lc.availOverride) && SameNumber(memo.inlineCbHeight, box.style->IsMulticol() ? lc.inlineCbHeight : kNaN) && memo.viewportWidth == lc.viewportWidth && memo.viewportHeight == lc.viewportHeight;
 }
 
