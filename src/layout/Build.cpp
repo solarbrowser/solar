@@ -671,8 +671,15 @@ class Builder {
     bool made = false, attrChanged = false, styleChanged = false, structureChanged = true;  // what StyleFor found
   };
   std::unordered_map<const dom::Element*, RestyleSaved> planned_;  // the elements a restyle that was not made worked out the styles of
-  std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> boxesSame_;
-  std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> sameStyles_;
+  // (Hashed: a restyle of a whole page asks one of these for each of its boxes, and an ordered map's walk down its tree was a fourteenth of a theme change.)
+  struct StylePairHash {
+    size_t operator()(const std::pair<const BoxStyle*, const BoxStyle*>& p) const {
+      const uint64_t a = reinterpret_cast<uintptr_t>(p.first), b = reinterpret_cast<uintptr_t>(p.second);
+      return static_cast<size_t>((a * 0x9E3779B97F4A7C15ull) ^ (b + 0x632BE59BD9B4E019ull + (a << 6) + (a >> 2)));
+    }
+  };
+  std::unordered_map<std::pair<const BoxStyle*, const BoxStyle*>, bool, StylePairHash> boxesSame_;
+  std::unordered_map<std::pair<const BoxStyle*, const BoxStyle*>, bool, StylePairHash> sameStyles_;
   std::unordered_map<const BoxStyle*, std::pair<const BoxStyle*, int>> madeFrom_;  // the copies of styles of the tree before, by what each was made from (see Rederived)
   bool madeFromBuilt_ = false;
   std::shared_ptr<CounterStyles> styles_;
@@ -1424,7 +1431,12 @@ class Builder {
       std::shared_ptr<void> token;
       std::shared_ptr<const BoxStyle> style;
     };
-    static std::map<std::pair<const void*, std::string>, Kept> kept;
+    struct KeyHash {
+      size_t operator()(const std::pair<const void*, std::string>& k) const {
+        return static_cast<size_t>(reinterpret_cast<uintptr_t>(k.first) * 0x9E3779B97F4A7C15ull) ^ (k.second.empty() ? 0 : std::hash<std::string>()(k.second));
+      }
+    };
+    static std::unordered_map<std::pair<const void*, std::string>, Kept, KeyHash> kept;
     static uint64_t version = 0;
     const uint64_t now = (dom::DocumentVersion() * 1000003 + css::SheetsVersion()) * 1000003 + css::StyleVersion();
     if (version != now || kept.size() > 20000) {
