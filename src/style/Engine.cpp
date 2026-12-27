@@ -404,6 +404,7 @@ void Engine::SharingFresh() {
   // (What was matched holds for the rules, the window and the view it was matched in; and no more of it is kept than a page's worth.)
   if (sharingVersion_ == version_ && sharingOutside_ == outsideNumber_ && sharingView_ == view && sharing_.size() < 16384 && identityCount_ < 65536) return;
   sharing_.clear();
+  sharingImpure_ = 0;
   if (identityCount_ >= 65536 || sharingView_ != view) {
     identityOf_.clear();
     identityClock_ = 0;
@@ -560,14 +561,23 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   if (askedMaking && askedContainers) *askedContainers = true;
   // (What asked a container, or an @scope, or moves, is the element's own.)
   // (Nor is one with a long list of what is to be asked again: asking it is near to matching, and the list is the memory of a good many elements.)
-  if (!askedHere && !askedMaking && !notes.other && notes.impure.size() <= 64 && !made->Moving() && documentSet == Rules(element->nodeDocument, false)) {
+  // (Up to 256 of them: asking a selector again is a few hundred instructions, and matching and making the style of an element of a page with thousands of rules is
+  // a hundred thousand. The lines of a page of code each had over 64, and none shared: on a code view, a tenth of the time of the page. What is held of them all
+  // is kept to a quarter of a million, two megabytes.)
+  static const size_t impureMax = [] { const char* e = std::getenv("SOLAR_SHARE_IMPURE_MAX"); return e ? static_cast<size_t>(std::atoi(e)) : size_t(256); }();
+  constexpr size_t kImpureHeld = 262144;
+  if (!askedHere && !askedMaking && !notes.other && notes.impure.size() <= impureMax && sharingImpure_ + notes.impure.size() <= kImpureHeld && !made->Moving() &&
+      documentSet == Rules(element->nodeDocument, false)) {
     notes.impure.shrink_to_fit();
     SharedMatch kept{identity, std::move(parent), made, documentSet, std::move(notes.impure), {}};
     sources_.agentState(element, kept.agent);
     size_t same = 0;
     const auto range = sharing_.equal_range(sharingKey);
     for (auto it = range.first; it != range.second; ++it) same += it->second.identity == identity;
-    if (same < 4) sharing_.emplace(sharingKey, std::move(kept));
+    if (same < 4) {
+      sharingImpure_ += kept.impure.size();
+      sharing_.emplace(sharingKey, std::move(kept));
+    }
   }
   return made;
 }

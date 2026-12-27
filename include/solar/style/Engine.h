@@ -249,6 +249,7 @@ class Engine {
   uint64_t identityVersion_ = 0;  // ... and their version
   uint32_t identityEpoch_ = 0;  // what the identities kept with the elements are good for (ElementAtoms::identityEpoch): another number for each change of the above
   std::unordered_multimap<size_t, SharedMatch> sharing_;
+  size_t sharingImpure_ = 0;  // the selectors to be asked again, of all that sharing_ holds
   uint64_t sharingVersion_ = 0, sharingOutside_ = 0;
   bool sharingView_ = false;
  public:
