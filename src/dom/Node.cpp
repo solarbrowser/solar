@@ -499,21 +499,52 @@ void MarkControlDirty(Element* control) {
   DirtyControls().push_back(control);
 }
 
+// (One that is taken is left as a gap, and the gaps are closed now and then: taken out one at a time from the front, the list of a page of thousands of buttons was
+// moved along for each, most of the time of the page's first frame.)
+namespace {
+size_t g_dirtyControlsFirst = 0;  // the gaps before it are all there is before it
+size_t g_dirtyControlsGaps = 0;
+}  // namespace
+
 Element* TakeDirtyControl(const Document* document) {
+  static const bool erasing = std::getenv("SOLAR_CONTROLS_ERASE") != nullptr;
   std::vector<Element*>& controls = DirtyControls();
-  for (size_t i = 0; i < controls.size();) {
-    Element* control = controls[i];
-    if (control->nodeDocument && control->nodeDocument != document) {
-      ++i;
-      continue;
+  if (erasing) {
+    for (size_t i = 0; i < controls.size();) {
+      Element* control = controls[i];
+      if (control->nodeDocument && control->nodeDocument != document) {
+        ++i;
+        continue;
+      }
+      controls.erase(controls.begin() + static_cast<ptrdiff_t>(i));
+      control->controlDirty = false;
+      if (control->nodeDocument) return control;
     }
-    controls.erase(controls.begin() + static_cast<ptrdiff_t>(i));
-    control->controlDirty = false;
-    if (control->nodeDocument) return control;
+    return nullptr;
   }
-  return nullptr;
+  Element* found = nullptr;
+  for (size_t i = g_dirtyControlsFirst; i < controls.size(); ++i) {
+    Element* control = controls[i];
+    if (!control || (control->nodeDocument && control->nodeDocument != document)) continue;
+    controls[i] = nullptr;
+    ++g_dirtyControlsGaps;
+    control->controlDirty = false;
+    if (control->nodeDocument) {
+      found = control;
+      break;
+    }
+  }
+  while (g_dirtyControlsFirst < controls.size() && !controls[g_dirtyControlsFirst]) ++g_dirtyControlsFirst;
+  if (g_dirtyControlsFirst == controls.size()) {
+    controls.clear();
+    g_dirtyControlsFirst = g_dirtyControlsGaps = 0;
+  } else if (g_dirtyControlsGaps > 64 && g_dirtyControlsGaps * 2 > controls.size()) {
+    std::erase(controls, nullptr);
+    g_dirtyControlsFirst = g_dirtyControlsGaps = 0;
+  }
+  return found;
 }
-size_t DirtyControlCount() { return DirtyControls().size(); }
+size_t DirtyControlCount() { return DirtyControls().size() - g_dirtyControlsGaps; }
 
 CommittedViewScope::CommittedViewScope() {
   if (g_committedViewDepth == 0) CommitPending();
