@@ -13,6 +13,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "solar/css/Cssom.h"
@@ -281,12 +282,36 @@ const AncestorFilter& Engine::FilterAbove(const dom::Element* element) {
   return filters_.empty() ? nothing : filters_.back().second;
 }
 
+namespace {
+
+// The attributes no rule of a page looks at, as a rule, and that are another on almost every element (an id, a link, a picture, what script keeps on it): where no
+// selector of the page's rules or of the user agent's looks at one, its value is not of what makes two elements alike, only that it is there. (The values of every
+// attribute of the element and of each one above it made the elements of a feed of posts, each with its own id and links, alike to none: 2 in 100 shared a style.)
+// Only of HTML elements: the attributes of SVG and MathML are much of their style.
+bool ValueSeldomLookedAt(std::string_view name) {
+  if (name.starts_with("data-") || name.starts_with("aria-")) return true;
+  if (name.size() > 2 && name[0] == 'o' && name[1] == 'n') return true;  // (onclick and the like)
+  static const std::unordered_set<std::string_view> names = {
+      "id", "href", "src", "srcset", "sizes", "alt", "title", "name", "for", "tabindex", "target", "rel", "action", "method", "role", "datetime", "loading",
+      "decoding", "fetchpriority", "crossorigin", "referrerpolicy", "integrity", "nonce", "itemprop", "itemscope", "itemtype", "itemid", "itemref",
+      "autocomplete", "placeholder", "value", "content", "charset", "http-equiv", "draggable", "spellcheck", "enterkeyhint", "inputmode", "poster", "preload",
+      "download", "ping", "hreflang", "form", "formaction", "jsaction", "jsname", "jscontroller", "jsmodel", "jslog", "aria", "nofollow", "label", "headers",
+      "accesskey", "autocapitalize", "autocorrect", "cite", "usemap", "media", "as", "blocking", "imagesrcset", "imagesizes"};
+  return names.count(name) != 0;
+}
+
+}  // namespace
+
 const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   const bool view = dom::InCommittedView();
-  if (identityClock_ != clock_ || identityView_ != view) {
+  // (What the values of the attributes count for goes by what the rules of the document look at: made again with them.)
+  static const bool allValues = std::getenv("SOLAR_IDENTITY_ALL_VALUES") != nullptr;
+  const RuleSet* rules = !allValues && element->nodeDocument ? Rules(element->nodeDocument, false) : nullptr;
+  if (identityClock_ != clock_ || identityView_ != view || identityRules_ != rules) {
     identityOf_.clear();
     identityClock_ = clock_;
     identityView_ = view;
+    identityRules_ = rules;
   }
   if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
   const dom::Node* up = dom::ParentOf(element);
@@ -301,10 +326,19 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   text.clear();
   text.append(element->namespaceUri.str()).push_back('\x1f');
   text.append(element->localName.str()).push_back('\x1e');
+  const bool html = rules && element->namespaceUri == dom::kHtmlNamespace;
   for (const dom::Attr* attribute : element->AttributesInView()) {
     text.append(attribute->namespaceUri.str()).push_back('\x1f');
     text.append(attribute->localName.str()).push_back('\x1f');
-    text.append(attribute->Value()).push_back('\x1e');
+    const std::string_view name = attribute->localName.str();
+    bool value = true;
+    if (html && attribute->namespaceUri.str().empty() && ValueSeldomLookedAt(name)) {
+      const Invalidation& features = rules->Features();
+      if (name == "id") value = features.OfId(attribute->Value()) || features.OfAttribute(name) || (sources_.agentLooksAt && sources_.agentLooksAt(name));
+      else value = features.OfAttribute(name) || !sources_.agentLooksAt || sources_.agentLooksAt(name);
+    }
+    if (value) text.append(attribute->Value());
+    text.push_back(value ? '\x1e' : '\x1d');
   }
   const uint64_t first = std::hash<std::string_view>()(text);
   // (A second hash of another making, eight bytes at a step: the byte at a time of before was most of the cost of an identity.)

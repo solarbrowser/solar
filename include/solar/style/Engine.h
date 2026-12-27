@@ -88,6 +88,8 @@ struct Sources {
   // What of the user agent's answer for the element is not settled by the names and attributes of the element and those above it: what each such selector of
   // the rules that may be for it came to, in order, and whether it is hidden. Two elements alike in those, and alike in this, have the same rules of the agent.
   std::function<void(const dom::Element*, std::vector<uint8_t>& out)> agentState;
+  // Whether a selector of the user agent's rules looks at the attribute of that name (in lower case), by its value or by whether it is there.
+  std::function<bool(std::string_view)> agentLooksAt;
   // The size of the nearest size container of the element (or of the pseudo-element of it); false where there is none.
   std::function<bool(dom::Element*, bool pseudoElement, double& width, double& height, bool& vertical)> containerSize;
   // Another number whenever the rules, or what their conditions ask, may be others.
@@ -232,6 +234,7 @@ class Engine {
   std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock)
   uint64_t identityClock_ = 0;
   bool identityView_ = false;
+  const RuleSet* identityRules_ = nullptr;  // the document's rules the identities of identityOf_ were made for (what their selectors look at)
   std::unordered_multimap<size_t, SharedMatch> sharing_;
   uint64_t sharingVersion_ = 0, sharingOutside_ = 0;
   bool sharingView_ = false;

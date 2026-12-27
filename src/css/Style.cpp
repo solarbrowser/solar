@@ -3254,6 +3254,26 @@ style::Engine& DocumentEngine(dom::Element* element) {
     }
     out.push_back(HiddenByBlocker(const_cast<dom::Element*>(element), context) ? 2 : 3);
   };
+  sources.agentLooksAt = [](std::string_view name) {
+    static const std::unordered_set<std::string> names = [] {
+      std::unordered_set<std::string> out;
+      std::function<void(const ComplexSelector&)> walk = [&](const ComplexSelector& selector) {
+        for (const CompoundSelector& compound : selector.compounds) {
+          for (const SimpleSelector& simple : compound.simples) {
+            if (simple.kind == SimpleSelector::Kind::Attribute) {
+              std::string lowered(simple.name.str());
+              for (char& c : lowered) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+              out.insert(std::move(lowered));
+            }
+            if (simple.list) for (const ComplexSelector& each : *simple.list) walk(each);
+          }
+        }
+      };
+      for (const UserAgentRule& rule : UserAgentRules()) for (const ComplexSelector& selector : rule.selectors) walk(selector);
+      return out;
+    }();
+    return names.count(std::string(name)) != 0;
+  };
   sources.container = [document](dom::Element* element, const CssRule& rule, bool pseudoElement) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
     // (What the old engine notes where it meets a query: layout is brought up to date for the documents that have them, and again for those that asked.)
