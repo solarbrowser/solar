@@ -84,11 +84,24 @@ class CodePoints {
     return width_ == 2 ? static_cast<char32_t>(bmp_[i]) : wide_[i];
   }
   void push_back(char32_t c) {
+    if (c < 0x20 ? (c != 0 && c != '\t' && c != '\n' && c != '\f') : c >= 0x7F && (c <= 0x9F || c >= 0xFDD0)) odd_ = true;
     if (c >= 0x100 && width_ < (c >= 0x10000 ? 4 : 2)) Widen(c >= 0x10000 ? 4 : 2);
     if (width_ == 1) narrow_.push_back(static_cast<char>(c));
     else if (width_ == 2) bmp_.push_back(static_cast<char16_t>(c));
     else wide_.push_back(c);
   }
+  // Code points below 0x80, none a CR.
+  void AppendAscii(std::string_view text) {
+    for (const char c : text) {
+      if ((c < 0x20 && c != 0 && c != '\t' && c != '\n' && c != '\f') || c == 0x7F) odd_ = true;
+    }
+    if (width_ == 1) narrow_.append(text);
+    else if (width_ == 2) bmp_.append(text.begin(), text.end());
+    else wide_.append(text.begin(), text.end());
+  }
+  // Whether a code point may be one the tokenizer reports as an error in the input stream (a control character or maybe a noncharacter): where none is, it does
+  // not look at each one.
+  bool MayHaveOdd() const { return odd_; }
   void reserve(size_t n) { narrow_.reserve(n); }
   void Insert(size_t at, const CodePoints& text);
   void Append(const CodePoints& text) { Insert(size(), text); }
@@ -99,6 +112,7 @@ class CodePoints {
   std::u16string bmp_;
   std::u32string wide_;
   uint8_t width_ = 1;
+  bool odd_ = false;
 };
 
 class Tokenizer {

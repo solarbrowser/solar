@@ -7,6 +7,7 @@
 #include "solar/html/Tokenizer.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "solar/html/Entities.h"
 
@@ -110,6 +111,7 @@ void CodePoints::Widen(uint8_t width) {
 }
 
 void CodePoints::Insert(size_t at, const CodePoints& text) {
+  odd_ = odd_ || text.odd_;
   if (text.width_ > width_) Widen(text.width_);
   if (width_ == 1) {
     narrow_.insert(at, text.narrow_);
@@ -136,15 +138,50 @@ CodePoints Tokenizer::Normalize(std::string_view markup) {
   CodePoints out;
   out.reserve(markup.size());
   // Newlines: CR LF and a lone CR are both a LF.
+  static const bool each = std::getenv("SOLAR_DECODE_EACH") != nullptr;
   bool afterCr = false;
-  DecodeUtf8Into(markup, [&](char32_t c) {
-    if (c == '\n' && afterCr) {
+  if (each) {
+    DecodeUtf8Into(markup, [&](char32_t c) {
+      if (c == '\n' && afterCr) {
+        afterCr = false;
+        return;
+      }
+      afterCr = c == '\r';
+      out.push_back(afterCr ? U'\n' : c);
+    });
+    return out;
+  }
+  // (A run of ASCII with no CR in it is put in as it is, and what is between such runs decoded: a byte below 0x80 is never part of a UTF-8 sequence, so a sequence it
+  // cuts short is the same U+FFFD either way. Each code point went in by itself.)
+  const size_t n = markup.size();
+  size_t i = 0;
+  while (i < n) {
+    const unsigned char b = static_cast<unsigned char>(markup[i]);
+    if (b < 0x80) {
+      if (b == '\n' && afterCr) {
+        afterCr = false;
+        ++i;
+        continue;
+      }
+      if (b == '\r') {
+        out.push_back(U'\n');
+        afterCr = true;
+        ++i;
+        continue;
+      }
       afterCr = false;
-      return;
+      size_t j = i + 1;
+      while (j < n && static_cast<unsigned char>(markup[j]) < 0x80 && markup[j] != '\r') ++j;
+      out.AppendAscii(markup.substr(i, j - i));
+      i = j;
+      continue;
     }
-    afterCr = c == '\r';
-    out.push_back(afterCr ? U'\n' : c);
-  });
+    afterCr = false;
+    size_t j = i + 1;
+    while (j < n && static_cast<unsigned char>(markup[j]) >= 0x80) ++j;
+    DecodeUtf8Into(markup.substr(i, j - i), [&](char32_t c) { out.push_back(c); });
+    i = j;
+  }
   return out;
 }
 
@@ -400,7 +437,7 @@ bool Tokenizer::TakeText(std::string& out) {
 }
 
 void Tokenizer::CheckNextInput() {
-  if (pos_ >= input_.size() || pos_ < reported_) return;
+  if (!input_.MayHaveOdd() || pos_ >= input_.size() || pos_ < reported_) return;
   reported_ = pos_ + 1;
   const char32_t c = input_[pos_];
   if ((c < 0x20 && c != 0 && !IsWhitespace(c) && c != '\r') || (c >= 0x7F && c <= 0x9F)) Error("control-character-in-input-stream");
