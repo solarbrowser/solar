@@ -179,6 +179,8 @@ bool DeclaresAnimation(dom::Element* element, const std::string& pseudo);
 // Whether a rule of the sheets of the document is for ::before, ::after or ::marker.
 bool AuthorSheetsHavePseudoElements(dom::Document* document);
 bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo);
+// MayDeclareAnimation for ::before, ::after and ::marker at once: a bit for each that may (2, 4, 8).
+int MayDeclarePseudoAnimations(dom::Element* element);
 // Scrollbars of the viewport that float over the page and take no room (a window; the tests have the ones that do).
 void SetOverlayScrollbars(bool overlay);
 // A document that is gone (a page that was left): what style kept for it is let go.

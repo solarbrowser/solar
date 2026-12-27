@@ -9,6 +9,7 @@
 #include "solar/dom/CustomElements.h"
 #include "solar/dom/Mutation.h"
 
+#include <unordered_map>
 #include <algorithm>
 #include <cstdlib>
 
@@ -673,10 +674,17 @@ void TreeBuilder::AdjustMathAttributes(Token& token) {
 }
 
 void TreeBuilder::AdjustSvgAttributes(Token& token) {
+  // (Looked up, not compared with each of the list: a page of many icons had every attribute of every SVG element compared with all of it. No name it gives is
+  // itself one it adjusts, so one lookup does what going through all of it did.)
+  static const std::unordered_map<std::string_view, const char*> adjustments = [] {
+    std::unordered_map<std::string_view, const char*> map;
+    for (size_t i = 0; i < kSvgAttributeAdjustmentCount; ++i) map.emplace(kSvgAttributeAdjustments[i].from, kSvgAttributeAdjustments[i].to);
+    return map;
+  }();
   for (TokenAttribute& attribute : token.attributes) {
-    for (size_t i = 0; i < kSvgAttributeAdjustmentCount; ++i) {
-      if (attribute.name == kSvgAttributeAdjustments[i].from) attribute.name = kSvgAttributeAdjustments[i].to;
-    }
+    if (attribute.name.size() < 4) continue;  // (none of the list is shorter)
+    const auto found = adjustments.find(std::string_view(attribute.name));
+    if (found != adjustments.end()) attribute.name = found->second;
   }
 }
 
@@ -696,6 +704,7 @@ void TreeBuilder::AdjustForeignAttributes(Token& token) {
       {"xmlns:xlink", "xmlns", "xlink", dom::kXmlnsNamespace},
   };
   for (TokenAttribute& attribute : token.attributes) {
+    if (attribute.name.empty() || attribute.name[0] != 'x') continue;  // (all of them start with x)
     for (const Foreign& foreign : kForeign) {
       if (attribute.name == foreign.name) {
         attribute.namespaceUri = foreign.ns;

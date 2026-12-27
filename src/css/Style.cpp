@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include <optional>
 #include <chrono>
 #include <unordered_set>
 #include <functional>
@@ -6032,7 +6033,8 @@ bool AuthorSheetsHavePseudoElements(dom::Document* document) {
   return answer;
 }
 
-bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
+namespace {
+bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, const ElementKeys* given) {
   dom::Document* document = element->nodeDocument;
   if (!document || dom::HasShadowTrees()) return true;
   struct Kept {
@@ -6104,7 +6106,9 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
   context.quirks = document->mode == dom::Document::Mode::Quirks;
   context.pseudoElement = pseudo.empty() ? nullptr : &pseudo;
   // (A rule is looked at only when the element has what its selector asks of the subject: its tag, a class, an id.)
-  const ElementKeys keys{element};
+  std::optional<ElementKeys> own;
+  if (!given) own.emplace(element);
+  const ElementKeys& keys = given ? *given : *own;
   const uint64_t marker = PseudoMarker(context.pseudoElement);
   if (!kept.indexed) {
     kept.indexed = true;
@@ -6152,6 +6156,21 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
     if (MatchesAny(*rule->selectors, element, context)) return true;
   }
   return false;
+}
+}  // namespace
+
+bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) { return MayDeclareAnimationWith(element, pseudo, nullptr); }
+
+// (The keys of the element made once for its three pseudo-elements: they were made again for each, most of the cost of asking.)
+int MayDeclarePseudoAnimations(dom::Element* element) {
+  static const std::string names[] = {"before", "after", "marker"};
+  std::optional<ElementKeys> keys;
+  if (element->nodeDocument && !dom::HasShadowTrees()) keys.emplace(element);
+  int mask = 0;
+  for (int i = 0; i < 3; ++i) {
+    if (MayDeclareAnimationWith(element, names[i], keys ? &*keys : nullptr)) mask |= 2 << i;
+  }
+  return mask;
 }
 
 bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {

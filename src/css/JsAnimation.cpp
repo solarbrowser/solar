@@ -835,11 +835,15 @@ bool NonZeroTime(const std::string& text) {
 // 4 ::after, 8 ::marker).
 int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
   int mask = 0;
+  int pseudoMay = 0;
   const char* names[] = {"", "before", "after", "marker"};
   for (int i = 0; i < (pseudos ? 4 : 1); ++i) {
     const std::string pseudo = names[i];
     // (For the element itself DeclaresAnimation reads the style that is made already, or asks this itself.)
-    if (i > 0 && !MayDeclareAnimation(element, pseudo)) continue;
+    static const bool eachAlone = std::getenv("SOLAR_PSEUDO_MAY_EACH") != nullptr;
+    if (i == 1) pseudoMay = eachAlone ? 14 : MayDeclarePseudoAnimations(element);
+    if (i > 0 && !(pseudoMay & (1 << i))) continue;
+    if (i > 0 && eachAlone && !MayDeclareAnimation(element, pseudo)) continue;
     if (i > 0 && !HasPseudoStyle(element, pseudo)) continue;
     if (!DeclaresAnimation(element, pseudo)) continue;
     // (The element's own three values from one look at its style, where that is what ComputedValue reads: the six thousand elements of a page with transitions
