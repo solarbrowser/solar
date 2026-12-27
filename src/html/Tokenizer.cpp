@@ -420,6 +420,32 @@ void Tokenizer::ReferenceEnd() {
 
 // ---- The states ----
 
+namespace {
+bool ByRuns() {
+  static const bool on = std::getenv("SOLAR_TOKENIZE_EACH") == nullptr;
+  return on;
+}
+}  // namespace
+
+// Moves past the ASCII code points from pos_ on up to one that `stop` stops at, and appends them to `out`: what each of them would have done one by one, where
+// none is an odd one (an input stream error). Each code point of a page's text, attribute values and names went through the state machine by itself.
+template <class Stop>
+void Tokenizer::TakeAsciiRun(std::string& out, Stop stop) {
+  const char* data = input_.NarrowData();
+  if (!data || input_.MayHaveOdd() || !ByRuns()) return;
+  const size_t end = Available();
+  size_t i = pos_;
+  while (i < end) {
+    const unsigned char b = static_cast<unsigned char>(data[i]);
+    if (b >= 0x80 || stop(b)) break;
+    ++i;
+  }
+  if (i > pos_) {
+    out.append(data + pos_, i - pos_);
+    pos_ = i;
+  }
+}
+
 bool Tokenizer::TakeText(std::string& out) {
   if (!queue_.empty() || finished_) return false;
   const bool rcdata = state_ == State::Rcdata || state_ == State::Data;
@@ -427,6 +453,8 @@ bool Tokenizer::TakeText(std::string& out) {
   const size_t end = Available();
   const size_t start = pos_;
   while (pos_ < end) {
+    TakeAsciiRun(out, [rcdata](unsigned char b) { return b == '<' || b == 0 || (rcdata && b == '&'); });
+    if (pos_ >= end) break;
     const char32_t c = input_[pos_];
     if (c == '<' || c == 0 || (rcdata && c == '&')) break;
     CheckNextInput();
@@ -519,6 +547,7 @@ void Tokenizer::Step() {
       break;
     }
     case S::TagName: {
+      TakeAsciiRun(current_.name, [](unsigned char b) { return IsWhitespace(b) || b == '/' || b == '>' || b == 0 || IsUpperAlpha(b); });
       const char32_t c = Consume();
       if (IsWhitespace(c)) state_ = S::BeforeAttributeName;
       else if (c == '/') state_ = S::SelfClosingStartTag;
@@ -693,6 +722,7 @@ void Tokenizer::Step() {
       break;
     }
     case S::AttributeName: {
+      TakeAsciiRun(attribute_.name, [](unsigned char b) { return IsWhitespace(b) || b == '/' || b == '>' || b == '=' || b == 0 || b == '"' || b == '\'' || b == '<' || IsUpperAlpha(b); });
       const char32_t c = Consume();
       if (IsWhitespace(c) || c == '/' || c == '>' || c == kEof) { FinishAttributeName(); Reconsume(); state_ = S::AfterAttributeName; }
       else if (c == '=') { FinishAttributeName(); state_ = S::BeforeAttributeValue; }
@@ -726,6 +756,7 @@ void Tokenizer::Step() {
     case S::AttributeValueDoubleQuoted:
     case S::AttributeValueSingleQuoted: {
       const char32_t quote = state_ == S::AttributeValueDoubleQuoted ? '"' : '\'';
+      TakeAsciiRun(attribute_.value, [quote](unsigned char b) { return b == quote || b == '&' || b == 0; });
       const char32_t c = Consume();
       if (c == quote) state_ = S::AfterAttributeValueQuoted;
       else if (c == '&') { returnState_ = state_; state_ = S::CharacterReference; }

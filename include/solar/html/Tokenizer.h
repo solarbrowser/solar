@@ -102,6 +102,8 @@ class CodePoints {
   // Whether a code point may be one the tokenizer reports as an error in the input stream (a control character or maybe a noncharacter): where none is, it does
   // not look at each one.
   bool MayHaveOdd() const { return odd_; }
+  // The code points as bytes, where each is below 0x100; null otherwise.
+  const char* NarrowData() const { return width_ == 1 ? narrow_.data() : nullptr; }
   void reserve(size_t n) { narrow_.reserve(n); }
   void Insert(size_t at, const CodePoints& text);
   void Append(const CodePoints& text) { Insert(size(), text); }
@@ -271,6 +273,8 @@ class Tokenizer {
   void Step();
   // The input stream errors of the character that is next, which the standard has checked before each step.
   void CheckNextInput();
+  template <class Stop>
+  void TakeAsciiRun(std::string& out, Stop stop);
   void ConvertTemporaryToComment();
   void EmitCharacter(char32_t c);
   void EmitCurrent();
