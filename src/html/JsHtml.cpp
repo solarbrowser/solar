@@ -2333,6 +2333,11 @@ const bool g_builtinEvaluatorSet = [] {
 
 template <typename Host>
 void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* realm, Object* reuseProxy) {
+  // (The program's own scripts run once as the window is made: what the optimizing JIT made of their loops and functions was compiled for nothing, and took as long as
+  // they did. SOLAR_OPT_SETUP=1 lets it.)
+  static const bool optSetup = std::getenv("SOLAR_OPT_SETUP") != nullptr;
+  std::optional<Quanta::Embed::OptimizerHold> holdOptimizer;
+  if (!optSetup) holdOptimizer.emplace();
   // The parts of the browser that are written in script are not in a page's stack traces: a page sees its own functions, as in any browser. (Its own scripts
   // go by their addresses, so none of these names is one of them.)
   static const bool hidden = [] {
