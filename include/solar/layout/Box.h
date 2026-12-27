@@ -279,21 +279,32 @@ struct Box {
   // (Only the boxes that are laid out as block-level boxes have them, which is a part of the boxes; one is ~400 bytes, so it is made when the first is stored.)
   // The first way is kept with the store and the second apart, made when it is first written: most boxes are only ever laid out in one way, and two ways
   // together were a block of 768 bytes for each block of a page (more than the box).
-  struct MemoStore {
-    LayoutMemo first;
+  // (What few boxes have, the second way and how a box out of the flow was placed, is apart again: the store is then a size class of 192 bytes, not 224.)
+  struct MemoExtra {
     std::unique_ptr<LayoutMemo> second;
     std::unique_ptr<PlacedMemo> placed;  // a box taken out of the flow: how it was placed last
     uint32_t placedSerial = 0;           // the tree in which it was last placed (see PlacedMemo)
+  };
+  struct MemoStore {
+    LayoutMemo first;
+    std::unique_ptr<MemoExtra> extra;
+    MemoExtra& Extra() {
+      if (!extra) extra = std::make_unique<MemoExtra>();
+      return *extra;
+    }
+    LayoutMemo* Second() const { return extra ? extra->second.get() : nullptr; }
+    PlacedMemo* Placed() const { return extra ? extra->placed.get() : nullptr; }
   };
   std::unique_ptr<MemoStore> memoStore;
   LayoutMemo& Memo(int i) {
     if (!memoStore) memoStore = std::make_unique<MemoStore>();
     if (i == 0) return memoStore->first;
-    if (!memoStore->second) memoStore->second = std::make_unique<LayoutMemo>();
-    return *memoStore->second;
+    MemoExtra& extra = memoStore->Extra();
+    if (!extra.second) extra.second = std::make_unique<LayoutMemo>();
+    return *extra.second;
   }
   // The way in slot i, or null when there is none written.
-  const LayoutMemo* MemoAt(int i) const { return !memoStore ? nullptr : i == 0 ? &memoStore->first : memoStore->second.get(); }
+  const LayoutMemo* MemoAt(int i) const { return !memoStore ? nullptr : i == 0 ? &memoStore->first : memoStore->Second(); }
   bool MemoValid(int i) const {
     const LayoutMemo* memo = MemoAt(i);
     return memo && memo->valid;
@@ -301,7 +312,7 @@ struct Box {
   void InvalidateMemos() {
     if (!memoStore) return;
     memoStore->first.valid = false;
-    if (memoStore->second) memoStore->second->valid = false;
+    if (LayoutMemo* second = memoStore->Second()) second->valid = false;
   }
   // (The flags are kept together: one apart from the next left seven bytes empty each time, and the box a size class larger.)
   bool scrollbarForce[2] = {false, false};  // a scrollbar overflow: auto came to need: [0] the one on the right or left, [1] the one at the bottom
@@ -385,7 +396,7 @@ inline void Box::SetSticky(double x, double y) {
   }
 }
 static_assert(sizeof(Box) <= 256, "Box grew past its size class");
-static_assert(sizeof(Box::MemoStore) <= 224, "the store of the ways a box was laid out grew past its size class");
+static_assert(sizeof(Box::MemoStore) <= 192, "the store of the ways a box was laid out grew past its size class");
 
 // Whether the box is painted as a stacking context: what its style says, and a flex or grid item with a z-index, positioned or not (the style alone does not know it is one).
 inline bool IsStackingContext(const Box& box) {

@@ -1297,7 +1297,7 @@ class Builder {
       for (Box* b = box; b; b = b->parent) {
         b->InvalidateMemos();
         b->memoDesc = -1;
-        if (b->memoStore) b->memoStore->placed.reset();
+        if (b->memoStore && b->memoStore->extra) b->memoStore->extra->placed.reset();
         if (b == old) break;
       }
     }

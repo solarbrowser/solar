@@ -1627,8 +1627,8 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
     key.viewportWidth = lc.viewportWidth; key.viewportHeight = lc.viewportHeight;
     key.inlineSide = static_cast<int>(inlineSide); key.blockSide = static_cast<int>(blockSide); key.cbMode = static_cast<int>(cbMode); key.cbDirection = static_cast<int>(cbDirection);
     key.orthogonal = orthogonalToCb;
-    const PlacedMemo* was = a.memoStore ? a.memoStore->placed.get() : nullptr;
-    if (was && was->out.valid && a.memoStore->placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
+    const PlacedMemo* was = a.memoStore ? a.memoStore->Placed() : nullptr;
+    if (was && was->out.valid && a.memoStore->extra->placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
       const double sx = a.staticX, sy = a.staticY;
       RestoreFromMemo(a, was->out);
       a.staticX = sx;
@@ -1823,13 +1823,14 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   a.y = cbPhys.y + physical.y - origin.y;
   if (memoable) {
     if (!a.memoStore) a.memoStore = std::make_unique<Box::MemoStore>();
-    if (!a.memoStore->placed) a.memoStore->placed = std::make_unique<PlacedMemo>();
-    PlacedMemo& placed = *a.memoStore->placed;
+    Box::MemoExtra& extra = a.memoStore->Extra();
+    if (!extra.placed) extra.placed = std::make_unique<PlacedMemo>();
+    PlacedMemo& placed = *extra.placed;
     placed = key;
     StoreInMemo(placed.out, LayoutMemo(), a);
-    a.memoStore->placedSerial = static_cast<uint32_t>(lc.tree.serial);
-  } else if (a.memoStore && a.memoStore->placed) {
-    a.memoStore->placed->out.valid = false;
+    extra.placedSerial = static_cast<uint32_t>(lc.tree.serial);
+  } else if (a.memoStore && a.memoStore->Placed()) {
+    a.memoStore->Placed()->out.valid = false;
   }
 }
 

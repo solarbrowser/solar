@@ -39,10 +39,28 @@ void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& d
 // The content boxes of the containers, for the container queries. True if one is not what style was made with.
 // What the boxes keep of how they were laid out, which is only for a layout made again: a page that is read and not changed is never laid out again, and these were
 // a tenth of its boxes' memory. So the first layout of a document lets go of them, and the second is made from the boxes alone and keeps them.
+// But the way each box was laid out in last, the one what is under it is in, is kept: without it the first change made to a page that was read (a click) laid out all of
+// it again (48 ms on a feed of 600 posts, 2 ms after), and the store with one way in it is the size it was.
 void DropMemos(Box& box) {
-  if (box.memoStore && !box.memoStore->placed) box.memoStore.reset();
-  else box.InvalidateMemos();
-  box.memoDesc = -1;
+  static const bool dropAll = std::getenv("SOLAR_DROP_FIRST_MEMOS") != nullptr;
+  if (box.memoStore) {
+    Box::MemoStore& store = *box.memoStore;
+    const bool keep = !dropAll && box.memoDesc >= 0 && box.MemoValid(box.memoDesc) && !box.memoInconsistent;
+    if (keep && box.memoDesc == 1) store.first = *store.Second();
+    if (store.extra) {
+      store.extra->second.reset();
+      if (!store.extra->placed) store.extra.reset();
+    }
+    if (keep) {
+      box.memoDesc = 0;
+    } else {
+      store.first.valid = false;
+      box.memoDesc = -1;
+      if (!store.extra) box.memoStore.reset();
+    }
+  } else {
+    box.memoDesc = -1;
+  }
   for (auto& child : box.children) DropMemos(*child);
 }
 
