@@ -954,7 +954,12 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   double ml = MarginOf(s, 3, cbWidth), mr = MarginOf(s, 1, cbWidth);
   box.margin.top = MarginOf(s, 0, cbWidth);
   box.margin.bottom = MarginOf(s, 2, cbWidth);
-  box.minContent = box.maxContent = -1;
+  // The sizes of its contents stay from one layout to the next while nothing under it changes (the build forgets them for a box it changes and those around it), as
+  // they are worked out from its styles and contents alone; not when they also come from how it or something under it was laid out: a scrollbar it was found to need, a box
+  // in another writing mode (whose sizes come from its layout), an iframe, a replaced box or a control, contents whose first line is styled.
+  static const bool noKeptSizes = std::getenv("SOLAR_NO_KEPT_SIZES") != nullptr;
+  if (noKeptSizes || (box.FeaturesBelow() & (Box::kScroller | Box::kVertical | Box::kIframe)) || box.replaced || box.formControl || s.containSizeInline || box.R().firstLineStyle)
+    box.minContent = box.maxContent = -1;
   const double availableWidth = Known(availOverride) ? availOverride : cbWidth;
 
   // ---- width ----

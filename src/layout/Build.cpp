@@ -1317,6 +1317,7 @@ class Builder {
       for (Box* b = box; b; b = b->parent) {
         b->InvalidateMemos();
         b->memoDesc = -1;
+        b->minContent = b->maxContent = -1;  // (and the sizes of its contents: see LayoutBlockLevelOnce)
         if (b->memoStore && b->memoStore->extra) b->memoStore->extra->placed.reset();
         if (b == old) break;
       }
