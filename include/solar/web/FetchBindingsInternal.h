@@ -36,6 +36,11 @@ struct JsHeaders : Quanta::DOMObject {
 // content coding), and the same bytes serve a response and its clones.
 struct BodyBuffer {
   std::string bytes;
+  // What a stream of a body from the network has read is let go as it reads it (a download read piece by piece was held whole until the response went):
+  // `dropped` bytes of the body came before bytes[0]. Only for a body nothing else reads: one fetch made, never cloned.
+  size_t dropped = 0;
+  bool mayDrop = false;
+  size_t Size() const { return dropped + bytes.size(); }
   bool complete = true;
   std::optional<std::string> failure;  // why it will never be complete
   // What a read of it rejects with when it was cut short on purpose (an abort), instead of a TypeError.
