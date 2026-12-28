@@ -447,7 +447,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
         }
         return out;
       };
-      int rounds = 0;
+      int rounds = 0, inPlaceRounds = 0;
       for (;;) {
         std::vector<Box*> unsettled = unsettledBoxes();
         if (unsettled.empty()) break;
@@ -464,6 +464,60 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
           BuildTree(strict, document, nullptr);
           LayoutRoot(strict);
           break;
+        }
+        // A box left so is laid out again where it is, as it was last asked (the way whose size it was given): what is under it is then laid out that way too. Not one
+        // with something under it that is placed by a box around it, or in another writing mode, or sticky, nor one in another writing mode than the page's (what is under it
+        // is turned into the physical frame by the boxes around it); nor one whose layout comes to another size than that way's. (The boxes around it are as they are: a
+        // round laid out from the root, where they were left as they were, would not reach it, and it would be left with its size from one way and what is under it from
+        // the other.)
+        static const bool noInPlace = std::getenv("SOLAR_NO_SETTLE_IN_PLACE") != nullptr;
+        std::vector<Box*> stillUnsettled;
+        for (Box* b : unsettled) {
+          if (!b->memoInconsistent) continue;  // (a box can be in the list more than once: settled the first time)
+          bool settled = false;
+          const int asked = b->memoDesc >= 0 ? 1 - b->memoDesc : -1;
+          const LayoutMemo* way = asked >= 0 ? b->MemoAt(asked) : nullptr;
+          bool horizontal = true;
+          for (const Box* p = b; p; p = p->parent) horizontal = horizontal && p->Mode() == WritingMode::HorizontalTb && !p->style->IsMulticol();
+          if (!noInPlace && way && way->valid && horizontal && b->kind == Box::Kind::Block && !b->inlineLevel && !b->style->IsOutOfFlow() && !b->style->IsFloating() &&
+              !(b->FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky))) {
+            const LayoutMemo key = *way;
+            const Coord x = b->x, y = b->y;
+            Bfc own;
+            LayoutContext one{ctx, *tree, tree->viewportWidth, tree->viewportHeight};
+            one.bfc = &own;
+            one.forceWidth = key.forceWidth;
+            one.forceHeight = key.forceHeight;
+            one.availOverride = key.availOverride;
+            one.inlineCbHeight = key.inlineCbHeight;
+            one.keepOwnFrame = key.keepOwnFrame;
+            const bool wasStrict = b->memoStrict;
+            b->memoStrict = true;  // (it is not given back the way its contents are not in: it is laid out)
+            LayoutBlockLevel(one, *b, key.cbWidth, key.cbHeight, key.shrinkToFit);
+            b->memoStrict = wasStrict;
+            if (b->memoDesc == asked && !b->memoInconsistent && b->width.v == key.width.v && b->height.v == key.height.v) {
+              b->x = x;
+              b->y = y;
+              ConvertSubtree(*tree, *b);
+              settled = true;
+            }
+          }
+          if (!settled) stillUnsettled.push_back(b);
+        }
+        const bool someSettled = stillUnsettled.size() < unsettled.size();
+        unsettled.swap(stillUnsettled);
+        if (someSettled) {
+          tree->paintFrom = 0;  // (what is under the boxes laid out again is new)
+          tree->overflowPartsBefore.reset();
+        }
+        // (A box laid out again may leave one under it so in turn: they are looked for again, a few times.)
+        if (unsettled.empty() || (someSettled && ++inPlaceRounds <= 8)) continue;
+        // The others: the boxes around them are laid out again in the round.
+        for (Box* b : unsettled) {
+          for (Box* p = b->parent; p; p = p->parent) {
+            p->InvalidateMemos();
+            p->memoDesc = -1;
+          }
         }
         // (The boxes under it that were kept for two ways too are as likely to be left so: they are marked now, not one level at each round.)
         std::vector<Box*> stack;

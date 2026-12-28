@@ -224,6 +224,12 @@ void ConvertContents(Box& b) {
 
 }  // namespace
 
+// What is in a box laid out again by itself after its tree was converted (see UpdateLayout), in the physical frame.
+void ConvertSubtree(Tree& tree, Box& box) {
+  g_convertSerial = tree.serial;
+  ConvertContents(box);
+}
+
 // Everything laid out in the logical frames, as physical rectangles; boxes taken out of the flow are left to be placed.
 void ConvertTree(Tree& tree) {
   g_convertSerial = tree.serial;

@@ -166,6 +166,7 @@ Edges EdgesToFrame(WritingMode mode, const Edges& e);
 // At the end of a box's layout: its size and edges in its parent's frame (own sizes kept in ownWidth and ownHeight).
 void AdaptToParentFrame(Box& box);
 void ConvertTree(Tree& tree);
+void ConvertSubtree(Tree& tree, Box& box);
 void ConvertPlaced(Box& b, WritingMode frameMode, double fw, double fh, const Rect& rectInFrame);
 
 // Fonts of a box's style.
