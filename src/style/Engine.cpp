@@ -303,15 +303,6 @@ bool ValueIsStyle(std::string_view name) {
 
 const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   const bool view = dom::InCommittedView();
-  static const bool noClassFilter = std::getenv("SOLAR_IDENTITY_ALL_CLASSES") != nullptr;
-  constexpr uint32_t kNamedClassBits = 1u << 16;
-  // (As AtomsOf hashes a class: ElementAtoms::Class::hash.)
-  const auto ClassHash = [](std::string_view word) {
-    uint32_t h = 2166136261u;
-    for (const char c : word) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
-    return h;
-  };
-  const auto IsClassSpace = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; };
   // (What the values of the attributes count for goes by what the rules of the document look at: made again with them.)
   static const bool allValues = std::getenv("SOLAR_IDENTITY_ALL_VALUES") != nullptr;
   const RuleSet* rules = !allValues && element->nodeDocument ? Rules(element->nodeDocument, false) : nullptr;
@@ -331,6 +322,21 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
     if (epochs == 0) epochs = 1;
     identityEpoch_ = epochs;
   }
+  return IdentityIn(element, rules, byClock);
+}
+
+// (Of the element and the ones above it, with what was worked out above for the first of them: the rules, the epoch. Worked out again for each of the ones above, it was
+// most of the cost of an identity kept.)
+const Engine::Identity* Engine::IdentityIn(const dom::Element* element, const RuleSet* rules, bool byClock) {
+  static const bool noClassFilter = std::getenv("SOLAR_IDENTITY_ALL_CLASSES") != nullptr;
+  constexpr uint32_t kNamedClassBits = 1u << 16;
+  // (As AtomsOf hashes a class: ElementAtoms::Class::hash.)
+  const auto ClassHash = [](std::string_view word) {
+    uint32_t h = 2166136261u;
+    for (const char c : word) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+    return h;
+  };
+  const auto IsClassSpace = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; };
   ElementAtoms* atoms = nullptr;
   if (byClock) {
     if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
@@ -342,7 +348,7 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   bool inDocument = false;
   if (up && up->IsDocument()) inDocument = true;
   else if (up && up->IsElement()) {
-    parent = IdentityOf(static_cast<const dom::Element*>(up));
+    parent = IdentityIn(static_cast<const dom::Element*>(up), rules, byClock);
     inDocument = parent->inDocument;
   }
   if (atoms && atoms->identity && atoms->identityEpoch == identityEpoch_) {

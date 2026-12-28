@@ -246,6 +246,7 @@ class Engine {
     std::vector<uint8_t> agent;
   };
   const Identity* IdentityOf(const dom::Element* element);
+  const Identity* IdentityIn(const dom::Element* element, const RuleSet* rules, bool byClock);
   void SharingFresh();
   std::unordered_map<size_t, const Identity*> identities_;
   std::deque<Identity> identityStore_;
