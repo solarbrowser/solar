@@ -4402,6 +4402,8 @@ bool ContextFreeInitial(const PropertyDefinition& definition) {
 }
 }  // namespace
 
+
+
 const std::string* FastInitial(const PropertyDefinition& definition) {
   const auto found = InitialComputed().find(&definition);
   return found == InitialComputed().end() ? nullptr : &found->second;
@@ -6784,6 +6786,20 @@ std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element
   std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
   g_engineAsking = false;
   return mine;
+}
+
+StyleBatch::StyleBatch(dom::Document* document) {
+  static const bool off = std::getenv("SOLAR_NO_STYLE_BATCH") != nullptr;
+  if (off || !NewEngine() || !document) return;
+  dom::Element* root = document->DocumentElement();
+  if (!root) return;
+  style::Engine& found = DocumentEngine(root);
+  found.BeginBatch();
+  engine = &found;
+}
+
+StyleBatch::~StyleBatch() {
+  if (engine) static_cast<style::Engine*>(engine)->EndBatch();
 }
 
 }  // namespace solar::css

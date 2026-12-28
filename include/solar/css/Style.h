@@ -57,6 +57,14 @@ bool LonghandTextsOfStyle(const style::ComputedStyle& style, const uint16_t* ids
 uint64_t StructEpochOf(dom::Element* element);
 // Both of the above, for what asks for both: the style is found once.
 uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch);
+// For the build of a box tree: the styles of the document's elements are asked for while nothing they are made from outside the elements changes (see style::Engine).
+struct StyleBatch {
+  explicit StyleBatch(dom::Document* document);
+  ~StyleBatch();
+  StyleBatch(const StyleBatch&) = delete;
+  StyleBatch& operator=(const StyleBatch&) = delete;
+  void* engine = nullptr;
+};
 // Changes when a style sheet or what the cascade depends on besides the elements does.
 uint64_t SheetsVersion();
 // The same, but a sheet that was added and told which elements it is for does not change it (what layout made of the styles of the others stays good).

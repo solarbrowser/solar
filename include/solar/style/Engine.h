@@ -105,6 +105,12 @@ class Engine {
 
   // (Good until the engine is told of a change, or asked again.)
   const std::shared_ptr<const ComputedStyle>& StyleOf(dom::Element* element);
+  // While a batch is open (the build of a box tree), what styles are made from outside the elements (the rules, the page, the environment) is not asked again at each
+  // style asked for: it does not change while the boxes are made, and it was a fifth of a style that was made already.
+  void BeginBatch() { ++batch_; }
+  void EndBatch() {
+    if (--batch_ == 0) batchChecked_ = false;
+  }
   uint64_t EpochOf(dom::Element* element);
   // The number the style of the element has without what animations give: another only when the declared style, what it comes from outside, or what it inherits is.
   uint64_t StillEpochOf(dom::Element* element);
@@ -184,6 +190,8 @@ class Engine {
   Invalidation features_;  // of all the rule sets asked for since they last changed
   std::vector<uint64_t> merged_;  // the serials of those already in it
   uint64_t version_ = 0;
+  int batch_ = 0;
+  bool batchChecked_ = false;
   std::string page_;
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed

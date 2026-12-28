@@ -912,18 +912,21 @@ const Environment& Engine::Outside() {
 }
 
 const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* element) {
-  const std::string& page = sources_.page();
-  if (page != page_) {
-    page_ = page;
-    Everything();
-  }
-  const uint64_t version = sources_.version();
-  if (version != version_) {
-    // (What the rules changed is found at the root and the hosts, on the way down to the elements asked for.)
-    version_ = version;
-    ++clock_;
-    // (What the rules, or the sizes of containers, changed is found on the way down: all of the way.)
-    everything_ = ++stamps_;
+  if (!batchChecked_) {
+    const std::string& page = sources_.page();
+    if (page != page_) {
+      page_ = page;
+      Everything();
+    }
+    const uint64_t version = sources_.version();
+    if (version != version_) {
+      // (What the rules changed is found at the root and the hosts, on the way down to the elements asked for.)
+      version_ = version;
+      ++clock_;
+      // (What the rules, or the sizes of containers, changed is found on the way down: all of the way.)
+      everything_ = ++stamps_;
+    }
+    batchChecked_ = batch_ > 0;
   }
   Ensure(element);
   return SlotOf(element)->computed;

@@ -2416,6 +2416,7 @@ class Grafting {
 }  // namespace
 
 bool BuildTree(LayoutContext& lc, dom::Document* document, Tree* previous) {
+  css::StyleBatch batch(document);
   Builder builder(lc, previous);
   builder.Build(document);
   lc.tree.styleVersion = css::StyleVersion();
