@@ -65,11 +65,11 @@ struct Segment {
   std::vector<std::vector<std::string>> names{1};  // names[i] are the names of the line before track i; the last, of the line after the last
 };
 
-Segment Concat(Segment a, const Segment& b) {
+// (In place: a repeat() of thousands of tracks was each time a copy of all that was there before it, and 9999 of them took seconds.)
+void Append(Segment& a, const Segment& b) {
   for (const std::string& n : b.names[0]) a.names.back().push_back(n);
-  for (const TrackDef& t : b.tracks) a.tracks.push_back(t);
-  for (size_t i = 1; i < b.names.size(); ++i) a.names.push_back(b.names[i]);
-  return a;
+  a.tracks.insert(a.tracks.end(), b.tracks.begin(), b.tracks.end());
+  a.names.insert(a.names.end(), b.names.begin() + 1, b.names.end());
 }
 
 Fn ParseFn(const ComponentValue& v, bool& ok) {
@@ -194,7 +194,7 @@ void ParseSegmentInto(const ComponentValues& values, Segment& out, bool& ok, boo
       }
       if (countValues.size() == 1 && countValues[0].IsToken(T::Number)) {
         const int count = std::max(1, static_cast<int>(countValues[0].token.number));
-        for (int i = 0; i < count && i < 10000; ++i) *target = Concat(*target, inner);
+        for (int i = 0; i < count && i < 10000; ++i) Append(*target, inner);
         continue;
       }
       ok = false;
@@ -376,8 +376,8 @@ struct Grid {
           if (room < perRepeat - 1e-9 && room + gaps[axis] < perRepeat) count = 1;
         }
         full = tmpl.before;
-        for (int i = 0; i < count; ++i) full = Concat(full, tmpl.repeated);
-        full = Concat(full, tmpl.after);
+        for (int i = 0; i < count; ++i) Append(full, tmpl.repeated);
+        Append(full, tmpl.after);
       } else {
         full = flat;
       }
