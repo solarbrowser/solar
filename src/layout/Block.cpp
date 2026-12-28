@@ -276,8 +276,17 @@ void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double
   }
 }
 
+namespace {
+// How deep the sizes of contents being worked out are: a box laid out for them (a box in another writing mode, whose size is its layout's) is laid out where its parent is not.
+thread_local int g_sizingDepth = 0;
+}  // namespace
+
 void ComputeContentSizes(LayoutContext& lc, Box& box) {
   if (box.minContent >= 0) return;
+  struct Depth {
+    Depth() { ++g_sizingDepth; }
+    ~Depth() { --g_sizingDepth; }
+  } depth;
   box.minContent = box.maxContent = 0;
   const BoxStyle& s = *box.style;
   if (box.replaced) {
@@ -911,6 +920,12 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
       box.InvalidateMemos();
       box.memoDesc = -1;
     }
+  }
+  // A box laid out for the sizes of the contents of a box above it is laid out where the boxes between were not: what is under them is no longer as their last layout
+  // left it, and they are not to be given back as if it were (a box in another writing mode in a grid in a grid was left as the outer grid measured it).
+  static const bool noSizingMark = std::getenv("SOLAR_NO_SIZING_MARK") != nullptr;
+  if (g_sizingDepth > 0 && !noSizingMark) {
+    for (Box* p = box.parent; p && p->memoDesc >= 0; p = p->parent) p->memoDesc = -1;
   }
   if (box.node && box.node->IsElement() && !box.anonymous) {
     dom::Element* element = static_cast<dom::Element*>(box.node);
