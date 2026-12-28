@@ -7,8 +7,10 @@ usage: tools/wptrun.py OUTPUT DIR...   (runs every .html page below tests/wpt/DI
 import os
 import re
 import json
+import select
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -28,13 +30,58 @@ def run(path):
 TIMING = {}
 
 
-def run_page(path):
+# WPT_SERVE=1: each worker sends its pages to a server of its own (WptTest with WPT_SERVE, see Serve there), which runs each in a process forked from one that
+# made the browser's own scripts ready once, rather than starting a process for it. What the page does is still its own process's; its output and exit status come back
+# as a run of its own gives them.
+SERVERS = threading.local()
+
+
+def served(path):
+    server = getattr(SERVERS, "server", None)
+    if server is None or server.poll() is not None:
+        server = subprocess.Popen(["bash", "-c", f"ulimit -v 4000000; exec ./build/{os.environ.get('WPT_BIN', 'WptTest')}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env={**os.environ, "WPT_SERVE": "1"})
+        SERVERS.server = server
     try:
-        out = subprocess.run(["bash", "-c", f"ulimit -v 4000000; timeout 60 ./build/{os.environ.get('WPT_BIN', 'WptTest')} {path}"], capture_output=True, text=True, errors="replace", timeout=90)
-        text = out.stdout + out.stderr
-        code = out.returncode
-    except subprocess.TimeoutExpired:
-        return f"{path} :: rc=124 NO SUMMARY"
+        server.stdin.write((path + "\n").encode())
+        server.stdin.flush()
+    except OSError:
+        SERVERS.server = None
+        return None
+    out = bytearray()
+    deadline = time.time() + 90
+    while True:
+        left = deadline - time.time()
+        if left <= 0:
+            server.kill()
+            SERVERS.server = None
+            return "", 124
+        ready, _, _ = select.select([server.stdout], [], [], left)
+        if not ready:
+            continue
+        chunk = os.read(server.stdout.fileno(), 65536)
+        if not chunk:  # (the server is gone: the page is run by itself instead)
+            SERVERS.server = None
+            return None
+        out += chunk
+        done = re.search(rb"\n@@wpt-done (\d+)@@\n", out)
+        if done:
+            return out[:done.start()].decode(errors="replace"), int(done[1])
+
+
+def run_page(path):
+    result = served(path) if os.environ.get("WPT_SERVE") == "1" else None
+    if result is not None:
+        text, code = result
+        if code == 124 and not text:
+            return f"{path} :: rc=124 NO SUMMARY"
+    else:
+        try:
+            out = subprocess.run(["bash", "-c", f"ulimit -v 4000000; timeout 60 ./build/{os.environ.get('WPT_BIN', 'WptTest')} {path}"], capture_output=True, text=True, errors="replace", timeout=90)
+            text = out.stdout + out.stderr
+            code = out.returncode
+        except subprocess.TimeoutExpired:
+            return f"{path} :: rc=124 NO SUMMARY"
     summary = re.findall(r"^(\d+)/(\d+) passed", text, re.M)
     first = next((l.strip() for l in text.splitlines() if l.strip().startswith("FAIL")), "")
     s = f"{summary[-1][0]}/{summary[-1][1]} passed" if summary else "NO SUMMARY"

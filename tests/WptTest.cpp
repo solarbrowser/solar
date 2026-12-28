@@ -27,6 +27,12 @@
 #include <unistd.h>
 #endif
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+#include <iostream>
+
 #ifdef _WIN32
 #define POPEN _popen
 #define PCLOSE _pclose
@@ -86,6 +92,26 @@ namespace qe = Quanta::Embed;
 
 // The isolate of the file being run, for the gc() that WPT's garbageCollect looks for.
 qe::Isolate* g_isolate = nullptr;
+
+// WPT_SERVE (see Serve): the isolate the server made ready, with the browser's own scripts compiled and their bodies once compiled, which each page's
+// process is forked with and runs in. `g_keepIsolate`: the file being run is the one that makes it ready, and leaves its isolate and scripts behind.
+bool g_keepIsolate = false;
+std::unique_ptr<qe::Isolate> g_keptIsolate;
+bool g_served = false;
+// What the pages of the run keep (see RunFile), taken away at its end.
+std::filesystem::path g_keepDir;
+void RemoveKeepDir() {
+  if (g_keepDir.empty()) return;
+  std::error_code ignored;
+  std::filesystem::remove_all(g_keepDir, ignored);
+  std::filesystem::remove_all(g_keepDir.string() + "-cache", ignored);
+  std::filesystem::remove_all(g_keepDir.string() + "-kv", ignored);  // (localStorage and the like: left behind, one a page, until this)
+}  // (the scripts compiled are the server's, in the process that makes it ready and in those forked from it)
+using ScriptMap = std::map<std::string, std::pair<std::string, std::shared_ptr<qe::Script>>>;
+ScriptMap& KeptScripts() {
+  static ScriptMap* scripts = new ScriptMap;  // (not destroyed at exit: its scripts are the isolate's, which goes first)
+  return *scripts;
+}
 
 Quanta::Value CollectGarbage(Quanta::Context&, Quanta::Value, qe::Args, Quanta::Value) {
   if (g_isolate) g_isolate->CollectGarbage();
@@ -187,6 +213,8 @@ struct RealmBundle {
     host.reset();
     solar::html::ForgetRealm(realm.get());
     solar::web::ForgetMessagingRealm(realm.get());
+    // (A page's process forked by the server (WPT_SERVE) has the realms of the page that made it ready in none of these: see Serve.)
+    solar::webapi::ForgetWebStorageRealm(realm.get());
     realm.reset();
   }
 };
@@ -830,11 +858,12 @@ class TestEnvironment : public solar::html::FrameEnvironment, public solar::weba
   // The scripts the pages load, parsed once for every realm that runs them. Keyed by address and text, so a changed
   // file is not stale.
   std::shared_ptr<qe::Script> CompileScript(const std::string& address, const std::string& code) override {
-    auto found = scripts_.find(address);
-    if (found != scripts_.end() && found->second.first == code) return found->second.second;
+    ScriptMap& scripts = g_served ? KeptScripts() : scripts_;
+    auto found = scripts.find(address);
+    if (found != scripts.end() && found->second.first == code) return found->second.second;
     qe::CompileResult result = isolate_.CompileScript(code, address);
     if (!result.script) return nullptr;  // the page compiles it, and reports the error as it does
-    scripts_[address] = {code, result.script};
+    scripts[address] = {code, result.script};
     return result.script;
   }
 
@@ -846,7 +875,7 @@ class TestEnvironment : public solar::html::FrameEnvironment, public solar::weba
 
  private:
   qe::Isolate& isolate_;
-  std::map<std::string, std::pair<std::string, std::shared_ptr<qe::Script>>> scripts_;
+  ScriptMap scripts_;
   solar::net::Loop& loop_;
   solar::net::BrowserNetwork& client_;
   solar::web::JsEventLoop& events_;
@@ -1075,6 +1104,50 @@ solar::net::SystemResolverOptions WptResolverOptions(uint16_t port, uint16_t tls
   return options;
 }
 
+// The authority and the certificate of the run's TLS server, made once and taken again by the runs after it: a run is one page, and making the two keys was a tenth of
+// what an empty page cost. One file holds the three, written whole and renamed into place, so a run never reads a certificate of one authority and the root of another.
+// Made again after a week, well inside the 30 days the certificate is good for.
+struct WptPki {
+  std::string rootPem;
+  solar::test::Identity server;
+};
+WptPki LoadOrMakeWptPki() {
+  namespace fs = std::filesystem;
+  static const std::vector<std::string> kNames = {"web-platform.test", "*.web-platform.test", "not-web-platform.test", "*.not-web-platform.test", "127.0.0.1", "localhost"};
+  static constexpr std::string_view kSplit = "\n--solar-wpt-pki--\n";
+#ifdef _WIN32
+  const fs::path file = fs::temp_directory_path() / "solar-wpt-pki-v1.txt";
+#else
+  const fs::path file = fs::temp_directory_path() / ("solar-wpt-pki-v1-" + std::to_string(static_cast<long>(::getuid())) + ".txt");
+#endif
+  WptPki pki;
+  std::error_code error;
+  const auto written = fs::last_write_time(file, error);
+  std::string text;
+  if (!error && fs::file_time_type::clock::now() - written < std::chrono::hours(24 * 7) && ReadFile(file.string(), text)) {
+    const size_t first = text.find(kSplit);
+    const size_t second = first == std::string::npos ? std::string::npos : text.find(kSplit, first + kSplit.size());
+    if (second != std::string::npos) {
+      pki.rootPem = text.substr(0, first);
+      pki.server.certificatePem = text.substr(first + kSplit.size(), second - first - kSplit.size());
+      pki.server.keyPem = text.substr(second + kSplit.size());
+      if (!pki.rootPem.empty() && !pki.server.certificatePem.empty() && !pki.server.keyPem.empty()) return pki;
+    }
+  }
+  solar::test::TestPki made;
+  pki.rootPem = made.rootPem();
+  pki.server = made.Issue(kNames);
+  const fs::path part = file.string() + "." + std::to_string(static_cast<long>(::getpid()));
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    out << pki.rootPem << kSplit << pki.server.certificatePem << kSplit << pki.server.keyPem;
+  }
+  fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, error);
+  fs::rename(part, file, error);
+  if (error) fs::remove(part, error);
+  return pki;
+}
+
 bool RunFile(const std::string& path, const std::string& harness, const std::string& resources,
              const std::string& skipFile) {
   std::string source;
@@ -1108,7 +1181,21 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   // they settle promises and cancel requests through, and before the isolate they live in.
   // (A page's heap is one of many a browser holds: the collector keeps it small and gives back what it frees.)
   qe::SetMemoryMode(qe::MemoryMode::Lean);
-  auto isolate = qe::Isolate::Create();
+  // (The isolate the server made ready, where there is one; or the file's own. Kept rather than let go by the file that makes it ready: see Serve.)
+  struct IsolateHolder {
+    std::unique_ptr<qe::Isolate> own;
+    IsolateHolder() : own(g_keptIsolate ? std::move(g_keptIsolate) : qe::Isolate::Create()) {}
+    ~IsolateHolder() {
+      if (g_keepIsolate) {
+        g_keptIsolate = std::move(own);
+        return;
+      }
+      KeptScripts().clear();  // (its scripts go before it does)
+    }
+    qe::Isolate* operator->() const { return own.get(); }
+    qe::Isolate& operator*() const { return *own; }
+    qe::Isolate* get() const { return own.get(); }
+  } isolate;
   g_isolate = isolate.get();
   isolate->SetModuleHooks(solar::html::MakeModuleHooks());
   isolate->SetCodeGenerationHooks(solar::html::csp::MakeCodeGenerationHooks());
@@ -1130,13 +1217,12 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
     const std::filesystem::path keep = std::filesystem::temp_directory_path() / ("wpt-keep-" + std::to_string(static_cast<long>(::getpid())));
     std::filesystem::create_directories(keep);
     ::setenv("SOLAR_IDB_DIR", keep.c_str(), 1);
-    static std::filesystem::path toRemove;
-    toRemove = keep;
-    std::atexit([] { std::error_code ignored; std::filesystem::remove_all(toRemove, ignored); std::filesystem::remove_all(toRemove.string() + "-cache", ignored); });
+    g_keepDir = keep;
+    std::atexit(RemoveKeepDir);
   }
   // The same server over TLS, for the pages that ask for https: a private authority signs for the names of the tests, and the client trusts it.
-  solar::test::TestPki pki;
-  solar::test::TlsTestServer tlsServer(pki.Issue({"web-platform.test", "*.web-platform.test", "not-web-platform.test", "*.not-web-platform.test", "127.0.0.1", "localhost"}),
+  const WptPki pki = LoadOrMakeWptPki();
+  solar::test::TlsTestServer tlsServer(pki.server,
                                        [](ssl_st* connection) {
                                          WptIo io;
                                          io.scheme = "https";
@@ -1146,7 +1232,7 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
                                          ServeWptIo(io);
                                        });
   solar::net::TlsOptions tlsOptions;
-  tlsOptions.extraRootsPem = pki.rootPem();
+  tlsOptions.extraRootsPem = pki.rootPem;
   tlsOptions.systemRoots = false;  // (the pages are served by the run's own servers, under its own root)
   g_tls = solar::net::TlsContext::Create(tlsOptions);
   auto loop = solar::net::Loop::Create();
@@ -1239,11 +1325,79 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   });
 
   result = realm.Evaluate("__wptFinish()", name);
+#ifndef _WIN32
+  // (A page's process forked by the server ends here: what it made is the process's, and goes with it, without being taken down piece by piece first.)
+  if (g_served && !g_keepIsolate) {
+    PythonHandlers::StopAll();
+    RemoveKeepDir();
+    std::fflush(nullptr);
+    std::_Exit(result.ok ? 0 : 1);
+  }
+#endif
   solar::html::SetFrameEnvironment(nullptr);
   return result.ok;
 }
 
 }  // namespace
+
+#ifndef _WIN32
+// WPT_SERVE=1: a server of pages, for tools/wptrun.py. It makes an isolate ready once, with the browser's own scripts parsed and their bodies compiled (by running
+// a page that is next to empty), then runs each page it is given in a process forked from itself: what a page does is its own process's, as when it is run by
+// itself, and the process starts with what every page would have made first. Reads one path a line on stdin; writes what the page's run writes, then a line
+// "@@wpt-done <exit status>@@" (124 for a run stopped after 60 seconds, as timeout(1) says).
+int Serve(const std::string& harness, const std::string& resources) {
+  {
+    // (What the page that makes it ready writes is not a page's.)
+    const int saved = ::dup(1);
+    const int null = ::open("/dev/null", O_WRONLY);
+    ::dup2(null, 1);
+    ::close(null);
+    g_served = true;
+    g_keepIsolate = true;
+    RunFile("tests/wpt-solar/warm.html", harness, resources, "tests/wpt-solar/skip.tsv");
+    g_keepIsolate = false;
+    ::dup2(saved, 1);
+    ::close(saved);
+    // (Each page's process makes a directory of its own for what pages keep.)
+    ::unsetenv("SOLAR_IDB_DIR");
+  }
+  if (!g_keptIsolate) return 2;
+  const std::string errorsFile = (std::filesystem::temp_directory_path() / ("wpt-serve-" + std::to_string(static_cast<long>(::getpid())) + ".err")).string();
+  // (Once: nothing runs in this process from here on but the forks.)
+  g_keptIsolate->PrepareForFork();
+  std::string path;
+  while (std::getline(std::cin, path)) {
+    if (path.empty()) continue;
+    const pid_t child = ::fork();
+    if (child == 0) {
+      qe::Isolate::AfterForkInChild();
+      // (stdin is the server's: the exit of the page's process would put its offset back to what this one had read of it.)
+      const int null = ::open("/dev/null", O_RDONLY);
+      ::dup2(null, 0);
+      ::close(null);
+      // (What it writes to stderr is written after what it writes to stdout, as a run of its own is read: see tools/wptrun.py.)
+      const int err = ::open(errorsFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      if (err >= 0) {
+        ::dup2(err, 2);
+        ::close(err);
+      }
+      ::alarm(60);
+      std::exit(RunFile(path, harness, resources, "tests/wpt-solar/skip.tsv") ? 0 : 1);
+    }
+    int status = 0;
+    if (child > 0) while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    const int code = child < 0 ? 127 : WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status) == SIGALRM ? 124 : 128 + WTERMSIG(status);
+    if (std::string errors; ReadFile(errorsFile, errors) && !errors.empty()) std::fwrite(errors.data(), 1, errors.size(), stdout);
+    std::printf("\n@@wpt-done %d@@\n", code);
+    std::fflush(stdout);
+  }
+  std::error_code ignored;
+  std::filesystem::remove(errorsFile, ignored);
+  // (Left for the process's end to take: it is not taken down at the exit, after what it uses.)
+  (void)g_keptIsolate.release();
+  return 0;
+}
+#endif
 
 int main(int argc, char** argv) {
   // Unbuffered, so that the last line before a crash is the file that crashed.
@@ -1255,7 +1409,7 @@ int main(int argc, char** argv) {
   const rlimit limit = {bytes, bytes};
   setrlimit(RLIMIT_AS, &limit);
 #endif
-  if (argc < 2) {
+  if (argc < 2 && !std::getenv("WPT_SERVE")) {
     std::fprintf(stderr, "usage: %s <test.any.js>...\n", argv[0]);
     return 2;
   }
@@ -1269,6 +1423,9 @@ int main(int argc, char** argv) {
   solar::font::Database::System().AddDirectory("tests/wpt-solar/fonts");
 
   std::string resources = LoadResources("tests/data");
+#ifndef _WIN32
+  if (std::getenv("WPT_SERVE")) return Serve(harness, resources);
+#endif
 
   int failed = 0;
   for (int i = 1; i < argc; ++i) {
