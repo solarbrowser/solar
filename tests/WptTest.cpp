@@ -1289,7 +1289,12 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
       solar::html::InstallWindow(realm, document);
     });
   }
-  qe::EvaluateResult result = realm.Evaluate(std::string(std::getenv("WPT_ALL") ? "globalThis.__allFailures = true;\n" : "") + skips + resources + harness, "harness.js");
+  qe::EvaluateResult result = realm.Evaluate(std::string(std::getenv("WPT_ALL") ? "globalThis.__allFailures = true;\n" : "") + skips, "skips.js");
+  // (The harness is the same for every page: compiled once, where the runner keeps what it compiled from one page to the next, and run.)
+  if (result.ok) {
+    if (std::shared_ptr<qe::Script> script = environment.CompileScript("harness.js", resources + harness)) result = realm.EvaluateScript(*script);
+    else result = realm.Evaluate(resources + harness, "harness.js");
+  }
   // A script that is not of a page (.any.js) has an address all the same, which is where its tests are served from.
   if (result.ok && !isHtml && !isWindowScript) {
     result = realm.Evaluate("Object.defineProperty(globalThis, 'location', { value: new URL(" + JsString(PageBase(name) + PageUrlPath(path)) + "), writable: true, configurable: true });", "location.js");
