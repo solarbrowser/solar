@@ -839,6 +839,33 @@ bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, doub
          SameNumber(memo.availOverride, lc.availOverride) && SameNumber(memo.inlineCbHeight, box.style->IsMulticol() ? lc.inlineCbHeight : kNaN) && memo.viewportWidth == lc.viewportWidth && (memo.viewportHeight == lc.viewportHeight || ViewportHeightFree(box));
 }
 
+// Two ways of laying a box out that differ only in the width of its containing block, and came to the same box (its size, its edges, its baselines): what is under it is
+// laid out the same in both, for it is laid out in the box's content box (nothing under it is placed by a box above it, nor in another writing mode, nor sticky). The
+// box is then as it was laid out in either. (A flex row's items, measured and placed in a container of another width, were each laid out again where they were.)
+bool SameWayForContents(const Box& box, const LayoutMemo& a, const LayoutMemo& b) {
+  static const bool off = std::getenv("SOLAR_NO_SAME_WAY") != nullptr;
+  if (off || !a.valid || !b.valid) return false;
+  const auto same = [](Coord x, Coord y) { return x.v == y.v || (std::isnan(x.v) && std::isnan(y.v)); };
+  const auto sameEdges = [&](const Edges& x, const Edges& y) { return same(x.top, y.top) && same(x.right, y.right) && same(x.bottom, y.bottom) && same(x.left, y.left); };
+  if (a.shrinkToFit != b.shrinkToFit || a.keepOwnFrame != b.keepOwnFrame || a.keepScrollbars != b.keepScrollbars || !same(a.cbHeight, b.cbHeight) ||
+      !same(a.forceWidth, b.forceWidth) || !same(a.forceHeight, b.forceHeight) || !same(a.availOverride, b.availOverride) || !same(a.inlineCbHeight, b.inlineCbHeight) ||
+      !same(a.viewportWidth, b.viewportWidth) || !same(a.viewportHeight, b.viewportHeight))
+    return false;
+  if (!same(a.width, b.width) || !same(a.height, b.height) || !same(a.ownWidth, b.ownWidth) || !same(a.ownHeight, b.ownHeight) || !sameEdges(a.margin, b.margin) ||
+      !sameEdges(a.border, b.border) || !sameEdges(a.padding, b.padding) || !sameEdges(a.scrollbar, b.scrollbar) || a.scrollbarForce[0] != b.scrollbarForce[0] ||
+      a.scrollbarForce[1] != b.scrollbarForce[1] || a.collapsedThrough != b.collapsedThrough || !same(a.topPositive, b.topPositive) || !same(a.topNegative, b.topNegative) ||
+      !same(a.bottomPositive, b.bottomPositive) || !same(a.bottomNegative, b.bottomNegative) || !same(a.baseline, b.baseline) || !same(a.firstBaseline, b.firstBaseline) ||
+      !same(a.minContent, b.minContent) || !same(a.maxContent, b.maxContent) || !same(a.ownFirstBaseline, b.ownFirstBaseline) || !same(a.ownLastBaseline, b.ownLastBaseline) ||
+      !same(a.staticX, b.staticX) || !same(a.staticY, b.staticY) || !same(a.shiftX, b.shiftX) || !same(a.shiftY, b.shiftY))
+    return false;
+  if (box.kind != Box::Kind::Block || box.inlineLevel || box.style->IsOutOfFlow() || box.style->IsFloating() || (box.FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky)))
+    return false;
+  for (const Box* p = &box; p; p = p->parent) {
+    if (p->Mode() != WritingMode::HorizontalTb || p->style->IsMulticol()) return false;
+  }
+  return true;
+}
+
 void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
   box.x = memo.x; box.y = memo.y; box.width = memo.width; box.height = memo.height; box.ownWidth = memo.ownWidth; box.ownHeight = memo.ownHeight;
   box.margin = memo.margin; box.border = memo.border; box.padding = memo.padding; box.SetScrollbar(memo.scrollbar);
@@ -890,7 +917,9 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   }
   if (hit >= 0) {
     RestoreFromMemo(box, box.Memo(hit));
-    if (hit != box.memoDesc) {
+    if (hit != box.memoDesc && SameWayForContents(box, box.Memo(hit), box.Memo(box.memoDesc))) {
+      box.memoInconsistent = false;
+    } else if (hit != box.memoDesc) {
       if (!box.memoInconsistent) lc.tree.memoInconsistent.push_back(&box);
       box.memoInconsistent = true;
     } else {

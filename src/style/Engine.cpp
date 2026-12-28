@@ -775,6 +775,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
     for (const ElementStyleSlot::Stamped& stamp : upSlot->Few().childTreesOf) upBound = std::max(upBound, stamp.at);
   }
   slot->upBound = upBound;
+  static const bool noUpStop = std::getenv("SOLAR_NO_UP_STOP") != nullptr;
   if (upBound > slot->matched) for (const dom::Element* child = element; const dom::Element* parentElement = Above(child); child = parentElement) {
     const ElementStyleSlot* parentSlot = SlotOf(parentElement);
     if (!parentSlot) continue;
@@ -783,6 +784,9 @@ uint64_t Engine::Ensure(dom::Element* element) {
     keyed = std::max(keyed, parentSlot->childTrees);
     others.clear();
     ask(child, others, parentSlot->Few().childTreesOf);
+    // (Nothing above this one is later than the matching: its upBound is the latest of them. Walked to the root, for each element under a class that changed, it was
+    // most of restyling a long list.)
+    if (!noUpStop && parentSlot->upBound <= slot->matched) break;
   }
   const uint32_t animations = element->VersionsInView().anim;
   // (Another style above is nothing to this one while what it takes from there is as it was.)
