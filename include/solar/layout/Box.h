@@ -210,7 +210,15 @@ struct BoxRare {
   std::unique_ptr<SubgridStore> subgridStore;
 };
 
+// What a block container's inline contents come to before they are broken into lines (the text processed, shaped and its break opportunities found), kept from the
+// sizes of its contents for its layout in the same layout: see Inline.cpp. A box that goes takes its own with it.
+extern thread_local size_t g_preparedTextLive;
+void ForgetPreparedText(const Box* box);
+
 struct Box {
+  ~Box() {
+    if (g_preparedTextLive) ForgetPreparedText(this);
+  }
   enum class Kind : uint8_t { Block, Inline, Text, LineBreak };
   Kind kind = Kind::Block;
   bool anonymous = false;

@@ -857,6 +857,84 @@ void MeasureAtom(LayoutContext& lc, Atom& a, double availableForAtomic) {
 }  // namespace
 
 // (A box laid out again has its pieces made again.)
+namespace {
+// A block container's inline contents before they are broken into lines: processed, shaped, their levels and break opportunities found. Made for the sizes of the
+// contents and kept for the layout of the container in the same layout, which is nearly always next (a flex or grid item is measured and then laid out): the text is
+// then processed, shaped and gone through for breaks once and not twice. Only for a layout: let go of when it is done, and when a box goes.
+struct Prepared {
+  std::vector<std::unique_ptr<TextData>> texts;
+  std::vector<Atom> atoms;
+  std::string all;
+  std::vector<size_t> atomStart;
+  bool bidiActive = false;
+  uint8_t paragraphLevel = 0;
+  std::vector<char> breaks;
+  size_t bytes = 0;
+};
+
+std::unique_ptr<Prepared> Prepare(LayoutContext& lc, Box& container) {
+  auto made = std::make_unique<Prepared>();
+  Collector collector(lc, container);
+  collector.Collect(container);
+  if (!collector.atoms.empty()) {
+    collector.Finish();
+    FindBreaks(collector.all, *container.style, made->breaks);
+  }
+  made->texts = std::move(collector.texts);
+  made->atoms = std::move(collector.atoms);
+  made->all = std::move(collector.all);
+  made->atomStart = std::move(collector.atomStart);
+  made->bidiActive = collector.bidiActive;
+  made->paragraphLevel = collector.paragraphLevel;
+  size_t bytes = sizeof(Prepared) + made->all.size() * 2 + made->atoms.size() * (sizeof(Atom) + sizeof(size_t));
+  for (const auto& t : made->texts) {
+    bytes += sizeof(TextData) + t->levels.size();
+    for (const Run& r : t->runs) bytes += sizeof(Run) + r.glyphs.size() * sizeof(font::Glyph);
+  }
+  made->bytes = bytes;
+  return made;
+}
+
+struct PreparedCache {
+  std::unordered_map<const Box*, std::unique_ptr<Prepared>> kept;
+  size_t bytes = 0;
+};
+thread_local PreparedCache g_prepared;
+constexpr size_t kPreparedBudget = size_t(8) << 20;  // (a few MB at most at a time: what is kept is let go of as each container is laid out)
+
+// What is kept for the container (taken: the caller has it), or null.
+std::unique_ptr<Prepared> TakePrepared(const Box& container) {
+  if (!g_preparedTextLive) return nullptr;
+  const auto found = g_prepared.kept.find(&container);
+  if (found == g_prepared.kept.end()) return nullptr;
+  std::unique_ptr<Prepared> taken = std::move(found->second);
+  g_prepared.bytes -= taken->bytes;
+  g_prepared.kept.erase(found);
+  g_preparedTextLive = g_prepared.kept.size();
+  return taken;
+}
+
+// Whether what the container's inline contents come to is the same in its sizes and its layout: not when ::first-line styles them differently in each.
+bool MayKeepPrepared(const Box& container) { return !container.R().firstLineStyle; }
+}  // namespace
+
+thread_local size_t g_preparedTextLive = 0;
+
+void ForgetPreparedText(const Box* box) {
+  const auto found = g_prepared.kept.find(box);
+  if (found == g_prepared.kept.end()) return;
+  g_prepared.bytes -= found->second->bytes;
+  g_prepared.kept.erase(found);
+  g_preparedTextLive = g_prepared.kept.size();
+}
+
+void ClearPreparedText() {
+  if (!g_preparedTextLive) return;
+  g_prepared.kept.clear();
+  g_prepared.bytes = 0;
+  g_preparedTextLive = 0;
+}
+
 static void ClearFragments(Box& box) {
   for (auto& child : box.children) {
     if (child->kind != Box::Kind::Inline && child->kind != Box::Kind::Text) continue;
@@ -919,12 +997,11 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
   container.lines.clear();
   ClearFragments(container);
   baselineOut = -1;
-  Collector collector(lc, container);
-  collector.Collect(container);
+  std::unique_ptr<Prepared> kept = MayKeepPrepared(container) ? TakePrepared(container) : nullptr;
+  if (!kept) kept = Prepare(lc, container);
+  Prepared& collector = *kept;
   if (collector.atoms.empty()) return 0;
-  collector.Finish();
-  std::vector<char> breaks;
-  FindBreaks(collector.all, *container.style, breaks);
+  const std::vector<char>& breaks = collector.breaks;
 
   // Split text atoms at break opportunities, and measure.
   std::vector<Atom> atoms;
@@ -1759,8 +1836,6 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
   }
   for (Box* f : deferredFloats) placeFloat(f);
   baselineOut = lastBaselineFromTop;
-  // The lines' boxes: floats and the like (placed by the caller).
-  for (Box* b : collector.floatsAndOthers) (void)b;
   return lineTop;
 }
 
@@ -1782,13 +1857,27 @@ void ClampToWidthLimits(const Box& b, double& mn, double& mx) {
 }  // namespace
 
 void InlineContentSizesOnce(LayoutContext& lc, Box& container, double& minContent, double& maxContent, double* firstWord) {
-  Collector collector(lc, container);
-  collector.Collect(container);
-  collector.Finish();
+  // (Kept for the layout of the container, unless this is the first line's sizes: see FirstLine.)
+  const bool mayKeep = !firstWord && MayKeepPrepared(container);
+  std::unique_ptr<Prepared> made;
+  Prepared* found = nullptr;
+  if (mayKeep && g_preparedTextLive) {
+    const auto at = g_prepared.kept.find(&container);
+    if (at != g_prepared.kept.end()) found = at->second.get();
+  }
+  if (!found) {
+    made = Prepare(lc, container);
+    found = made.get();
+  }
+  const Prepared& collector = *found;
+  if (made && mayKeep && !made->atoms.empty() && g_prepared.bytes + made->bytes <= kPreparedBudget) {
+    g_prepared.bytes += made->bytes;
+    g_prepared.kept[&container] = std::move(made);
+    g_preparedTextLive = g_prepared.kept.size();
+  }
   minContent = maxContent = 0;
   if (collector.atoms.empty()) return;
-  std::vector<char> breaks;
-  FindBreaks(collector.all, *container.style, breaks);
+  const std::vector<char>& breaks = collector.breaks;
   double line = 0, word = 0;  // the max-content line so far, the min-content unbreakable piece so far
   double hanging = 0;         // the collapsible space at the end of the line so far: it does not count when the line ends
   bool firstDone = false;

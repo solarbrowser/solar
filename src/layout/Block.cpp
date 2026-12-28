@@ -1917,6 +1917,11 @@ void PlacePositioned(LayoutContext& lc) {
 }
 
 void LayoutRoot(LayoutContext& lc) {
+  // (What was kept of inline contents is for one layout: see Inline.cpp.)
+  struct Clear {
+    Clear() { ClearPreparedText(); }
+    ~Clear() { ClearPreparedText(); }
+  } clear;
   Box& icb = *lc.tree.root;
   // The root element's writing mode is the viewport's.
   if (!icb.children.empty()) {

@@ -298,6 +298,9 @@ bool RefreshDrawn(Quanta::Context& ctx, dom::Document* document, Tree& tree, con
 Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
   if (dom::g_refreshControls && g_layoutFrozen == 0) dom::g_refreshControls(document);
   if (g_layoutFrozen > 0 && document->layoutTree && document->layoutTree->root) return document->layoutTree.get();
+  struct ClearKept {
+    ~ClearKept() { ClearPreparedText(); }  // (what was kept of inline contents is for one layout: see Inline.cpp)
+  } clearKept;
   struct Timing {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     int& depth;

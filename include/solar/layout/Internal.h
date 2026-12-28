@@ -167,6 +167,8 @@ Edges EdgesToFrame(WritingMode mode, const Edges& e);
 void AdaptToParentFrame(Box& box);
 void ConvertTree(Tree& tree);
 void ConvertSubtree(Tree& tree, Box& box);
+// Lets go of the inline contents kept for the layouts of this layout (see Box.h).
+void ClearPreparedText();
 void ConvertPlaced(Box& b, WritingMode frameMode, double fw, double fh, const Rect& rectInFrame);
 
 // Fonts of a box's style.
