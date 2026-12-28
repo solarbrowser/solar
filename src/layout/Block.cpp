@@ -8,6 +8,7 @@
 // (https://www.w3.org/TR/CSS22/visuren.html#floats) and absolute positioning (https://www.w3.org/TR/CSS22/visuren.html#absolute-positioning).
 #include <functional>
 #include <algorithm>
+#include <unordered_set>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -279,6 +280,10 @@ void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double
 namespace {
 // How deep the sizes of contents being worked out are: a box laid out for them (a box in another writing mode, whose size is its layout's) is laid out where its parent is not.
 thread_local int g_sizingDepth = 0;
+// The boxes whose contents' sizes were worked out in this layout, of those that do not keep them from one layout to the next because something in another writing mode
+// is under them: within the layout they stay what they were (what they come from, the room the page gives, does not change in it), and working them out again after the
+// box was laid out laid out what is under it to measure it, where it was placed already, and left it so.
+thread_local std::unordered_set<const Box*> g_sizedThisLayout;
 }  // namespace
 
 void ComputeContentSizes(LayoutContext& lc, Box& box) {
@@ -289,6 +294,7 @@ void ComputeContentSizes(LayoutContext& lc, Box& box) {
   } depth;
   box.minContent = box.maxContent = 0;
   const BoxStyle& s = *box.style;
+  if ((box.FeaturesBelow() & (Box::kVertical | Box::kScroller | Box::kIframe)) == Box::kVertical) g_sizedThisLayout.insert(&box);
   if (box.replaced) {
     ResolveEdges(box, 0);
     double w, h;
@@ -973,8 +979,10 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   // they are worked out from its styles and contents alone; not when they also come from how it or something under it was laid out: a scrollbar it was found to need, a box
   // in another writing mode (whose sizes come from its layout), an iframe, a replaced box or a control, contents whose first line is styled.
   static const bool noKeptSizes = std::getenv("SOLAR_NO_KEPT_SIZES") != nullptr;
-  if (noKeptSizes || (box.FeaturesBelow() & (Box::kScroller | Box::kVertical | Box::kIframe)) || box.replaced || box.formControl || s.containSizeInline || box.R().firstLineStyle)
-    box.minContent = box.maxContent = -1;
+  static const bool noLayoutSizes = std::getenv("SOLAR_NO_LAYOUT_SIZES") != nullptr;
+  const uint8_t below = box.FeaturesBelow() & (Box::kScroller | Box::kVertical | Box::kIframe);
+  const bool sizedHere = !noLayoutSizes && below == Box::kVertical && g_sizedThisLayout.count(&box);
+  if (noKeptSizes || (below && !sizedHere) || box.replaced || box.formControl || s.containSizeInline || box.R().firstLineStyle) box.minContent = box.maxContent = -1;
   const double availableWidth = Known(availOverride) ? availOverride : cbWidth;
 
   // ---- width ----
@@ -1939,8 +1947,14 @@ void PlacePositioned(LayoutContext& lc) {
 void LayoutRoot(LayoutContext& lc) {
   // (What was kept of inline contents is for one layout: see Inline.cpp.)
   struct Clear {
-    Clear() { ClearPreparedText(); }
-    ~Clear() { ClearPreparedText(); }
+    Clear() {
+      ClearPreparedText();
+      g_sizedThisLayout.clear();
+    }
+    ~Clear() {
+      ClearPreparedText();
+      g_sizedThisLayout.clear();
+    }
   } clear;
   Box& icb = *lc.tree.root;
   // The root element's writing mode is the viewport's.
