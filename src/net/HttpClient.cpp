@@ -13,10 +13,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <deque>
 #include <list>
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "solar/net/ConnectRace.h"
 #include "solar/net/Http2.h"
@@ -57,6 +59,11 @@ struct HttpClient::Impl {
   // An https connection still being made, whose protocol is not yet known: a request to the same
   // origin waits for it rather than opening a second one an HTTP/2 server has no use for.
   std::unordered_map<std::string, internal::HttpConnection*> connecting;
+  // HTTP/1.1 connections to one origin are at most kMaxConnectionsPerHost at a time, as in the other browsers: the exchanges past that wait here, by id, for one
+  // to be free or to close. (A page that asked for 300 things at once opened 300 connections, and a server that keeps a short queue of them stalled it.)
+  static constexpr size_t kMaxConnectionsPerHost = 6;
+  std::unordered_map<std::string, std::deque<uint64_t>> waitingForConnection;
+  std::unordered_set<std::string> pumpQueued;
   bool reapQueued = false;
 
   Impl(Loop& l, HttpClientOptions o)
@@ -78,6 +85,11 @@ struct HttpClient::Impl {
   void StopIdle(internal::HttpConnection* connection);
   void ScheduleReap();
   void Reap();
+  // The HTTP/1.1 connections to `key` that are open or opening and busy (an idle one is taken before a new one is made).
+  size_t BusyHttp1(const std::string& key) const;
+  // Lets exchanges that wait for a connection to `key` go on, once there is room; from the loop, never inside a connection's callbacks.
+  void SchedulePump(const std::string& key);
+  void Pump(const std::string& key);
 };
 
 namespace {
@@ -245,6 +257,9 @@ struct Exchange : Http1ResponseParser::Sink, Http2Stream {
   bool anyResponseByte = false;
   bool hopComplete = false;
   bool redirecting = false;
+  // Waiting in Impl::waitingForConnection for a connection (and whether it is to be a new one when its turn comes).
+  bool queued = false;
+  bool queuedFresh = false;
   std::optional<std::string> location;
   std::optional<HttpResponseHead> head;
   Loop::TimerId timer = 0;
@@ -259,6 +274,8 @@ struct Exchange : Http1ResponseParser::Sink, Http2Stream {
 
   void Begin();
   void StartHop(bool forceFresh);
+  // The connection for the hop's request: an HTTP/2 one, an idle one, the https one being made, or a new one, or a turn in the queue when there are as many as there may be.
+  void Connect(bool forceFresh);
   std::vector<std::pair<std::string, std::string>> RequestFields() const;
   // A cross-site navigation carries Lax cookies only if it is a safe one: a link followed, not a form sent.
   CookieRequest AsCookieRequest() const {
@@ -416,6 +433,7 @@ void HttpConnection::OnRaceWon(Connection* winner) {
 void HttpConnection::OnRaceFailed(const std::string& message) {
   dead = true;
   impl.StopConnecting(this);
+  impl.SchedulePump(key);
   std::vector<Exchange*> affected = std::move(users);
   users.clear();
   for (Exchange* user : affected) user->OnConnectionClosed(0, message);
@@ -433,6 +451,7 @@ void HttpConnection::OnConnected() {
       return;
     }
     impl.h2[key].push_back(this);
+    impl.SchedulePump(key);  // (what waited for a connection to this origin takes a stream of this one)
   }
 
   std::vector<Exchange*> waiting = users;
@@ -481,6 +500,7 @@ void HttpConnection::OnClosed(int error) {
   connection = nullptr;
 
   dead = true;
+  impl.SchedulePump(key);
   if (idleTimer != 0) {
     impl.loop.CancelTimer(idleTimer);
     idleTimer = 0;
@@ -683,7 +703,11 @@ void Exchange::StartHop(bool forceFresh) {
   requestTime = impl.cache->Now();
   parser = std::make_unique<Http1ResponseParser>(*this, method == "HEAD");
   request = BuildRequest();
+  Connect(forceFresh);
+}
 
+void Exchange::Connect(bool forceFresh) {
+  if (queued) return;  // (a restart while it waits for its turn: it waits on)
   const bool secure = current.scheme == "https";
   const uint16_t port = current.port.value_or(secure ? 443 : 80);
   std::shared_ptr<TlsContext> context;
@@ -716,6 +740,18 @@ void Exchange::StartHop(bool forceFresh) {
         return;
       }
     }
+  }
+
+  if (impl.BusyHttp1(key) >= HttpClient::Impl::kMaxConnectionsPerHost) {
+    queued = true;
+    queuedFresh = forceFresh;
+    // (No byte is to be expected while it waits: the stall is counted from when it is sent.)
+    if (stallTimer != 0) {
+      impl.loop.CancelTimer(stallTimer);
+      stallTimer = 0;
+    }
+    impl.waitingForConnection[key].push_back(id);
+    return;
   }
 
   auto fresh = std::make_unique<HttpConnection>(impl);
@@ -1084,6 +1120,44 @@ internal::HttpConnection* HttpClient::Impl::TakeIdle(const std::string& key) {
 void HttpClient::Impl::Release(internal::HttpConnection* connection) {
   idle[connection->key].push_back(connection);
   StartIdle(connection);
+  SchedulePump(connection->key);
+}
+
+size_t HttpClient::Impl::BusyHttp1(const std::string& key) const {
+  size_t busy = 0;
+  for (const auto& connection : connections) {
+    if (connection->key == key && !connection->dead && !connection->h2 && !connection->idle) ++busy;
+  }
+  return busy;
+}
+
+void HttpClient::Impl::SchedulePump(const std::string& key) {
+  const auto waiting = waitingForConnection.find(key);
+  if (waiting == waitingForConnection.end() || waiting->second.empty() || !pumpQueued.insert(key).second) return;
+  loop.PostDelayed(std::chrono::milliseconds(0), [this, key] { Pump(key); });
+}
+
+void HttpClient::Impl::Pump(const std::string& key) {
+  pumpQueued.erase(key);
+  auto waiting = waitingForConnection.find(key);
+  while (waiting != waitingForConnection.end() && !waiting->second.empty()) {
+    const auto found = exchanges.find(waiting->second.front());
+    internal::Exchange* exchange = found == exchanges.end() ? nullptr : found->second.get();
+    if (!exchange || exchange->finished || !exchange->queued) {
+      waiting->second.pop_front();
+      continue;
+    }
+    // Its turn: there is room for one more, or an idle or HTTP/2 connection it can take.
+    const bool reuse = !exchange->queuedFresh && ((idle.count(key) && !idle[key].empty()) || (h2.count(key) && !h2[key].empty()));
+    if (!reuse && BusyHttp1(key) >= kMaxConnectionsPerHost) break;
+    waiting->second.pop_front();
+    exchange->queued = false;
+    exchange->ArmStall();
+    exchange->Connect(exchange->queuedFresh);
+    waiting = waitingForConnection.find(key);  // (Connect may have waited again, and changed the map)
+    if (exchange->queued) break;
+  }
+  if (waiting != waitingForConnection.end() && waiting->second.empty()) waitingForConnection.erase(waiting);
 }
 
 void HttpClient::Impl::StartIdle(internal::HttpConnection* connection) {
