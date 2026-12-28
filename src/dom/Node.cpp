@@ -206,7 +206,10 @@ void LetGoOfGoneAttributes(Element* element) {
 
 }  // namespace
 
+void (*g_elementGoneHook)(Element*) = nullptr;
+
 Element::~Element() {
+  if (layoutHiddenKept && g_elementGoneHook) g_elementGoneHook(this);
   for (Attr* attribute : attributes) delete attribute;
   if (lists) {
     for (Attr* attribute : lists->attributesGone) delete attribute;

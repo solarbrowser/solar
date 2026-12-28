@@ -20,6 +20,7 @@
 #include <array>
 
 #include "solar/css/Selectors.h"
+#include <mutex>
 #include "solar/css/Style.h"
 #include "solar/css/Syntax.h"
 #include "solar/css/Tokenizer.h"
@@ -40,6 +41,143 @@ bool SameBoxStyle(const BoxStyle& a, const BoxStyle& b) {
     return false;
   }
   return !a.physicalStyle || SameBoxStyle(*a.physicalStyle, *b.physicalStyle);
+}
+
+// The boxes of elements that came to have none (display: none), kept for a while: an element shown again whose boxes would be made the same is given them back, with how
+// they were laid out (a list made compact and then shown whole again laid out every paragraph of it again; the boxes it had were laid out at the same width).
+// Kept for a few layouts, and no more than so many boxes; let go of as the element goes (whatever thread frees it: it is only noted then, and they go at the next look).
+struct HiddenKept {
+  std::unique_ptr<Box> box;
+  uint64_t at = 0;
+  size_t count = 0;
+  uint64_t styleVersion = 0;  // of the styles as a whole (fonts, sheets) when it was kept: what layout is made from is more than what the boxes hold
+};
+struct HiddenStash {
+  std::unordered_map<const dom::Element*, HiddenKept> kept;
+  size_t boxes = 0;
+  uint64_t clock = 0;
+  std::mutex goneLock;
+  std::vector<const dom::Element*> gone;
+};
+HiddenStash& Hidden() {
+  static HiddenStash& stash = *new HiddenStash();  // (never destroyed: elements go after it at exit)
+  return stash;
+}
+constexpr uint64_t kHiddenLayouts = 16;  // how many layouts the boxes of a hidden element are kept for
+constexpr size_t kHiddenBoxes = 1u << 16;  // and the most boxes kept
+bool HiddenOff() {
+  static const bool off = std::getenv("SOLAR_NO_HIDDEN_BOXES") != nullptr;
+  return off;
+}
+size_t CountBoxes(const Box& box) {
+  size_t n = 1;
+  for (const auto& c : box.children) if (c) n += CountBoxes(*c);
+  return n;
+}
+void HiddenDrop(HiddenStash& stash, std::unordered_map<const dom::Element*, HiddenKept>::iterator it) {
+  stash.boxes -= it->second.count;
+  const_cast<dom::Element*>(it->first)->layoutHiddenKept = false;
+  stash.kept.erase(it);
+}
+// (The elements that went since the last look: before anything is looked up, for another element may be at the address of one of them.)
+void HiddenSweepGone(HiddenStash& stash) {
+  std::vector<const dom::Element*> gone;
+  {
+    std::lock_guard<std::mutex> lock(stash.goneLock);
+    gone.swap(stash.gone);
+  }
+  for (const dom::Element* e : gone) {
+    const auto it = stash.kept.find(e);
+    if (it == stash.kept.end()) continue;
+    stash.boxes -= it->second.count;
+    stash.kept.erase(it);  // (the element is gone: its flag with it)
+  }
+}
+void HiddenElementGone(dom::Element* element) {
+  HiddenStash& stash = Hidden();
+  std::lock_guard<std::mutex> lock(stash.goneLock);
+  stash.gone.push_back(element);
+}
+// At the start of a build: what was kept too long, or past the most, goes.
+void HiddenTick() {
+  HiddenStash& stash = Hidden();
+  ++stash.clock;
+  HiddenSweepGone(stash);
+  if (stash.kept.empty()) return;
+  for (auto it = stash.kept.begin(); it != stash.kept.end();) {
+    const auto next = std::next(it);
+    if (it->second.at + kHiddenLayouts < stash.clock) HiddenDrop(stash, it);
+    it = next;
+  }
+  while (stash.boxes > kHiddenBoxes && !stash.kept.empty()) {
+    auto oldest = stash.kept.begin();
+    for (auto it = stash.kept.begin(); it != stash.kept.end(); ++it) if (it->second.at < oldest->second.at) oldest = it;
+    HiddenDrop(stash, oldest);
+  }
+}
+// Whether the boxes kept are the ones made now but for how they were laid out (and the style objects, which are taken from those made): the same kinds of boxes for the
+// same nodes, with the same styles and texts, nothing in them taken from where they are in the document. Nor anything replaced or a control (what they show can come
+// to be another with nothing of the document changing), nor anything in another writing mode.
+// Whether layout comes to the same from both (as Grafting asks): only the colors may differ.
+bool SameButColors(const BoxStyle& a, const BoxStyle& b) {
+  if (&a == &b) return true;
+  BoxStyle other = b;
+  other.color = a.color;
+  other.backgroundColor = a.backgroundColor;
+  if (FirstDifference(a, other) || !a.physicalStyle != !b.physicalStyle) return false;
+  return !a.physicalStyle || SameButColors(*a.physicalStyle, *b.physicalStyle);
+}
+bool SameMade(Box& kept, const Box& made) {
+  if (kept.kind != made.kind || kept.anonymous != made.anonymous || kept.inlineLevel != made.inlineLevel || kept.replaced || made.replaced || kept.formControl || made.formControl ||
+      kept.outsideMarker != made.outsideMarker || kept.hasInlineContent != made.hasInlineContent || kept.node != made.node || kept.pseudo != made.pseudo || !kept.style || !made.style ||
+      kept.children.size() != made.children.size() || kept.volatileSubtree || made.volatileSubtree || kept.forceBfc != made.forceBfc)
+    return false;
+  if (kept.style != made.style && !SameButColors(*kept.style, *made.style)) return false;  // (the styles are taken from those made: only layout's must be the same)
+  if (made.style->writingMode != WritingMode::HorizontalTb || made.style->IsMulticol()) return false;
+  if (kept.kind == Box::Kind::Text && kept.text != made.text) return false;  // (what is processed of it is layout's, from the text and the style)
+  const BoxRare& a = kept.R();
+  const BoxRare& b = made.R();
+  if (a.textOffset != b.textOffset || a.attrWidth != b.attrWidth || a.attrHeight != b.attrHeight || a.listValue != 0 || b.listValue != 0 || a.rubyRole != b.rubyRole ||
+      a.firstLineStyle || b.firstLineStyle || a.anchoredStyle || b.anchoredStyle || !a.firstLineEdits.empty() || !b.firstLineEdits.empty() || a.gridLines || b.gridLines)
+    return false;
+  for (size_t i = 0; i < made.children.size(); ++i) {
+    if (!kept.children[i] || !made.children[i] || !SameMade(*kept.children[i], *made.children[i])) return false;
+  }
+  return true;
+}
+// Keeps the box of an element that has none now.
+void HiddenKeep(dom::Element* hidden, std::unique_ptr<Box> box) {
+  HiddenStash& stash = Hidden();
+  if (!dom::g_elementGoneHook) dom::g_elementGoneHook = HiddenElementGone;
+  HiddenSweepGone(stash);
+  if (const auto was = stash.kept.find(hidden); was != stash.kept.end()) HiddenDrop(stash, was);
+  HiddenKept& kept = stash.kept[hidden];
+  kept.box = std::move(box);
+  kept.box->parent = nullptr;
+  kept.at = stash.clock;
+  kept.count = CountBoxes(*kept.box);
+  kept.styleVersion = css::StyleVersion();
+  stash.boxes += kept.count;
+  hidden->layoutHiddenKept = true;
+}
+// The box kept for an element shown again, taken out of the stash (null if there is none, or the styles as a whole changed since).
+std::unique_ptr<Box> HiddenTake(dom::Element* element) {
+  HiddenStash& stash = Hidden();
+  HiddenSweepGone(stash);
+  const auto found = stash.kept.find(element);
+  if (found == stash.kept.end()) {
+    element->layoutHiddenKept = false;
+    return nullptr;
+  }
+  std::unique_ptr<Box> kept = found->second.box && found->second.styleVersion == css::StyleVersion() ? std::move(found->second.box) : nullptr;
+  HiddenDrop(stash, found);
+  return kept;
+}
+
+// The styles of the boxes made, given to the boxes kept (the same in every member: the objects of now).
+void TakeStyles(Box& kept, const Box& made) {
+  kept.style = made.style;
+  for (size_t i = 0; i < made.children.size(); ++i) TakeStyles(*kept.children[i], *made.children[i]);
 }
 
 // A style that is the same as one that is held already is that one. Styles are made again whenever the document changes (the cache of SharedBoxStyle is let go then), and a
@@ -1004,6 +1142,7 @@ class Builder {
       std::unique_ptr<Box> box;
     };
     std::vector<Inserted> inserted;  // the boxes made for elements that had none, to be put among their parents' children
+    std::vector<Box*> shownAgain;  // of those, the boxes kept from before they had none (see HiddenStash): every box of them is told to the painter as another
     const dom::Element* countFor = nullptr;  // the element whose children with boxes are being counted, and where
     size_t* counted = nullptr;
   };
@@ -1175,7 +1314,21 @@ class Builder {
                                 scratch.children.empty() ? -1 : (int)MadeApart(*scratch.children[0]));
         return false;
       }
-      plan.inserted.push_back({container, e, std::move(scratch.children[0])});
+      std::unique_ptr<Box> made = std::move(scratch.children[0]);
+      if (e->layoutHiddenKept && !HiddenOff()) {
+        if (std::unique_ptr<Box> kept = HiddenTake(e)) {
+          if (SameMade(*kept, *made)) {
+            if (std::getenv("SOLAR_HIDDEN_DEBUG")) std::fprintf(stderr, "hidden boxes given back <%s> (restyle)\n", e->localName.c_str());
+            TakeStyles(*kept, *made);
+            lc_.tree.detached.push_back(std::move(made));
+            made = std::move(kept);
+            plan.shownAgain.push_back(made.get());
+          } else {
+            lc_.tree.detached.push_back(std::move(kept));
+          }
+        }
+      }
+      plan.inserted.push_back({container, e, std::move(made)});
     }
     return true;
   }
@@ -1304,7 +1457,14 @@ class Builder {
       Forget(*box);
       for (auto it = container->children.begin(); it != container->children.end(); ++it) {
         if (it->get() != box) continue;
-        lc_.tree.detached.push_back(std::move(*it));
+        dom::Element* hidden = box->element();
+        if (!HiddenOff() && hidden && !(box->FeaturesBelow() & Box::kVertical)) {
+          // (Kept for a while, and a copy of nothing: what the tree before held of it, which the painter may still read, stays good while it is kept. A box let go of
+          // later is no longer in any tree.)
+          HiddenKeep(hidden, std::move(*it));
+        } else {
+          lc_.tree.detached.push_back(std::move(*it));
+        }
         container->children.erase(it);
         break;
       }
@@ -1324,6 +1484,21 @@ class Builder {
       container->children.insert(container->children.begin() + static_cast<std::ptrdiff_t>(at), std::move(in.box));
       Remember(*added);
       plan.relaid.push_back(container);
+    }
+    // (What the painter worked out of a box kept is of a tree before the one before: it is worked out again. Its parents are set as the boxes are put in.)
+    for (Box* box : plan.shownAgain) {
+      const auto walk = [&](auto&& self, Box& b) -> void {
+        for (auto& c : b.children) {
+          c->parent = &b;
+          self(self, *c);
+        }
+        b.ForgetFeatures();
+        if (lc_.tree.paintFrom) {
+          lc_.tree.paintTouched.push_back(&b);
+          lc_.tree.geometryTouched.push_back(&b);
+        }
+      };
+      walk(walk, *box);
     }
     // (What layout kept of how it laid out a box restyled for layout, and of every box above it up to this one, is of no use now: the ways it was laid out, and how a box out of
     // the flow was placed, which was kept for a box under which nothing changed.)
@@ -1640,7 +1815,21 @@ class Builder {
     // (The boxes under an element are made again when what they are made from changed, not for its padding or its size: they are laid out in what is asked of them.)
     dirtyBelow_ = dirtyBelow_ || (styleChanged && structureChanged);
     langBelow_ = langBelow_ || attrChanged;
-    if (style->display == Display::None) return;
+    if (style->display == Display::None) {
+      // (The box it had, kept for a while: see HiddenStash.)
+      if (canReuse_ && !HiddenOff()) {
+        const auto found = lc_.tree.boxesOf.find(element);
+        if (found != lc_.tree.boxesOf.end() && found->second.size() == 1) {
+          Box* old = found->second[0];
+          if (old->node == element && old->parent && old->kind == Box::Kind::Block && !old->anonymous && !old->volatileSubtree && old->pseudo.empty() &&
+              !old->style->IsOutOfFlow() && !(old->FeaturesBelow() & Box::kVertical)) {
+            Forget(*old);
+            if (std::unique_ptr<Box> taken = TakeBox(old)) HiddenKeep(element, std::move(taken));
+          }
+        }
+      }
+      return;
+    }
     // Whether the box of the element depends on more than the DOM nodes under it: a shadow host and a slot are made of other trees, and what is in a shadow tree or
     // slotted is where it is by the flat tree. Their boxes are made again each time, and so are those above them (volatileSubtree).
     bool flat = false;
@@ -2313,10 +2502,15 @@ class Builder {
 };
 
 // The boxes of the final tree, but those taken over whole from the tree before (the registry has them).
+void ShowAgain(Tree& tree, Box& parent, std::unique_ptr<Box>& slot);
+
 void Collect(Tree& tree, Box& box, uint64_t serial) {
   if (box.reusedIn == static_cast<uint32_t>(serial)) return;
   if (box.node && box.parent) tree.boxesOf[box.node].push_back(&box);
-  for (auto& c : box.children) Collect(tree, *c, serial);
+  for (auto& c : box.children) {
+    if (c && c->node && c->node->IsElement() && static_cast<dom::Element*>(c->node)->layoutHiddenKept && c->reusedIn != static_cast<uint32_t>(serial)) ShowAgain(tree, box, c);
+    Collect(tree, *c, serial);
+  }
 }
 
 // What is left of the tree before are the boxes that were not kept: out of the registry.
@@ -2366,7 +2560,28 @@ class Grafting {
 
   size_t kept = 0;
 
+  // (For a box kept from before its element had none: see ShowAgain.)
+  bool Matches(const Box& made, const Box& before) { return MayStandAloneShown(made, before) && SameBelow(made) && Same(made, before, true); }
+  static void Dress(Box& box, const Box& made) {
+    box.style = made.style;
+    box.selectorBuilt = made.selectorBuilt;
+    for (size_t i = 0; i < box.children.size(); ++i) Dress(*box.children[i], *made.children[i]);
+  }
+
  private:
+  // (Nothing under the element shown again changed: its own subtree version counts its attributes as well, which the boxes under it are compared without.)
+  static bool SameBelow(const Box& made) {
+    for (const auto& c : made.children) {
+      if (!c) return false;
+      if (c->element() && !c->sameDom) return false;
+      if (!c->element() && !SameBelow(*c)) return false;
+    }
+    return true;
+  }
+  static bool MayStandAloneShown(const Box& made, const Box& before) {
+    const dom::Element* element = made.element();
+    return element && !element->IsHtml("html") && !element->IsHtml("body") && !made.IsOutOfFlow() && !before.IsOutOfFlow() && !(before.FeaturesBelow() & Box::kVertical);
+  }
   static bool Counterparts(const Box& a, const Box& b) { return a.node == b.node && a.kind == b.kind && a.anonymous == b.anonymous && a.pseudo == b.pseudo; }
 
   // What TakeOld asks of a box that is taken over on its own.
@@ -2380,8 +2595,11 @@ class Grafting {
     }
   }
 
-  bool Same(const Box& made, const Box& before) {
-    if (!Counterparts(made, before) || (made.element() && !made.sameDom) || made.reusedIn == static_cast<uint32_t>(serial_)) return false;
+  // (shown: the box of an element shown again, whose own attributes may have changed — its class, which hid it — but nothing under it: what of its attributes the box
+  // is made from is in what is compared, the style and the rare fields, for one that is neither replaced nor a control.)
+  bool Same(const Box& made, const Box& before, bool shown = false) {
+    const bool own = shown && !made.replaced && !made.formControl && !before.replaced && !before.formControl;
+    if (!Counterparts(made, before) || (made.element() && !made.sameDom && !own) || made.reusedIn == static_cast<uint32_t>(serial_)) return false;
     // (A box that depends on more than its nodes — a counter, what a replaced element holds — is compared like any other: the one that was made anew was made with those there are now.)
     if (made.R().firstLineStyle || before.R().firstLineStyle || !before.R().firstLineEdits.empty() || before.R().anchoredStyle) return false;
     if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.R().textOffset != before.R().textOffset || made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole ||
@@ -2411,19 +2629,42 @@ class Grafting {
     return same;
   }
 
-  static void Dress(Box& box, const Box& made) {
-    box.style = made.style;
-    box.selectorBuilt = made.selectorBuilt;
-    for (size_t i = 0; i < box.children.size(); ++i) Dress(*box.children[i], *made.children[i]);
-  }
-
   const uint64_t serial_;
   std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> styles_;
 };
 
+// An element shown again whose box was made anew: the one it had before it had none, if that is the one made in everything layout is made from (as Grafting asks of
+// a box of the tree before), with what layout made of it and the new styles. What the painter worked out of it is of a tree before the one before: worked out again.
+void ShowAgain(Tree& tree, Box& parent, std::unique_ptr<Box>& slot) {
+  dom::Element* element = static_cast<dom::Element*>(slot->node);
+  std::unique_ptr<Box> kept = HiddenTake(element);
+  if (!kept) return;
+  Box& made = *slot;
+  Grafting grafting(~uint64_t{0});  // (a serial no box was taken over in)
+  if (made.kind != Box::Kind::Block || made.anonymous || made.style->IsOutOfFlow() || made.style->writingMode != WritingMode::HorizontalTb || !grafting.Matches(made, *kept)) {
+    tree.detached.push_back(std::move(kept));
+    return;
+  }
+  if (std::getenv("SOLAR_HIDDEN_DEBUG")) std::fprintf(stderr, "hidden boxes given back <%s>\n", element->localName.c_str());
+  Grafting::Dress(*kept, made);
+  const auto walk = [&](auto&& self, Box& b, Box* up) -> void {
+    b.parent = up;
+    b.ForgetFeatures();
+    if (tree.paintFrom) {
+      tree.paintTouched.push_back(&b);
+      tree.geometryTouched.push_back(&b);
+    }
+    for (auto& c : b.children) self(self, *c, &b);
+  };
+  walk(walk, *kept, &parent);
+  tree.detached.push_back(std::move(slot));
+  slot = std::move(kept);
+}
+
 }  // namespace
 
 bool BuildTree(LayoutContext& lc, dom::Document* document, Tree* previous) {
+  HiddenTick();
   css::StyleBatch batch(document);
   Builder builder(lc, previous);
   builder.Build(document);

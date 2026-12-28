@@ -455,8 +455,9 @@ struct Element : Node {
   signed char contentVisibilityReported = -1;  // the state a contentvisibilityautostatechange event last told: 0 not skipped, 1 skipped, -1 none yet
   bool contentVisible = false;  // content-visibility: auto: its contents are relevant to the user (on screen, focused...), so they are not skipped
   bool scrollbarSeen[2] = {false, false};  // the scrollbars the last layout gave it: kept while container queries are settled, so they do not flicker
-  bool layoutMemoStrictFresh = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
-  bool layoutMemoStrict = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
+  bool layoutMemoStrictFresh : 1 = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
+  bool layoutHiddenKept : 1 = false;  // layout keeps the boxes it had before it came to have none (display: none), for a while: they are let go of when it goes (see g_elementGoneHook)
+  bool layoutMemoStrict : 1 = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
   Name namespaceUri;  // empty: none
   Name prefix;        // empty: none
   Name localName;
@@ -824,6 +825,8 @@ extern bool (*g_stateIsLocalHook)(Document* document, Element* element);
 extern bool (*g_beingRenderedHook)(Element* element);
 // Called with a node that was taken out of its tree.
 extern void (*g_nodeRemovedHook)(Node* node);
+// Called as an element whose layoutHiddenKept is set goes (on whatever thread frees it).
+extern void (*g_elementGoneHook)(Element* element);
 // The document base URL, which the html module works out (a base element, a frame's parent): the address by default.
 std::string DocumentBaseUri(const Document* document);
 void SetDocumentBaseUriProvider(std::string (*provider)(const Document*));
