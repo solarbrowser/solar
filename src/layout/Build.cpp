@@ -948,8 +948,22 @@ class Builder {
       const Box* holder = old->parent;
       while (holder && holder->anonymous && holder->parent) holder = holder->parent;
       if (!holder || holder->node != dom::ParentOf(element)) return Lost(7, element);
+      // Nor one made among the children of another kind of box: a flex or grid container makes its children blocks (and so a box of its own formatting context), a table
+      // and a ruby put theirs in boxes of their own; the box taken over would stay what its parent before made it (an inline-flex box that was an item, put in a line now).
+      if (ChildrenKind(*holder) != ChildrenKind(parent)) return Lost(9, element);
     }
     return old;
+  }
+
+  // What a box does to the boxes made among its children (see Normalize): 1 a flex or grid container's items, 2 a table's, 3 a ruby's, 0 nothing.
+  static int ChildrenKind(const Box& box) {
+    if (box.kind != Box::Kind::Block || box.replaced || !box.style) return 0;
+    switch (box.style->display) {
+      case Display::Flex: case Display::InlineFlex: case Display::Grid: case Display::InlineGrid: return 1;
+      case Display::Table: case Display::InlineTable: return 2;
+      case Display::Ruby: return 3;
+      default: return 0;
+    }
   }
 
   std::unique_ptr<Box>* SlotOf(Box* old) {
