@@ -217,7 +217,7 @@ void Element::KeepCommittedAttributes() {
   if (!CommittedAttributes() && committedOnce) MakeLists().committedAttributes = std::make_unique<std::vector<Attr*>>(attributes);
 }
 
-void MarkPending(Node* node, uint8_t kinds) {
+void MarkPendingSlow(Node* node, uint8_t kinds) {
   if (!node) return;
   if (!node->pendingMask) {
     std::vector<Node*>& list = DirtyLinks();

@@ -9,6 +9,7 @@
 #include "solar/dom/CustomElements.h"
 #include "solar/dom/Mutation.h"
 
+#include <unordered_set>
 #include <unordered_map>
 #include <algorithm>
 #include <cstdlib>
@@ -954,7 +955,29 @@ void TreeBuilder::InBody(Token& token) {
   }
 
   const std::string& name = token.name;
+  // (The names that the steps below look for, so that one that none of them is for goes straight to what is done with any other: each tag of a page went
+  // through the whole list of them, compared one by one. Taken from the conditions below: a name added to one of them is added here too.)
+  static const bool comparingAll = std::getenv("SOLAR_INBODY_COMPARE_ALL") != nullptr;
+  static const std::unordered_set<std::string_view> startNames = {
+      // (the formatting ones: IsFormatting)
+      "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+      "a", "address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup",
+      "dd", "details", "dialog", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4",
+      "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "image", "img", "input", "keygen", "li", "link", "listing", "main", "marquee", "math", "menu",
+      "meta", "nav", "nobr", "noembed", "noframes", "noscript", "object", "ol", "optgroup", "option", "p", "param", "plaintext", "pre", "rb", "rp", "rt", "rtc",
+      "script", "search", "section", "select", "source", "style", "summary", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title",
+      "tr", "track", "ul", "wbr", "xmp"};
+  static const std::unordered_set<std::string_view> endNames = {
+      "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+      "address", "applet", "article", "aside", "blockquote", "body", "br", "button", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset",
+      "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "html", "li", "listing", "main", "marquee", "menu", "nav",
+      "object", "ol", "p", "pre", "sarcasm", "search", "section", "select", "summary", "template", "ul"};
   if (token.type == Token::Type::StartTag) {
+    if (!comparingAll && !startNames.count(name)) {
+      ReconstructFormatting();
+      InsertHtmlElement(token);
+      return;
+    }
     if (name == "html") {
       if (HasTemplateInStack()) return;
       AddMissingAttributes(open_[0], token);
@@ -1240,6 +1263,10 @@ void TreeBuilder::InBody(Token& token) {
   }
 
   // End tags.
+  if (!comparingAll && !endNames.count(name)) {
+    InBodyAnyOtherEndTag(token);
+    return;
+  }
   if (name == "template") {
     InHead(token);
     return;

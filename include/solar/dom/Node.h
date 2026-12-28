@@ -268,7 +268,15 @@ struct ControlState {
   double fraction = 0;  // a range: where the thumb is, from 0 to 1
 };
 // Notes that the node changed in the way, to be committed. Called BEFORE the change of links or of the slot it is assigned to: it keeps what the node has as the committed ones.
-void MarkPending(Node* node, uint8_t kinds);
+void MarkPendingSlow(Node* node, uint8_t kinds);
+// (The node that is in the list already, and keeps what it had of its links or needs none kept, is only given the kinds: most are, and the call was most of it.)
+inline void MarkPending(Node* node, uint8_t kinds) {
+  if (node && node->pendingMask && (!(kinds & (kPendingLinks | kPendingShadow)) || !node->committedOnce || node->committedLinks)) {
+    node->pendingMask |= kinds;
+    return;
+  }
+  MarkPendingSlow(node, kinds);
+}
 // The elements that have been destroyed since style last looked: it keeps what it worked out by the address of an element, and drops it for these (an element dies when the collector finds it
 // unreachable, which is not when it left the tree). Taken by style at a point where nothing holds a reference into what it keeps.
 std::vector<Element*>& DeadElements();
