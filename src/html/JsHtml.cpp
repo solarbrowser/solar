@@ -2342,7 +2342,11 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
   // go by their addresses, so none of these names is one of them.)
   static const bool hidden = [] {
     for (const char* name : {"animations.js", "events.js", "fontloading.js", "forms.js", "handlers.js", "layout.js", "lazy.js", "link", "page", "platform.js", "reflect.js", "resize", "streams.js",
-                             "stubs.js", "typedom-geometry.js", "typedom-lazy.js", "typedom.js", "web-api.js", "web-api-lazy.js", "window.js", "worker-scope.js", "xhr.js"}) {
+                             "stubs.js", "typedom-geometry.js", "typedom-lazy.js", "typedom.js", "web-api.js", "web-api-lazy.js", "window.js", "worker-scope.js", "xhr.js",
+                             // (and the pieces the bindings of the lower layers run in each realm, which are kept compiled as these are)
+                             "custom-elements.js", "node-constants.js", "dom-constants.js", "fetch-iterators.js", "encoding.js", "url-iterators.js", "css-namespace.js",
+                             "css-iterators.js", "css-functions.js", "css-adopted-sheets.js", "css-escape.js", "xhr-lazy.js", "fontloading-lazy.js", "web-api-natives.js", "web-api-end.js",
+                             "web-api-helpers.js", "hide-globals.js"}) {
       qe::HideFromStackTraces(name);
     }
     return true;
@@ -2421,7 +2425,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     if constexpr (std::is_same_v<Host, qe::Realm>) {
       if (!eagerXhr) {
         if (std::string& kept = LazySources()["xhr"]; kept.empty()) kept = xhr;
-        host.Evaluate(kXhrLazySpec, "lazy.js");
+        EvaluateBuiltin(host, kXhrLazySpec, "xhr-lazy.js");
         waits = true;
       }
     }
@@ -2464,7 +2468,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     if constexpr (std::is_same_v<Host, qe::Realm>) {
       if (!eager) {
         if (std::string& kept = LazySources()["fontloading"]; kept.empty()) kept = fontLoading;
-        host.Evaluate(kFontLoadingLazySpec, "lazy.js");
+        EvaluateBuiltin(host, kFontLoadingLazySpec, "fontloading-lazy.js");
         waits = true;
       }
     }
@@ -2495,7 +2499,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
         std::string ask = "__solarNoteNatives(";
         for (const NeedsNative& needs : kNeedsNative) ask += std::string(&needs == kNeedsNative ? "" : ", ") + "typeof globalThis." + needs.native + " === \"function\"";
         ask += "); delete globalThis.__solarNoteNatives;";
-        host.Evaluate(ask, "web-api.js");
+        EvaluateBuiltin(host, ask, "web-api-natives.js");
       }
       const auto nativeMissing = [&](std::string_view file) {
         for (size_t i = 0; i < std::size(kNeedsNative); ++i) {
@@ -2551,9 +2555,9 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     const auto webApiResult = EvaluateBuiltin(host, webapi::Script(), "web-api.js");
     if (!webApiResult.ok) std::fprintf(stderr, "web-api.js: %s\n", webApiResult.error.c_str());
   }
-  host.Evaluate("delete globalThis.__solarLazy; delete globalThis.__solarLazyAt;", "web-api.js");
-  host.Evaluate("delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper; globalThis.__solarTakePaintTools?.(); delete globalThis.__solarTakePaintTools;", "web-api.js");  // (each of the program's scripts has taken it by now)
-  host.Evaluate(kHideEngineGlobalsScript, "web-api.js");
+  EvaluateBuiltin(host, "delete globalThis.__solarLazy; delete globalThis.__solarLazyAt;", "web-api-end.js");
+  EvaluateBuiltin(host, "delete globalThis.__solarMarkTrusted; delete globalThis.__solarSetHelper; globalThis.__solarTakePaintTools?.(); delete globalThis.__solarTakePaintTools;", "web-api-helpers.js");  // (each of the program's scripts has taken it by now)
+  EvaluateBuiltin(host, kHideEngineGlobalsScript, "hide-globals.js");
 }
 
 const char* const kHideEngineGlobalsScript = R"JS((() => {

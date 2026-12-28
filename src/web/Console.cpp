@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/web/BuiltinScripts.h"
 #include "solar/web/Console.h"
 
 #include <algorithm>
@@ -755,7 +756,7 @@ void Install(Host& host, ConsoleSink* sink) {
   hidden.enumerable = false;
   qe::DefineProperty(ctx, qe::FromObject(ctx.get_global_object()), "console", hidden);
   // Its prototype is an empty object, which has Object.prototype, as the standard has it for compatibility.
-  host.Evaluate("Object.setPrototypeOf(console, Object.create(Object.prototype)); Object.defineProperty(console, Symbol.toStringTag, { value: 'console', configurable: true });", "console.js");
+  EvaluateBuiltinScript(host, "Object.setPrototypeOf(console, Object.create(Object.prototype)); Object.defineProperty(console, Symbol.toStringTag, { value: 'console', configurable: true });", "console.js");
 }
 
 }  // namespace

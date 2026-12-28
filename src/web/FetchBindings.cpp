@@ -32,7 +32,7 @@ void Install(Host& host) {
   DefineSyncFetch(host.GetContext());
   // Web IDL makes @@iterator the same function object as entries, and the embedding surface has no
   // symbol-keyed definitions, so it is installed from script.
-  host.Evaluate("Headers.prototype[Symbol.iterator] = Headers.prototype.entries; FormData.prototype[Symbol.iterator] = FormData.prototype.entries; Object.setPrototypeOf(File, Blob);");
+  EvaluateBuiltinScript(host, "Headers.prototype[Symbol.iterator] = Headers.prototype.entries; FormData.prototype[Symbol.iterator] = FormData.prototype.entries; Object.setPrototypeOf(File, Blob);", "fetch-iterators.js");
 
   DefineBodyStreamFunctions(host.GetContext());
   // The streams are a script, run here, after the classes it uses (AbortController among them) exist.
@@ -43,7 +43,7 @@ void Install(Host& host) {
 
   // encodeInto returns a dictionary, a plain object, which a native cannot make; the native does the
   // work and this puts its answer in the shape the standard gives.
-  host.Evaluate(R"JS(
+  EvaluateBuiltinScript(host, R"JS(
     (function () {
       const native = __solarEncodeInto;
       delete globalThis.__solarEncodeInto;
@@ -57,7 +57,7 @@ void Install(Host& host) {
       } }).encodeInto;
       Object.defineProperty(TextEncoder.prototype, "encodeInto", { value: encodeInto, writable: true, enumerable: true, configurable: true });
     })();
-  )JS");
+  )JS", "encoding.js");
 
 }
 

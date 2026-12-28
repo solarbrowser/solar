@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/web/BuiltinScripts.h"
 #include "solar/web/UrlBindings.h"
 
 #include "solar/web/UrlBindingsInternal.h"
@@ -29,7 +30,7 @@ void Install(Host& host) {
 
   // Web IDL makes @@iterator the same function object as entries, and the embedding surface
   // has no symbol-keyed definitions, so it is installed from script.
-  host.Evaluate("URLSearchParams.prototype[Symbol.iterator] = URLSearchParams.prototype.entries;");
+  EvaluateBuiltinScript(host, "URLSearchParams.prototype[Symbol.iterator] = URLSearchParams.prototype.entries;", "url-iterators.js");
 }
 
 }  // namespace
