@@ -155,7 +155,8 @@ void Settle(dom::Element* element) {
   WriteLook(element, look.pseudo, look.params, look.data->hashes, look.data->seen);
 }
 
-uint64_t HashOfValue(const style::Value& value) {
+// `text`, where given, is value.Text() already made (what the value is hashed by when it is none of the simple kinds).
+uint64_t HashOfValue(const style::Value& value, const std::string* text = nullptr) {
   uint64_t h = 14695981039346656037ull;
   const auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
   mix(static_cast<uint64_t>(value.kind) + 1);
@@ -172,7 +173,7 @@ uint64_t HashOfValue(const style::Value& value) {
       mix(value.rgba);
       mix(std::hash<double>()(value.number));
       break;
-    default: mix(std::hash<std::string>()(value.Text())); break;
+    default: mix(text ? std::hash<std::string>()(*text) : std::hash<std::string>()(value.Text())); break;
   }
   return h;
 }
@@ -464,7 +465,8 @@ std::optional<bool> HasBox(dom::Element* element) {
 // The first look at an element with transitions, where script would start none: there is no style before this one to come from (none was seen or read, and no sheet has
 // @starting-style). What script would keep of it is kept here: what each property is, to tell later what changed, and to start a transition from. (A page has hundreds of
 // elements with a transition, and each was a pass of script with a call for every property, on the first style of the page.)
-bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, const style::ComputedStyle& style, const std::shared_ptr<const IdleParams>& params) {
+bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, const std::shared_ptr<const style::ComputedStyle>& held, const std::shared_ptr<const IdleParams>& params) {
+  const style::ComputedStyle& style = *held;
   static const bool oldEngine = std::getenv("SOLAR_STYLE_OLD") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
   if (oldEngine || style::RuleSet::AnyStarting() || params->hasCustom) return false;
   Settle(element);
@@ -476,14 +478,53 @@ bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, c
   }
   std::unordered_map<std::string, uint64_t> hashes;
   std::unordered_map<std::string, std::string> seen;
+  // (What __solarAnimComputed gives, read from the style at once where that is what it reads: an element nothing animated has no other style without animations.
+  // A page with transitions on thousands of elements serialized each value through the whole of ComputedValue.)
+  static const bool eachComputed = std::getenv("SOLAR_FIRST_LOOK_COMPUTED") != nullptr;
+  std::vector<std::string> texts;
+  bool haveTexts = false;
+  // (What comes of it is the same for the same style read and the same parameters: elements that share their style share it, and it is made once for them.)
+  struct Memo {
+    std::weak_ptr<const style::ComputedStyle> read, still;
+    std::shared_ptr<const IdleParams> params;
+    std::shared_ptr<const FirstLookData> data;
+  };
+  static std::unordered_map<uint64_t, Memo> memo;
+  static const bool unmemoized = std::getenv("SOLAR_FIRST_LOOK_UNMEMO") != nullptr;
+  static const bool eagerLook = std::getenv("SOLAR_ANIM_EAGER_LOOK") != nullptr;
+  std::shared_ptr<const style::ComputedStyle> read;
+  uint64_t memoKey = 0;
+  if (!eachComputed && !EverAnimated(element)) read = ReadableStyleOfConnected(element, pseudo);
+  const auto keep = [&](const std::shared_ptr<const FirstLookData>& data) {
+    // (An element that dies takes its first look with it: another may come to its address.)
+    if (!dom::g_elementGone) dom::g_elementGone = [](const void* gone) {
+      auto& pending = PendingLooks();
+      if (!pending.empty()) pending.erase(static_cast<const dom::Element*>(gone));
+    };
+    PendingLooks()[element] = {element->serial, pseudo, params, data};
+  };
+  if (read) {
+    memoKey = std::hash<const void*>()(read.get()) * 31 + std::hash<const void*>()(held.get()) * 17 + std::hash<const void*>()(params.get());
+    if (!unmemoized && !eagerLook) {
+      const auto found = memo.find(memoKey);
+      if (found != memo.end() && found->second.params == params && found->second.read.lock() == read && found->second.still.lock() == held) {
+        keep(found->second.data);
+        return true;
+      }
+    }
+    texts.resize(params->names.size());
+    haveTexts = LonghandTextsOfStyle(*read, params->names.data(), params->names.size(), texts.data());
+  }
+  size_t at = 0;
   for (const style::PropertyId id : params->names) {
+    const size_t index = at++;
     const std::string& name = style::Definition(id).name;
     const PropertyDefinition* definition = FindProperty(name);
     if (!definition || IsShorthand(*definition)) return false;
     // (As __solarAnimChanged hashes it, and as __solarAnimComputed gives it.)
-    const std::string after = ValueWithoutAnimations(ctx, element, name, pseudo);
+    const std::string after = haveTexts ? std::move(texts[index]) : ValueWithoutAnimations(ctx, element, name, pseudo);
     const std::optional<style::Value> value = style.Get(id);
-    hashes.emplace(name, value ? HashOfValue(*value) : std::hash<std::string>()(after));
+    hashes.emplace(name, value ? HashOfValue(*value, haveTexts ? &after : nullptr) : std::hash<std::string>()(after));
     if (!after.empty()) seen.emplace(name, after);
   }
   static const bool eager = std::getenv("SOLAR_ANIM_EAGER_LOOK") != nullptr;
@@ -507,12 +548,11 @@ bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, c
   if (interned.size() > 4096) interned.clear();
   std::shared_ptr<const FirstLookData>& data = interned[key];
   if (!data) data = std::make_shared<const FirstLookData>(FirstLookData{params, std::move(hashes), std::map<std::string, std::string>(seen.begin(), seen.end())});
-  // (An element that dies takes its first look with it: another may come to its address.)
-  if (!dom::g_elementGone) dom::g_elementGone = [](const void* gone) {
-    auto& pending = PendingLooks();
-    if (!pending.empty()) pending.erase(static_cast<const dom::Element*>(gone));
-  };
-  PendingLooks()[element] = {element->serial, pseudo, params, data};
+  if (haveTexts && !unmemoized) {
+    if (memo.size() > 4096) memo.clear();
+    memo[memoKey] = Memo{read, held, params, data};
+  }
+  keep(data);
   return true;
 }
 
@@ -609,7 +649,7 @@ Value TransitionsIdle(Context& ctx, Value, qe::Args args, Value) {
   }
   const auto found = compared.find(element);
   if (found == compared.end() || found->second.serial != element->serial) {
-    if (FirstLook(ctx, element, pseudo, *style, params)) return qe::FromInt32(2);
+    if (FirstLook(ctx, element, pseudo, style, params)) return qe::FromInt32(2);
     // (The first look: script goes through it, and says what it was given.)
     if (compared.size() > 20000) compared.clear();
     Compared& kept = compared[element];
@@ -900,7 +940,7 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
     if (!box) return false;
     if (!*box) return true;
   }
-  kept = FirstLook(ctx, element, "", *style, params);
+  kept = FirstLook(ctx, element, "", style, params);
   return kept;
 }
 
