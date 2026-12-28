@@ -269,7 +269,9 @@ struct Flex {
     for (Item& it : items) {
       Line* line = &lines.back();
       const double outer = it.OuterHypothetical();
-      if (limited && !line->items.empty() && used + gapMain + outer > mainAvailable + 1e-6) {
+      // (Within a little: sizes are kept as floats, and a container whose main size is the sum of its items' — measured, then given back to it — came to a hair less
+      // than the sum, and its last item went to a line of its own.)
+      if (limited && !line->items.empty() && used + gapMain + outer > mainAvailable + 0.0005) {
         lines.emplace_back();
         line = &lines.back();
         used = 0;

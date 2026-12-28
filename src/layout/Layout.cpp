@@ -468,7 +468,8 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
           LayoutRoot(strict);
           break;
         }
-        // A box left so is laid out again where it is, as it was last asked (the way whose size it was given): what is under it is then laid out that way too. Not one
+        // A box left so is laid out again where it is, as it was last asked (the way whose size it was given): what is under it is then laid out that way too. Not an
+        // anonymous one (the lines of a block that also has blocks in it, laid out again alone, were left where the block's lines were laid out from another way); not one
         // with something under it that is placed by a box around it, or in another writing mode, or sticky, nor one in another writing mode than the page's (what is under it
         // is turned into the physical frame by the boxes around it); nor one whose layout comes to another size than that way's. (The boxes around it are as they are: a
         // round laid out from the root, where they were left as they were, would not reach it, and it would be left with its size from one way and what is under it from
@@ -482,7 +483,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
           const LayoutMemo* way = asked >= 0 ? b->MemoAt(asked) : nullptr;
           bool horizontal = true;
           for (const Box* p = b; p; p = p->parent) horizontal = horizontal && p->Mode() == WritingMode::HorizontalTb && !p->style->IsMulticol();
-          if (!noInPlace && way && way->valid && horizontal && b->kind == Box::Kind::Block && !b->inlineLevel && !b->style->IsOutOfFlow() && !b->style->IsFloating() &&
+          if (!noInPlace && way && way->valid && horizontal && b->kind == Box::Kind::Block && !b->inlineLevel && !b->anonymous && !b->style->IsOutOfFlow() && !b->style->IsFloating() &&
               !(b->FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky))) {
             const LayoutMemo key = *way;
             const Coord x = b->x, y = b->y;
