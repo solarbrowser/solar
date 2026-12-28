@@ -363,6 +363,29 @@ namespace {
 
 double QuickMarginTop(const Box& child, double cbWidth) { return MarginOf(*child.style, 0, cbWidth); }
 
+// A guess at the margins that end up at the top of a child: its own, and those of the first children that collapse through its top as LayoutBlockLevelOnce
+// collapses them (no border or padding between, no formatting context of its own, block children, the first of them in the flow). It is only a guess (the
+// child's layout says), but a page whose body starts with a heading was laid out twice when it had floats: the body's top is the heading's margin.
+void GuessTopMargins(const Box& child, double cbWidth, MarginSet& into) {
+  const Box* b = &child;
+  for (int depth = 0; b && depth < 32; ++depth) {
+    const BoxStyle& s = *b->style;
+    into.Add(MarginOf(s, 0, cbWidth));
+    const bool plainBlock = b->kind == Box::Kind::Block && !b->replaced && !IsFlexDisplay(s.display) && !IsGridDisplay(s.display) && !IsTableDisplay(s.display) &&
+                            s.display != Display::TableCell && !s.IsMulticol();
+    if (!plainBlock || b->hasInlineContent || s.CreatesBlockFormattingContext() || IsRootBox(*b) || b->forceBfc || s.border[0] != 0 || s.padding[0].Resolve(cbWidth) > 0) return;
+    if (s.alignContent.kind != Align::Kind::Normal && s.alignContent.kind != Align::Kind::Stretch && s.alignContent.kind != Align::Kind::Auto) return;
+    const Box* next = nullptr;
+    for (const auto& c : b->children) {
+      if (c->outsideMarker || c->style->IsOutOfFlow()) continue;
+      if (c->style->IsFloating() || c->style->clear != Clear::None) return;
+      next = c.get();
+      break;
+    }
+    b = next;
+  }
+}
+
 // The block children of a box, placed one under another with margins collapsing; floats are placed beside them.
 // (px, py) is the box's content origin in the coordinates of the block formatting context.
 void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double heightBasis, bool topOpen, bool bottomOpen, double px, double py, double& contentHeight,
@@ -395,6 +418,7 @@ void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double 
     const BoxStyle& cs = *child.style;
     // Clearance: the child's top border edge goes below the floats it clears.
     double estimateTop = (atTop && topOpen) ? py : py + y + pending.Sum() + QuickMarginTop(child, contentWidth);
+    const double plainEstimate = estimateTop;
     bool cleared = false;
     if (cs.clear != Clear::None && !lc.bfc->floats.empty()) {
       const bool rtl = P.style->direction == Direction::Rtl;
@@ -444,6 +468,15 @@ void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double 
                      !Orthogonal(P.Mode(), child.Mode()) && !child.replaced && !establishes;
     if (Orthogonal(P.Mode(), child.Mode())) justified = justify != Align::Kind::Auto && justify != Align::Kind::Normal && justify != Align::Kind::Stretch && !cs.margin[1].IsAuto() && !cs.margin[3].IsAuto();
     if (justified && !Orthogonal(P.Mode(), child.Mode()) && child.replaced) justified = true;
+    // Where it is laid out first, when neither clearance nor the floats moved it: with its top margin, and those that collapse through its top, collapsed into
+    // the ones before it, as they will be. (Added to them, the guess was off by the smaller of the two for nearly every paragraph after another, and where the
+    // context had a float anywhere, each such child was laid out again where it really was, and its children in it again: a long article with one float was
+    // laid out twice over, four times at the second level. Clearance and the room beside floats still go by the guess they always did.)
+    if (estimateTop == plainEstimate && !(atTop && topOpen)) {
+      MarginSet guess = pending;
+      GuessTopMargins(child, contentWidth, guess);
+      estimateTop = py + y + guess.Sum();
+    }
     lc.cbX = px + shiftX;
     lc.boxY = estimateTop;
     lc.availOverride = availOverride;
