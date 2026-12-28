@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include <cstring>
 #include "solar/html/Tokenizer.h"
 
 #include <algorithm>
@@ -171,6 +172,15 @@ CodePoints Tokenizer::Normalize(std::string_view markup) {
       }
       afterCr = false;
       size_t j = i + 1;
+      // (Eight bytes at a time: a word with no byte of 0x80 or above and no CR is all of the run; the bytes of the first one that has one are looked at one by one.)
+      static constexpr uint64_t kOnes = 0x0101010101010101ull, kHigh = 0x8080808080808080ull, kCr = 0x0D0D0D0D0D0D0D0Dull;
+      while (j + 8 <= n) {
+        uint64_t word;
+        std::memcpy(&word, markup.data() + j, 8);
+        const uint64_t cr = word ^ kCr;
+        if ((word | ((cr - kOnes) & ~cr)) & kHigh) break;
+        j += 8;
+      }
       while (j < n && static_cast<unsigned char>(markup[j]) < 0x80 && markup[j] != '\r') ++j;
       out.AppendAscii(markup.substr(i, j - i));
       i = j;
@@ -313,7 +323,6 @@ void Tokenizer::StartTag(Token::Type type) {
 
 void Tokenizer::StartAttribute() {
   CommitAttribute();
-  attribute_ = TokenAttribute();
   attributeActive_ = true;
   attributeDropped_ = false;
 }
@@ -332,7 +341,7 @@ void Tokenizer::CommitAttribute() {
   if (attributeActive_ && !attributeDropped_) current_.attributes.push_back(std::move(attribute_));
   attributeActive_ = false;
   attributeDropped_ = false;
-  attribute_ = TokenAttribute();
+  attribute_.Clear();
 }
 
 void Tokenizer::AppendToTagName(char32_t c) { AppendUtf8(current_.name, c); }

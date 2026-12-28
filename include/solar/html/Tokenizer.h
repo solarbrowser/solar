@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <deque>
@@ -27,6 +28,14 @@ struct TokenAttribute {
   std::string namespaceUri;
   std::string prefix;
   std::string localName;
+  // (Empty again, keeping what room its strings have: the tokenizer starts each attribute of a page in the one it had, and five strings made anew and moved in were most of an attribute.)
+  void Clear() {
+    name.clear();
+    value.clear();
+    namespaceUri.clear();
+    prefix.clear();
+    localName.clear();
+  }
 };
 
 struct Token {
@@ -92,8 +101,25 @@ class CodePoints {
   }
   // Code points below 0x80, none a CR.
   void AppendAscii(std::string_view text) {
-    for (const char c : text) {
-      if ((c < 0x20 && c != 0 && c != '\t' && c != '\n' && c != '\f') || c == 0x7F) odd_ = true;
+    // (Eight bytes at a time: a word with no byte below 0x20 and none of 0x7F has no odd one; the others are looked at one by one.)
+    if (!odd_) {
+      static constexpr uint64_t kOnes = 0x0101010101010101ull, kHigh = 0x8080808080808080ull, kDel = 0x7F7F7F7F7F7F7F7Full;
+      size_t i = 0;
+      const size_t n = text.size();
+      for (; i + 8 <= n && !odd_; i += 8) {
+        uint64_t word;
+        std::memcpy(&word, text.data() + i, 8);
+        const uint64_t del = word ^ kDel;
+        if (!(((word - kOnes * 0x20) & ~word) & kHigh) && !(((del - kOnes) & ~del) & kHigh)) continue;
+        for (size_t k = i; k < i + 8; ++k) {
+          const char c = text[k];
+          if ((c < 0x20 && c != 0 && c != '\t' && c != '\n' && c != '\f') || c == 0x7F) odd_ = true;
+        }
+      }
+      for (; i < n && !odd_; ++i) {
+        const char c = text[i];
+        if ((c < 0x20 && c != 0 && c != '\t' && c != '\n' && c != '\f') || c == 0x7F) odd_ = true;
+      }
     }
     if (width_ == 1) narrow_.append(text);
     else if (width_ == 2) bmp_.append(text.begin(), text.end());
