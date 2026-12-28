@@ -187,7 +187,34 @@ class TreeBuilder {
   Mode mode_ = Mode::Initial;
   Mode originalMode_ = Mode::Initial;
   std::vector<Mode> templateModes_;
-  std::vector<dom::Element*> open_;
+  // The stack of open elements, which counts the p elements of HTML that are in it: most asks of whether one is in scope (each start of a block) are answered
+  // without walking the stack, which is deep on many pages.
+  class OpenStack {
+   public:
+    using List = std::vector<dom::Element*>;
+    size_t size() const { return list_.size(); }
+    bool empty() const { return list_.empty(); }
+    dom::Element* back() const { return list_.back(); }
+    dom::Element* front() const { return list_.front(); }
+    dom::Element* operator[](size_t i) const { return list_[i]; }
+    List::const_iterator begin() const { return list_.begin(); }
+    List::const_iterator end() const { return list_.end(); }
+    List::const_reverse_iterator rbegin() const { return list_.rbegin(); }
+    List::const_reverse_iterator rend() const { return list_.rend(); }
+    void push_back(dom::Element* element) { Note(element, 1); list_.push_back(element); }
+    void pop_back() { Note(list_.back(), -1); list_.pop_back(); }
+    List::const_iterator erase(List::const_iterator at) { Note(*at, -1); return list_.erase(at); }
+    List::const_iterator insert(List::const_iterator at, dom::Element* element) { Note(element, 1); return list_.insert(at, element); }
+    void Set(size_t i, dom::Element* element) { Note(list_[i], -1); Note(element, 1); list_[i] = element; }
+    size_t Paragraphs() const { return paragraphs_; }
+   private:
+    void Note(const dom::Element* element, int delta) {
+      if (element && element->IsHtml("p")) paragraphs_ = static_cast<size_t>(static_cast<long>(paragraphs_) + delta);
+    }
+    List list_;
+    size_t paragraphs_ = 0;
+  };
+  OpenStack open_;
   std::vector<Formatting> formatting_;
   dom::Element* head_ = nullptr;
   dom::Element* form_ = nullptr;

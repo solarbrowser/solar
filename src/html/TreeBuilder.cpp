@@ -234,6 +234,8 @@ bool TreeBuilder::IsScopeBoundary(const Element* element, Scope scope) const {
 }
 
 bool TreeBuilder::HasInScope(std::string_view name, Scope scope) const {
+  static const bool walking = std::getenv("SOLAR_SCOPE_WALK") != nullptr;
+  if (!walking && name == "p" && open_.Paragraphs() == 0) return false;  // (none is open: see OpenStack)
   for (size_t i = open_.size(); i-- > 0;) {
     if (IsHtmlElement(open_[i], name)) return true;
     if (IsScopeBoundary(open_[i], scope)) return false;
@@ -599,7 +601,7 @@ void TreeBuilder::AdoptionAgency(Token& token) {
       }
       Element* replacement = CreateElementForToken(formatting_[static_cast<size_t>(entry)].token, kHtml, commonAncestor);
       formatting_[static_cast<size_t>(entry)].element = replacement;
-      open_[static_cast<size_t>(index)] = replacement;
+      open_.Set(static_cast<size_t>(index), replacement);
       node = replacement;
       if (lastNode == furthestBlock) bookmark = entry + 1;
       dom::InsertUnchecked(lastNode, node, nullptr);

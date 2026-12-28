@@ -449,7 +449,9 @@ std::optional<bool> HasBox(dom::Element* element) {
     if (!style) return std::nullopt;
     const std::optional<style::Value> display = style->Get(displayId);
     if (!display) return std::nullopt;
-    if (display->Text() == "none") return false;
+    static const style::Keyword noneKeyword = style::KeywordOf("none");
+    // (A keyword is compared as one, and not by the text made of it for every element above each that is asked.)
+    if (display->kind == style::Value::Kind::Keyword ? display->keyword == noneKeyword : display->Text() == "none") return false;
     dom::Node* up = dom::ParentOf(here);
     if (up && up->IsElement()) node = up;
     else if (up && up->IsFragment() && static_cast<dom::DocumentFragment*>(up)->isShadowRoot) node = static_cast<dom::DocumentFragment*>(up)->host;
