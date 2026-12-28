@@ -23,7 +23,9 @@ class TlsTestServer {
 
   // `sendCloseNotify`: end each connection with a close_notify, as a well-behaved server does.
   // `protocols`: what ALPN may settle on, most preferred first, of those the client offers.
-  TlsTestServer(const Identity& identity, Script script, bool sendCloseNotify = true, std::vector<std::string> protocols = {"http/1.1"});
+  // `start`: as TestServer's (accept connections at once, or only from Start()).
+  TlsTestServer(const Identity& identity, Script script, bool sendCloseNotify = true, std::vector<std::string> protocols = {"http/1.1"}, bool start = true);
+  void Start();
   ~TlsTestServer();
 
   TlsTestServer(const TlsTestServer&) = delete;
@@ -52,6 +54,7 @@ class TlsTestServer {
   int listener_ = -1;
   uint16_t port_ = 0;
   std::atomic<bool> stopping_{false};
+  bool started_ = false;
   std::thread acceptor_;
 
   mutable std::mutex mutex_;

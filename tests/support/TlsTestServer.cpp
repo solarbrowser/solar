@@ -35,7 +35,7 @@ int AlpnCallback(ssl_st* ssl, const unsigned char** out, unsigned char* outLengt
   return SSL_TLSEXT_ERR_OK;
 }
 
-TlsTestServer::TlsTestServer(const Identity& identity, Script script, bool sendCloseNotify, std::vector<std::string> protocols)
+TlsTestServer::TlsTestServer(const Identity& identity, Script script, bool sendCloseNotify, std::vector<std::string> protocols, bool start)
     : script_(std::move(script)), sendCloseNotify_(sendCloseNotify) {
 #ifndef _WIN32
   // OpenSSL writes to the socket itself, with no MSG_NOSIGNAL: a client that has gone (a page that was over before what it asked for
@@ -78,6 +78,12 @@ TlsTestServer::TlsTestServer(const Identity& identity, Script script, bool sendC
   }
   ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length);
   port_ = ntohs(address.sin_port);
+  if (start) Start();
+}
+
+void TlsTestServer::Start() {
+  if (started_ || listener_ < 0) return;
+  started_ = true;
   acceptor_ = std::thread([this] { AcceptLoop(); });
 }
 
@@ -85,7 +91,7 @@ TlsTestServer::~TlsTestServer() {
   stopping_ = true;
   // (Shutting the listener down wakes the acceptor where the system lets it, rather than at the end of its wait: two of them were most of the time a page of
   // the tests took to end.)
-  if (listener_ >= 0) sock::ShutdownBoth(static_cast<sock::Handle>(listener_));
+  if (listener_ >= 0 && started_) sock::ShutdownBoth(static_cast<sock::Handle>(listener_));  // (see TestServer's)
   if (acceptor_.joinable()) acceptor_.join();
   {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -98,6 +98,12 @@ qe::Isolate* g_isolate = nullptr;
 bool g_keepIsolate = false;
 std::unique_ptr<qe::Isolate> g_keptIsolate;
 bool g_served = false;
+// The served mode's page processes are forked from one that has made a page's window ready (WPT_COLD_WINDOW=1: from one that has only the
+// isolate ready). Called by RunFile right after it made the window, in the process that serves: it forks a process for each page it is given,
+// and gives the forked one the path of its page to go on with, here or (std::nullopt with g_coldPage set) from the start; the serving process
+// itself gets std::nullopt when there are no more pages. See Serve.
+std::function<std::optional<std::string>(qe::Isolate&)> g_forkPoint;
+std::string g_coldPage;
 // What the pages of the run keep (see RunFile), taken away at its end.
 std::filesystem::path g_keepDir;
 void RemoveKeepDir() {
@@ -1148,18 +1154,23 @@ WptPki LoadOrMakeWptPki() {
   return pki;
 }
 
-bool RunFile(const std::string& path, const std::string& harness, const std::string& resources,
+bool RunFile(const std::string& givenPath, const std::string& harness, const std::string& resources,
              const std::string& skipFile) {
-  std::string source;
+  // (The served mode's page processes are forked after the window was made, for a page that is placeholder until then: what is of the page is read again there.)
+  const std::function<std::optional<std::string>(qe::Isolate&)> forkPoint = std::exchange(g_forkPoint, nullptr);
+  std::string path = givenPath;
+  std::string source, name, prelude;
+  const auto readPage = [&]() -> bool {
+  source.clear();
+  prelude.clear();
   if (!ReadFile(path, source)) {
     std::printf("FAIL cannot open %s\n", path.c_str());
     return false;
   }
-  std::string name = std::filesystem::path(path).filename();
+  name = std::filesystem::path(path).filename();
   if (name.find(".sub.") != std::string::npos) source = TestEnvironment::Substitute(source, "");
 
   // "// META: script=file" asks for another file to run first, relative to this one.
-  std::string prelude;
   {
     std::istringstream lines(source);
     std::string line;
@@ -1176,6 +1187,9 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
       }
     }
   }
+  return true;
+  };
+  if (!readPage()) return false;
 
   // Declared in the order they must be destroyed in, last first: the realms go before the event loop and the client
   // they settle promises and cancel requests through, and before the isolate they live in.
@@ -1204,7 +1218,8 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   isolate->SetPromiseRejectionHandler(solar::html::MakeRejectionHandler());
   // Where an error came from, down to the line and column of each call in its stack.
   isolate->SetSourcePositionTracking(true);
-  solar::test::TestServer server(ServeWpt);
+  // (Where the page's process is forked after the window is made, the servers are started there: the threads they serve on are not forked.)
+  solar::test::TestServer server(ServeWpt, false, !forkPoint);
   g_serverPort = server.port();
 #ifndef _WIN32
   // (Before the server is let go, whose end waits for the requests it serves: what a handler would still answer is for a page that is gone.)
@@ -1213,6 +1228,7 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   } stopHandlers;
 #endif
   // What the pages keep (databases, service worker registrations) is the run's own, and goes with it.
+  const auto makeKeepDir = [] {
   if (!std::getenv("SOLAR_IDB_DIR")) {
     const std::filesystem::path keep = std::filesystem::temp_directory_path() / ("wpt-keep-" + std::to_string(static_cast<long>(::getpid())));
     std::filesystem::create_directories(keep);
@@ -1220,6 +1236,8 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
     g_keepDir = keep;
     std::atexit(RemoveKeepDir);
   }
+  };
+  if (!forkPoint) makeKeepDir();
   // The same server over TLS, for the pages that ask for https: a private authority signs for the names of the tests, and the client trusts it.
   const WptPki pki = LoadOrMakeWptPki();
   solar::test::TlsTestServer tlsServer(pki.server,
@@ -1230,7 +1248,7 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
                                          io.readBytes = [connection](size_t n) { return solar::test::TlsTestServer::ReadBytes(connection, n); };
                                          io.sendAll = [connection](std::string_view data) { solar::test::TlsTestServer::SendAll(connection, data); };
                                          ServeWptIo(io);
-                                       });
+                                       }, true, {"http/1.1"}, !forkPoint);
   solar::net::TlsOptions tlsOptions;
   tlsOptions.extraRootsPem = pki.rootPem;
   tlsOptions.systemRoots = false;  // (the pages are served by the run's own servers, under its own root)
@@ -1271,15 +1289,20 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
   qe::DefineGlobalFunction(realm.GetContext(), "gc", CollectGarbage, 0);
   qe::DefineGlobalFunction(realm.GetContext(), "__wptResourceText", ResourceText, 1);
 
-  std::string skips = "globalThis.__skip = [";
+  std::string skips;
+  bool isHtml = false, isWindowScript = false;
+  const auto classify = [&](bool print) {
+  skips = "globalThis.__skip = [";
   for (const std::string& prefix : SkipsFor(skipFile, name)) skips += JsString(prefix) + ",";
   skips += "];";
 
-  std::printf("%s\n", name.c_str());
-  const bool isHtml = name.ends_with(".html") || name.ends_with(".xhtml") || name.ends_with(".svg") || name.ends_with(".htm");
+  if (print) std::printf("%s\n", name.c_str());
+  isHtml = name.ends_with(".html") || name.ends_with(".xhtml") || name.ends_with(".svg") || name.ends_with(".htm");
   // A .window.js is a script of a page, which has a window and a document as any page does.
   // (The CSS ones declare themselves for window and worker, and the window is what they get.)
-  const bool isWindowScript = name.ends_with(".window.js") || (name.ends_with(".any.js") && (path.find("/wpt/css/") != std::string::npos || path.find("/wpt/xhr/") != std::string::npos || path.find("/wpt/fetch/") != std::string::npos || path.find("/wpt/websockets/") != std::string::npos || path.find("/wpt/service-workers/") != std::string::npos || path.find("/wpt/workers/") != std::string::npos || path.find("/wpt/urlpattern/") != std::string::npos || path.find("/wpt/cookiestore/") != std::string::npos || path.find("/wpt/fs/") != std::string::npos || path.find("/wpt/badging/") != std::string::npos || path.find("/wpt/webstorage/") != std::string::npos));
+  isWindowScript = name.ends_with(".window.js") || (name.ends_with(".any.js") && (path.find("/wpt/css/") != std::string::npos || path.find("/wpt/xhr/") != std::string::npos || path.find("/wpt/fetch/") != std::string::npos || path.find("/wpt/websockets/") != std::string::npos || path.find("/wpt/service-workers/") != std::string::npos || path.find("/wpt/workers/") != std::string::npos || path.find("/wpt/urlpattern/") != std::string::npos || path.find("/wpt/cookiestore/") != std::string::npos || path.find("/wpt/fs/") != std::string::npos || path.find("/wpt/badging/") != std::string::npos || path.find("/wpt/webstorage/") != std::string::npos));
+  };
+  classify(true);
   solar::dom::Document* document = nullptr;
   if (isHtml || isWindowScript) {
     // A page: it has a window and a document of its own, which its scripts run in.
@@ -1288,6 +1311,36 @@ bool RunFile(const std::string& path, const std::string& harness, const std::str
       document->url = PageBase(name) + PageUrlPath(path);
       solar::html::InstallWindow(realm, document);
     });
+  }
+  if (forkPoint) {
+    // The serving process forks here, for each page; in the forked one, the window that is made is the page's, at the page's address.
+    std::optional<std::string> next = forkPoint(*isolate);
+    if (!next) return true;  // the serving process, at the end of the pages; or a forked one whose page is not for this window (g_coldPage)
+    path = *next;
+    if (!readPage()) {
+      std::fflush(nullptr);
+      std::_Exit(1);
+    }
+    classify(false);
+    const std::string address = PageBase(name) + PageUrlPath(path);
+    // (A page that is not a window's, or one over https, whose window has more of the APIs: run from the start, with the isolate kept for it. See Serve.)
+    if (!(isHtml || isWindowScript) || !address.starts_with("http:")) {
+      g_coldPage = path;
+      g_keepIsolate = true;
+      return true;
+    }
+    if (!loop->RenewAfterFork()) {
+      std::printf("FAIL the forked page's event loop could not be made\n");
+      std::fflush(nullptr);
+      std::_Exit(1);
+    }
+    std::printf("%s\n", name.c_str());
+    server.Start();
+    tlsServer.Start();
+    makeKeepDir();
+    environment.SetPageUrl(address);
+    environment.SetRealmUrl(&realm, address);
+    document->url = address;
   }
   qe::EvaluateResult result = realm.Evaluate(std::string(std::getenv("WPT_ALL") ? "globalThis.__allFailures = true;\n" : "") + skips, "skips.js");
   // (The harness is the same for every page: compiled once, where the runner keeps what it compiled from one page to the next, and run.)
@@ -1368,33 +1421,68 @@ int Serve(const std::string& harness, const std::string& resources) {
   }
   if (!g_keptIsolate) return 2;
   const std::string errorsFile = (std::filesystem::temp_directory_path() / ("wpt-serve-" + std::to_string(static_cast<long>(::getpid())) + ".err")).string();
-  // (Once: nothing runs in this process from here on but the forks.)
-  g_keptIsolate->PrepareForFork();
-  std::string path;
-  while (std::getline(std::cin, path)) {
-    if (path.empty()) continue;
-    const pid_t child = ::fork();
-    if (child == 0) {
-      qe::Isolate::AfterForkInChild();
-      // (stdin is the server's: the exit of the page's process would put its offset back to what this one had read of it.)
-      const int null = ::open("/dev/null", O_RDONLY);
-      ::dup2(null, 0);
-      ::close(null);
-      // (What it writes to stderr is written after what it writes to stdout, as a run of its own is read: see tools/wptrun.py.)
-      const int err = ::open(errorsFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-      if (err >= 0) {
-        ::dup2(err, 2);
-        ::close(err);
+  // Reads the pages from stdin and forks a process for each: the forked one gets its path, this one std::nullopt at the end of them. (In the forked one,
+  // what the page writes is the page's run: its stdout is this one's, and its stderr is written after it, as a run of its own is read; see tools/wptrun.py.)
+  bool prepared = false;
+  const auto forks = [&](qe::Isolate& isolate) -> std::optional<std::string> {
+    // (Once: nothing runs in this process from here on but the forks.)
+    if (!prepared) isolate.PrepareForFork();
+    prepared = true;
+    std::string path;
+    while (std::getline(std::cin, path)) {
+      if (path.empty()) continue;
+      const auto forkAt = std::chrono::steady_clock::now();
+      const pid_t child = ::fork();
+      if (child == 0) {
+        if (std::getenv("WPT_SERVE_TIMES")) std::fprintf(stderr, "CHILD forked after %.2f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - forkAt).count());
+        qe::Isolate::AfterForkInChild();
+        // (stdin is the server's: the exit of the page's process would put its offset back to what this one had read of it.)
+        const int null = ::open("/dev/null", O_RDONLY);
+        ::dup2(null, 0);
+        ::close(null);
+        const int err = ::open(errorsFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (err >= 0) {
+          ::dup2(err, 2);
+          ::close(err);
+        }
+        ::alarm(60);
+        return path;
       }
-      ::alarm(60);
-      std::exit(RunFile(path, harness, resources, "tests/wpt-solar/skip.tsv") ? 0 : 1);
+      int status = 0;
+      if (child > 0) while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+      const int code = child < 0 ? 127 : WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status) == SIGALRM ? 124 : 128 + WTERMSIG(status);
+      if (std::getenv("WPT_SERVE_TIMES")) std::fprintf(stderr, "PARENT page %.2f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - forkAt).count());
+      if (std::string errors; ReadFile(errorsFile, errors) && !errors.empty()) std::fwrite(errors.data(), 1, errors.size(), stdout);
+      std::printf("\n@@wpt-done %d@@\n", code);
+      std::fflush(stdout);
     }
-    int status = 0;
-    if (child > 0) while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-    const int code = child < 0 ? 127 : WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status) == SIGALRM ? 124 : 128 + WTERMSIG(status);
-    if (std::string errors; ReadFile(errorsFile, errors) && !errors.empty()) std::fwrite(errors.data(), 1, errors.size(), stdout);
-    std::printf("\n@@wpt-done %d@@\n", code);
-    std::fflush(stdout);
+    return std::nullopt;
+  };
+  // The page's window is made once here, for a page at http://web-platform.test:8000/, and each page that is one (a document or a .window.js, not over https)
+  // goes on from it in its forked process: the window is the half of what a page's run did before its first script. The others are run from the start in
+  // theirs, from the isolate alone. (WPT_COLD_WINDOW=1: every page from the isolate alone.)
+  const bool warmWindow = !std::getenv("WPT_COLD_WINDOW") && !std::getenv("SOLAR_NET_THREAD");
+  if (warmWindow) {
+    const int saved = ::dup(1);
+    const int null = ::open("/dev/null", O_WRONLY);
+    ::dup2(null, 1);
+    ::close(null);
+    g_keepIsolate = true;  // (until a forked process takes it: see below)
+    g_forkPoint = [&](qe::Isolate& isolate) -> std::optional<std::string> {
+      ::dup2(saved, 1);
+      ::close(saved);
+      std::optional<std::string> path = forks(isolate);
+      if (path) g_keepIsolate = false;  // (a page's process: it ends as one does, without taking down what it made; RunFile keeps the isolate for a page it runs from the start)
+      return path;
+    };
+    RunFile("tests/wpt-solar/warm.html", harness, resources, "tests/wpt-solar/skip.tsv");
+    g_forkPoint = nullptr;
+    if (!g_coldPage.empty()) {
+      g_keepIsolate = false;
+      std::exit(RunFile(g_coldPage, harness, resources, "tests/wpt-solar/skip.tsv") ? 0 : 1);
+    }
+  } else {
+    while (std::optional<std::string> path = forks(*g_keptIsolate)) std::exit(RunFile(*path, harness, resources, "tests/wpt-solar/skip.tsv") ? 0 : 1);
   }
   std::error_code ignored;
   std::filesystem::remove(errorsFile, ignored);

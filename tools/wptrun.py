@@ -30,10 +30,12 @@ def run(path):
 TIMING = {}
 
 
-# WPT_SERVE=1: each worker sends its pages to a server of its own (WptTest with WPT_SERVE, see Serve there), which runs each in a process forked from one that
-# made the browser's own scripts ready once, rather than starting a process for it. What the page does is still its own process's; its output and exit status come back
-# as a run of its own gives them.
+# Each worker sends its pages to a server of its own (WptTest with WPT_SERVE, see Serve there), which runs each in a process forked from one that made the
+# browser's own scripts and a page's window ready once, rather than starting a process for it. What the page does is still its own process's; its output and
+# exit status come back as a run of its own gives them. The default for the runner's own WptTest; WPT_SERVE=0 starts a process for each page, and WPT_SERVE=1
+# serves with another binary (WPT_BIN) as well.
 SERVERS = threading.local()
+SERVE = os.environ.get("WPT_SERVE") == "1" or ("WPT_SERVE" not in os.environ and "WPT_BIN" not in os.environ)
 
 
 def served(path):
@@ -70,7 +72,7 @@ def served(path):
 
 
 def run_page(path):
-    result = served(path) if os.environ.get("WPT_SERVE") == "1" else None
+    result = served(path) if SERVE else None
     if result is not None:
         text, code = result
         if code == 124 and not text:
