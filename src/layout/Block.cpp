@@ -866,6 +866,26 @@ bool SameWayForContents(const Box& box, const LayoutMemo& a, const LayoutMemo& b
   return true;
 }
 
+// A box whose layout does not read the width of its containing block, when its own width is given to it (a flex item's): no percentage in its width, its margins
+// and paddings (those of the top and bottom are of that width too) or its limits, and nothing under it that is placed by a box above it, in another writing mode,
+// sticky; nor replaced or a control, nor in columns. What is under it reads its own width, which is given. (The items of a flex row in a container of another width were
+// laid out anew, the first time.)
+bool CbWidthFree(const LayoutMemo& memo, LayoutContext& lc, const Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
+  static const bool off = std::getenv("SOLAR_NO_CB_FREE") != nullptr;
+  if (off || !memo.valid || !Known(lc.forceWidth) || box.kind != Box::Kind::Block || box.inlineLevel || box.replaced || box.formControl || box.anonymous) return false;
+  const BoxStyle& s = *box.style;
+  if (s.IsOutOfFlow() || s.IsFloating() || s.IsMulticol() || s.width.IsPercentage() || s.minWidth.IsPercentage() || s.maxWidth.IsPercentage() || s.containSizeInline) return false;
+  for (int i = 0; i < 4; ++i) if (s.margin[i].IsPercentage() || s.padding[i].IsPercentage() || s.margin[i].IsAnchor() || s.padding[i].IsAnchor()) return false;
+  if (box.FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky)) return false;
+  for (const Box* p = &box; p; p = p->parent) {
+    if (p->Mode() != WritingMode::HorizontalTb || p->style->IsMulticol()) return false;
+  }
+  // (Everything else the way was asked with is as it was.)
+  LayoutMemo same = memo;
+  same.cbWidth = cbWidth;
+  return MemoMatches(same, lc, box, cbWidth, cbHeight, shrinkToFit);
+}
+
 void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
   box.x = memo.x; box.y = memo.y; box.width = memo.width; box.height = memo.height; box.ownWidth = memo.ownWidth; box.ownHeight = memo.ownHeight;
   box.margin = memo.margin; box.border = memo.border; box.padding = memo.padding; box.SetScrollbar(memo.scrollbar);
@@ -909,7 +929,10 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   }  // (it was left unsettled before, as another box of the element)
   if (eligible && (floatsEmpty || establishes)) {
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
-    else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot && !box.inlineLevel) {  // (an atomic inline is given back only as its contents are: the line may not ask it again)
+    else if (box.memoDesc >= 0 && !box.memoStrict && !lc.tree.strictMemo && CbWidthFree(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) {
+      hit = box.memoDesc;
+      box.Memo(hit).cbWidth = cbWidth;  // (it is the way it is asked in now)
+    } else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot && !box.inlineLevel) {  // (an atomic inline is given back only as its contents are: the line may not ask it again)
       for (int j = 0; j < Box::kMemoSlots && hit < 0; ++j) {
         if (j != box.memoDesc && box.MemoAt(j) && MemoMatches(*box.MemoAt(j), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = j;
       }
