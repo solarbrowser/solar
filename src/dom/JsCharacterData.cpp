@@ -232,7 +232,7 @@ Attr* ThisAttr(Context& ctx, const Value& t) {
     qe::ThrowTypeError(ctx, "Illegal invocation");
     return nullptr;
   }
-  return static_cast<Attr*>(node);
+  return node ? static_cast<AttrNode*>(node)->attr : nullptr;
 }
 
 Value NullableUtf8(Context& ctx, const std::string& text) { return text.empty() ? qe::Null() : qe::FromWtf8(ctx, text); }

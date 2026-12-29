@@ -57,20 +57,20 @@ std::string Lower(std::string_view text) {
 struct JsNamedNodeMap : DOMObject {
   Element* element = nullptr;
 
-  static bool IndexedGetter(Context&, JsNamedNodeMap& self, uint32_t index, Value& out) {
+  static bool IndexedGetter(Context& ctx, JsNamedNodeMap& self, uint32_t index, Value& out) {
     if (index >= self.element->attributes.size()) return false;
-    out = qe::FromObject(self.element->attributes[index]);
+    out = qe::FromObject(NodeOfAttr(ctx, self.element->attributes[index]));
     return true;
   }
   static uint32_t IndexedLength(Context&, JsNamedNodeMap& self) { return static_cast<uint32_t>(self.element->attributes.size()); }
 
   // A name is supported if it names an attribute, and on an HTML element in an HTML document only if it has no upper case.
   static bool Lowers(const Element* element) { return element->IsHtml() && element->nodeDocument && element->nodeDocument->isHtml; }
-  static bool NamedGetter(Context&, JsNamedNodeMap& self, const std::string& name, Value& out) {
+  static bool NamedGetter(Context& ctx, JsNamedNodeMap& self, const std::string& name, Value& out) {
     if (Lowers(self.element) && HasUpper(name)) return false;
     Attr* attribute = self.element->FindAttribute(name);
     if (!attribute) return false;
-    out = qe::FromObject(attribute);
+    out = qe::FromObject(NodeOfAttr(ctx, attribute));
     return true;
   }
   static std::vector<std::string> NamedKeys(Context&, JsNamedNodeMap& self) {
@@ -112,7 +112,7 @@ Value MapItem(Context& ctx, Value t, qe::Args args, Value) {
   if (!self || Missing(ctx, args, 1, "NamedNodeMap", "item")) return qe::Undefined();
   const uint32_t index = qe::ToUint32(ctx, args[0]);
   if (qe::HasException(ctx)) return qe::Undefined();
-  return index < self->element->attributes.size() ? qe::FromObject(self->element->attributes[index]) : qe::Null();
+  return index < self->element->attributes.size() ? qe::FromObject(NodeOfAttr(ctx, self->element->attributes[index])) : qe::Null();
 }
 
 Value GetNamedItem(Context& ctx, Value t, qe::Args args, Value) {
@@ -121,7 +121,7 @@ Value GetNamedItem(Context& ctx, Value t, qe::Args args, Value) {
   std::string name = qe::ToWtf8(ctx, args[0]);
   if (qe::HasException(ctx)) return qe::Undefined();
   if (JsNamedNodeMap::Lowers(self->element)) name = Lower(name);
-  return NodeValue(self->element->FindAttribute(name));
+  return NodeValue(NodeOfAttr(ctx, self->element->FindAttribute(name)));
 }
 
 Value GetNamedItemNs(Context& ctx, Value t, qe::Args args, Value) {
@@ -130,7 +130,7 @@ Value GetNamedItemNs(Context& ctx, Value t, qe::Args args, Value) {
   const std::optional<std::string> ns = NullableString(ctx, args[0]);
   const std::string local = qe::HasException(ctx) ? "" : qe::ToWtf8(ctx, args[1]);
   if (qe::HasException(ctx)) return qe::Undefined();
-  return NodeValue(self->element->FindAttribute(ns.value_or(""), local));
+  return NodeValue(NodeOfAttr(ctx, self->element->FindAttribute(ns.value_or(""), local)));
 }
 
 Value SetNamedItem(Context& ctx, Value t, qe::Args args, Value) {
@@ -141,8 +141,8 @@ Value SetNamedItem(Context& ctx, Value t, qe::Args args, Value) {
     qe::ThrowTypeError(ctx, "Failed to execute 'setNamedItem' on 'NamedNodeMap': parameter 1 is not of type 'Attr'.");
     return qe::Undefined();
   }
-  Attr* replaced = nullptr;
-  if (auto error = SetAttributeNode(self->element, static_cast<Attr*>(node), replaced)) {
+  AttrNode* replaced = nullptr;
+  if (auto error = SetAttributeNode(ctx, self->element, static_cast<AttrNode*>(node), replaced)) {
     Throw(ctx, *error);
     return qe::Undefined();
   }
@@ -160,8 +160,9 @@ Value RemoveNamedItem(Context& ctx, Value t, qe::Args args, Value) {
     Throw(ctx, {"NotFoundError", "The attribute is not an attribute of this element"});
     return qe::Undefined();
   }
+  AttrNode* removed = NodeOfAttr(ctx, attribute);
   RemoveAttributeNode(self->element, attribute);
-  return qe::FromObject(attribute);
+  return qe::FromObject(removed);
 }
 
 Value RemoveNamedItemNs(Context& ctx, Value t, qe::Args args, Value) {
@@ -175,8 +176,9 @@ Value RemoveNamedItemNs(Context& ctx, Value t, qe::Args args, Value) {
     Throw(ctx, {"NotFoundError", "The attribute is not an attribute of this element"});
     return qe::Undefined();
   }
+  AttrNode* removed = NodeOfAttr(ctx, attribute);
   RemoveAttributeNode(self->element, attribute);
-  return qe::FromObject(attribute);
+  return qe::FromObject(removed);
 }
 
 }  // namespace

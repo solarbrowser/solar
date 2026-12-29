@@ -94,6 +94,10 @@ class Loop {
 
   // What the loop runs on: "io_uring", "epoll", "kqueue" or "iocp".
   const char* backend_name() const;
+  // In a process forked from the one that made the loop, before the loop is used there: the kernel's side of the loop (an io_uring's rings,
+  // an epoll set) is shared with the process it was forked from, so the loop gets one of its own, of the same kind. For a loop that has no
+  // connection yet (its timers and tasks are kept). False if none could be made, or it has connections.
+  bool RenewAfterFork();
 
   using Task = std::function<void()>;
   using TimerId = uint64_t;

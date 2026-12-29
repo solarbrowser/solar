@@ -39,10 +39,28 @@ void ScrolledBy(const Tree& tree, const Box* start, bool includeStart, double& d
 // The content boxes of the containers, for the container queries. True if one is not what style was made with.
 // What the boxes keep of how they were laid out, which is only for a layout made again: a page that is read and not changed is never laid out again, and these were
 // a tenth of its boxes' memory. So the first layout of a document lets go of them, and the second is made from the boxes alone and keeps them.
+// But the way each box was laid out in last, the one what is under it is in, is kept: without it the first change made to a page that was read (a click) laid out all of
+// it again (48 ms on a feed of 600 posts, 2 ms after), and the store with one way in it is the size it was.
 void DropMemos(Box& box) {
-  if (box.memoStore && !box.memoStore->placed) box.memoStore.reset();
-  else box.InvalidateMemos();
-  box.memoDesc = -1;
+  static const bool dropAll = std::getenv("SOLAR_DROP_FIRST_MEMOS") != nullptr;
+  if (box.memoStore) {
+    Box::MemoStore& store = *box.memoStore;
+    const bool keep = !dropAll && box.memoDesc >= 0 && box.MemoValid(box.memoDesc) && !box.memoInconsistent;
+    if (keep && box.memoDesc == 1) store.first = *store.Second();
+    if (store.extra) {
+      store.extra->second.reset();
+      if (!store.extra->placed) store.extra.reset();
+    }
+    if (keep) {
+      box.memoDesc = 0;
+    } else {
+      store.first.valid = false;
+      box.memoDesc = -1;
+      if (!store.extra) box.memoStore.reset();
+    }
+  } else {
+    box.memoDesc = -1;
+  }
   for (auto& child : box.children) DropMemos(*child);
 }
 
@@ -280,6 +298,9 @@ bool RefreshDrawn(Quanta::Context& ctx, dom::Document* document, Tree& tree, con
 Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
   if (dom::g_refreshControls && g_layoutFrozen == 0) dom::g_refreshControls(document);
   if (g_layoutFrozen > 0 && document->layoutTree && document->layoutTree->root) return document->layoutTree.get();
+  struct ClearKept {
+    ~ClearKept() { ClearPreparedText(); }  // (what was kept of inline contents is for one layout: see Inline.cpp)
+  } clearKept;
   struct Timing {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     int& depth;
@@ -353,7 +374,11 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
   // flags were kept for good, and a page whose cards were measured in two ways once (a flex row that measures its items and then stretches them) laid out every box of them again at each
   // change of the page, from a text of a card (77 ms in a thousand cards) to the class of a block (79): without them 5 and 3.
   static const bool keepStrict = std::getenv("SOLAR_KEEP_STRICT") != nullptr;
-  if (!keepStrict && previous && previous->root) {
+  // (Only after a layout that made a box strict, or the one after it: otherwise there is no flag to let go of, and the walk was a twelfth of a small change.)
+  static const bool walkAlways = std::getenv("SOLAR_STRICT_WALK_ALWAYS") != nullptr;
+  const bool strictRecent = document->layoutStrictRecent != 0 || walkAlways;
+  document->layoutStrictRecent = static_cast<uint8_t>((document->layoutStrictRecent << 1) & 3);
+  if (!keepStrict && strictRecent && previous && previous->root) {
     // (A box that was made strict by the last layout stays so for this one; a box that was strict before that is not, unless the last layout found it unsettled again.)
     const auto walk = [&](auto&& self, Box& box) -> void {
       if (box.memoStrictFresh) box.memoStrictFresh = false;
@@ -407,6 +432,8 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
         (attempt > 0 && attemptBefore && attemptBefore->root && !attemptBefore->strictMemo && !noAttemptReuse ? attemptBefore.get() : nullptr));
       // The first layout of a document keeps nothing for the layouts after it (see DropMemos).
       tree->firstLayout = !document->layoutTree || document->layoutTree->truncated;
+      tree->paintFrom = reuseFrom && reuseFrom == previous.get() ? previous->serial : 0;
+      if (tree->paintFrom) tree->overflowPartsBefore = previous->overflowParts;
       BuildTree(lc, document, reuseFrom);
       // What is left of a tree whose boxes were taken over is nobody's: nothing reads a damaged tree, and its boxes (with their lines and glyphs) were held
       // through the whole layout of the new one, two trees of a page at once where every style changed (a font size: 352 MB at the peak of a long article).
@@ -423,7 +450,7 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
         }
         return out;
       };
-      int rounds = 0;
+      int rounds = 0, inPlaceRounds = 0;
       for (;;) {
         std::vector<Box*> unsettled = unsettledBoxes();
         if (unsettled.empty()) break;
@@ -441,8 +468,64 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
           LayoutRoot(strict);
           break;
         }
+        // A box left so is laid out again where it is, as it was last asked (the way whose size it was given): what is under it is then laid out that way too. Not an
+        // anonymous one (the lines of a block that also has blocks in it, laid out again alone, were left where the block's lines were laid out from another way); not one
+        // with something under it that is placed by a box around it, or in another writing mode, or sticky, nor one in another writing mode than the page's (what is under it
+        // is turned into the physical frame by the boxes around it); nor one whose layout comes to another size than that way's. (The boxes around it are as they are: a
+        // round laid out from the root, where they were left as they were, would not reach it, and it would be left with its size from one way and what is under it from
+        // the other.)
+        static const bool noInPlace = std::getenv("SOLAR_NO_SETTLE_IN_PLACE") != nullptr;
+        std::vector<Box*> stillUnsettled;
+        for (Box* b : unsettled) {
+          if (!b->memoInconsistent) continue;  // (a box can be in the list more than once: settled the first time)
+          bool settled = false;
+          const int asked = b->memoDesc >= 0 ? 1 - b->memoDesc : -1;
+          const LayoutMemo* way = asked >= 0 ? b->MemoAt(asked) : nullptr;
+          bool horizontal = true;
+          for (const Box* p = b; p; p = p->parent) horizontal = horizontal && p->Mode() == WritingMode::HorizontalTb && !p->style->IsMulticol();
+          if (!noInPlace && way && way->valid && horizontal && b->kind == Box::Kind::Block && !b->inlineLevel && !b->anonymous && !b->style->IsOutOfFlow() && !b->style->IsFloating() &&
+              !(b->FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky))) {
+            const LayoutMemo key = *way;
+            const Coord x = b->x, y = b->y;
+            Bfc own;
+            LayoutContext one{ctx, *tree, tree->viewportWidth, tree->viewportHeight};
+            one.bfc = &own;
+            one.forceWidth = key.forceWidth;
+            one.forceHeight = key.forceHeight;
+            one.availOverride = key.availOverride;
+            one.inlineCbHeight = key.inlineCbHeight;
+            one.keepOwnFrame = key.keepOwnFrame;
+            const bool wasStrict = b->memoStrict;
+            b->memoStrict = true;  // (it is not given back the way its contents are not in: it is laid out)
+            LayoutBlockLevel(one, *b, key.cbWidth, key.cbHeight, key.shrinkToFit);
+            b->memoStrict = wasStrict;
+            if (b->memoDesc == asked && !b->memoInconsistent && b->width.v == key.width.v && b->height.v == key.height.v) {
+              b->x = x;
+              b->y = y;
+              ConvertSubtree(*tree, *b);
+              settled = true;
+            }
+          }
+          if (!settled) stillUnsettled.push_back(b);
+        }
+        const bool someSettled = stillUnsettled.size() < unsettled.size();
+        unsettled.swap(stillUnsettled);
+        if (someSettled) {
+          tree->paintFrom = 0;  // (what is under the boxes laid out again is new)
+          tree->overflowPartsBefore.reset();
+        }
+        // (A box laid out again may leave one under it so in turn: they are looked for again, a few times.)
+        if (unsettled.empty() || (someSettled && ++inPlaceRounds <= 8)) continue;
+        // The others: the boxes around them are laid out again in the round.
+        for (Box* b : unsettled) {
+          for (Box* p = b->parent; p; p = p->parent) {
+            p->InvalidateMemos();
+            p->memoDesc = -1;
+          }
+        }
         // (The boxes under it that were kept for two ways too are as likely to be left so: they are marked now, not one level at each round.)
         std::vector<Box*> stack;
+        if (!unsettled.empty()) document->layoutStrictRecent |= 1;
         for (Box* b : unsettled) {
           b->memoStrict = true;
           b->memoStrictFresh = true;
@@ -470,6 +553,8 @@ Tree* UpdateLayout(Quanta::Context& ctx, dom::Document* document) {
           }
         }
         tree->memoInconsistent.clear();
+        tree->paintFrom = 0;  // (a box left as it was in this round may have been laid out anew in the one before)
+        tree->overflowPartsBefore.reset();
         LayoutRoot(lc);
       }
       if (std::getenv("SOLAR_LAYOUT_DEBUG")) std::fprintf(stderr, "[%.0f ms] layout pass %d attempt %d [doc %llu style %llu cache %llu author %llu anim %llu state %llu cascades %llu] (%s): build %.1f ms, layout %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count() - 0, pass, attempt, (unsigned long long)dom::DocumentVersion(), (unsigned long long)css::StyleVersion(), (unsigned long long)css::StyleCacheVersion(), (unsigned long long)css::SheetsVersion(), (unsigned long long)css::AnimationVersion(), (unsigned long long)dom::StateVersion(), (unsigned long long)css::BuildCountForDebug(), g_layoutCause, std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());

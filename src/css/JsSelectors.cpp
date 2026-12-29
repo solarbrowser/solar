@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "solar/web/BuiltinScripts.h"
 #include "solar/css/CssBindings.h"
 #include "solar/css/Cssom.h"
 #include "solar/css/Selectors.h"
@@ -217,13 +218,13 @@ void Install(Host& host) {
   qe::DefineMethod(element, "webkitMatchesSelector", Matches, 1);
   qe::DefineMethod(element, "closest", Closest, 1);
   // The CSS namespace object: an object with static operations and no constructor.
-  host.Evaluate("globalThis.CSS = Object.create(Object.prototype); Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });");
+  web::EvaluateBuiltinScript(host, "globalThis.CSS = Object.create(Object.prototype); Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });", "css-namespace.js");
   qe::DefineGlobalFunction(ctx, "__solarCssEscape", Escape, 1);
   InstallCssSupports(ctx);
-  host.Evaluate("for (const name of ['CSSRuleList', 'StyleSheetList', 'MediaList', 'CSSStyleDeclaration']) Object.defineProperty(globalThis[name].prototype, Symbol.iterator, { value: Array.prototype[Symbol.iterator], writable: true, configurable: true });");
-  host.Evaluate("Object.defineProperty(CSS, 'supports', { value: __solarCssSupports, writable: true, enumerable: true, configurable: true }); delete globalThis.__solarCssSupports; Object.defineProperty(CSS, 'registerProperty', { value: __solarCssRegisterProperty, writable: true, enumerable: true, configurable: true }); delete globalThis.__solarCssRegisterProperty;");
+  web::EvaluateBuiltinScript(host, "for (const name of ['CSSRuleList', 'StyleSheetList', 'MediaList', 'CSSStyleDeclaration']) Object.defineProperty(globalThis[name].prototype, Symbol.iterator, { value: Array.prototype[Symbol.iterator], writable: true, configurable: true });", "css-iterators.js");
+  web::EvaluateBuiltinScript(host, "Object.defineProperty(CSS, 'supports', { value: __solarCssSupports, writable: true, enumerable: true, configurable: true }); delete globalThis.__solarCssSupports; Object.defineProperty(CSS, 'registerProperty', { value: __solarCssRegisterProperty, writable: true, enumerable: true, configurable: true }); delete globalThis.__solarCssRegisterProperty;", "css-functions.js");
   // adoptedStyleSheets is an observable array: the engine's array behind a proxy that checks what goes in.
-  host.Evaluate(R"JS((function () {
+  web::EvaluateBuiltinScript(host, R"JS((function () {
     const validate = globalThis.__solarAdoptValidate, changed = globalThis.__solarAdoptChanged;
     delete globalThis.__solarAdoptValidate;
     delete globalThis.__solarAdoptChanged;
@@ -264,8 +265,8 @@ void Install(Host& host) {
       backing.length = 0;
       for (let i = 0; i < items.length; ++i) Reflect.defineProperty(backing, String(i), { value: items[i], writable: true, enumerable: true, configurable: true });
     });
-  })();)JS");
-  host.Evaluate("Object.defineProperty(CSS, 'escape', { value: __solarCssEscape, writable: true, enumerable: true, configurable: true }); delete globalThis.__solarCssEscape;");
+  })();)JS", "css-adopted-sheets.js");
+  web::EvaluateBuiltinScript(host, "Object.defineProperty(CSS, 'escape', { value: __solarCssEscape, writable: true, enumerable: true, configurable: true }); delete globalThis.__solarCssEscape;", "css-escape.js");
 }
 
 }  // namespace

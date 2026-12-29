@@ -86,6 +86,7 @@ Element* ControlOfChange(Node* node) {
 
 void (*g_changeHook)(Node*, uint8_t) = nullptr;
 void (*g_insertHook)(Node*) = nullptr;
+void (*g_frameDocumentHook)(Element*) = nullptr;
 void (*g_commitHook)() = nullptr;
 bool g_appending = false;
 

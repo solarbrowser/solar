@@ -1690,6 +1690,8 @@ int PageMain(Shared& shared, int argc, char** argv) {
   // The pages this window went through, and where in them it is (back and forward move along them); a page left by going back or forward is not added again.
 
   // The page: an isolate, the network, and a window's worth of APIs in a realm.
+  // (A page's heap is one of many a browser holds: the collector keeps it small and gives back what it frees.)
+  qe::SetMemoryMode(qe::MemoryMode::Lean);
   auto isolate = qe::Isolate::Create();
   g_mihistIsolate = isolate.get();
   isolate->SetModuleHooks(solar::html::MakeModuleHooks());

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "solar/dom/Node.h"
@@ -91,6 +92,24 @@ struct SubgridTracks {
   double gap = 0;
 };
 
+// A glyph of a piece of text, as layout and painting read it: 8 bytes, where a font::Glyph is 24 (a page of a million and a half characters kept 36 MB of
+// them). Read through TextPiece (IdAt, ClusterAt, OffsetAt): what does not fit here, and the offsets that only marks and the like have, is in TextPiece::extras.
+struct PieceGlyph {
+  float advance = 0;      // in em
+  uint16_t id = 0;        // (unless the piece has extras)
+  uint16_t cluster = 0;   // relative to the piece's begin (unless the piece has extras)
+};
+static_assert(sizeof(PieceGlyph) == 8);
+struct GlyphOffset {
+  float x = 0, y = 0;  // in em, as font::Glyph has them
+};
+// What a glyph of a piece that has them has besides: its offsets, and its id and cluster whole. One for every glyph of the piece, or none.
+struct GlyphExtra {
+  GlyphOffset offset;
+  uint32_t id = 0;
+  uint32_t cluster = 0;
+};
+
 // A piece of text on a line, shaped.
 struct TextPiece {
   Box* box = nullptr;           // the text box it is of
@@ -99,7 +118,11 @@ struct TextPiece {
   Coord baselineShift;          // from the line's baseline, up positive
   Coord fontSize{16};
   std::shared_ptr<font::Face> face;
-  ThinVector<font::Glyph> glyphs;  // advances in em, clusters relative to `begin`
+  ThinVector<PieceGlyph> glyphs;   // advances in em, clusters relative to `begin`
+  ThinVector<GlyphExtra> extras;    // one for each glyph where any glyph of the piece has an offset, or an id or a cluster too large for a PieceGlyph; empty otherwise (nearly always)
+  uint32_t IdAt(size_t i) const { return extras.empty() ? glyphs[i].id : extras[i].id; }
+  uint32_t ClusterAt(size_t i) const { return extras.empty() ? glyphs[i].cluster : extras[i].cluster; }
+  GlyphOffset OffsetAt(size_t i) const { return extras.empty() ? GlyphOffset{} : extras[i].offset; }
   // The glyphs are of more than one face where the text is (a character the first face does not have is from another): each stretch with its face.
   struct FaceRun {
     std::shared_ptr<font::Face> face;
@@ -187,7 +210,15 @@ struct BoxRare {
   std::unique_ptr<SubgridStore> subgridStore;
 };
 
+// What a block container's inline contents come to before they are broken into lines (the text processed, shaped and its break opportunities found), kept from the
+// sizes of its contents for its layout in the same layout: see Inline.cpp. A box that goes takes its own with it.
+extern thread_local size_t g_preparedTextLive;
+void ForgetPreparedText(const Box* box);
+
 struct Box {
+  ~Box() {
+    if (g_preparedTextLive) ForgetPreparedText(this);
+  }
   enum class Kind : uint8_t { Block, Inline, Text, LineBreak };
   Kind kind = Kind::Block;
   bool anonymous = false;
@@ -257,21 +288,32 @@ struct Box {
   // (Only the boxes that are laid out as block-level boxes have them, which is a part of the boxes; one is ~400 bytes, so it is made when the first is stored.)
   // The first way is kept with the store and the second apart, made when it is first written: most boxes are only ever laid out in one way, and two ways
   // together were a block of 768 bytes for each block of a page (more than the box).
-  struct MemoStore {
-    LayoutMemo first;
+  // (What few boxes have, the second way and how a box out of the flow was placed, is apart again: the store is then a size class of 192 bytes, not 224.)
+  struct MemoExtra {
     std::unique_ptr<LayoutMemo> second;
     std::unique_ptr<PlacedMemo> placed;  // a box taken out of the flow: how it was placed last
     uint32_t placedSerial = 0;           // the tree in which it was last placed (see PlacedMemo)
+  };
+  struct MemoStore {
+    LayoutMemo first;
+    std::unique_ptr<MemoExtra> extra;
+    MemoExtra& Extra() {
+      if (!extra) extra = std::make_unique<MemoExtra>();
+      return *extra;
+    }
+    LayoutMemo* Second() const { return extra ? extra->second.get() : nullptr; }
+    PlacedMemo* Placed() const { return extra ? extra->placed.get() : nullptr; }
   };
   std::unique_ptr<MemoStore> memoStore;
   LayoutMemo& Memo(int i) {
     if (!memoStore) memoStore = std::make_unique<MemoStore>();
     if (i == 0) return memoStore->first;
-    if (!memoStore->second) memoStore->second = std::make_unique<LayoutMemo>();
-    return *memoStore->second;
+    MemoExtra& extra = memoStore->Extra();
+    if (!extra.second) extra.second = std::make_unique<LayoutMemo>();
+    return *extra.second;
   }
   // The way in slot i, or null when there is none written.
-  const LayoutMemo* MemoAt(int i) const { return !memoStore ? nullptr : i == 0 ? &memoStore->first : memoStore->second.get(); }
+  const LayoutMemo* MemoAt(int i) const { return !memoStore ? nullptr : i == 0 ? &memoStore->first : memoStore->Second(); }
   bool MemoValid(int i) const {
     const LayoutMemo* memo = MemoAt(i);
     return memo && memo->valid;
@@ -279,7 +321,7 @@ struct Box {
   void InvalidateMemos() {
     if (!memoStore) return;
     memoStore->first.valid = false;
-    if (memoStore->second) memoStore->second->valid = false;
+    if (LayoutMemo* second = memoStore->Second()) second->valid = false;
   }
   // (The flags are kept together: one apart from the next left seven bytes empty each time, and the box a size class larger.)
   bool scrollbarForce[2] = {false, false};  // a scrollbar overflow: auto came to need: [0] the one on the right or left, [1] the one at the bottom
@@ -298,10 +340,17 @@ struct Box {
   uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
-  enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kVertical = 16, kKnown = 128 };
+  // kHeights: a box whose layout reads the height of its containing block, or whose children read whether its own is definite (a percentage height, min-height or max-height,
+  // stretch, a percentage flex-basis or top or bottom; a replaced box, a ratio, a grid, a table, columns, a control): without one, a box is laid out the same whatever that height is.
+  enum Feature : uint8_t { kScroller = 1, kIframe = 2, kSticky = 4, kOutOfFlow = 8, kVertical = 16, kHeights = 32, kKnown = 128 };
   uint8_t FeaturesBelow() const;
+  // What is under it is to be looked at again (its styles or its children changed where they are): for it and the boxes it is in.
+  void ForgetFeatures() {
+    for (Box* b = this; b; b = b->parent) b->featuresBelow = 0;
+  }
   // Intrinsic widths, cached.
   Coord minContent{-1}, maxContent{-1};
+  uint32_t selectorBuilt = UINT32_MAX;  // an element's box: the count of changes in its nodes (not in their styles) when they were last known to be what its boxes are of (see RestyleInPlace)
 
   // The rare fields: R() to read them (the defaults where the box has none), W() to write them (made on the first write).
   std::unique_ptr<BoxRare> rare;
@@ -362,7 +411,7 @@ inline void Box::SetSticky(double x, double y) {
   }
 }
 static_assert(sizeof(Box) <= 256, "Box grew past its size class");
-static_assert(sizeof(Box::MemoStore) <= 224, "the store of the ways a box was laid out grew past its size class");
+static_assert(sizeof(Box::MemoStore) <= 192, "the store of the ways a box was laid out grew past its size class");
 
 // Whether the box is painted as a stacking context: what its style says, and a flex or grid item with a z-index, positioned or not (the style alone does not know it is one).
 inline bool IsStackingContext(const Box& box) {
@@ -394,6 +443,7 @@ struct Tree {
   bool damaged = false;  // boxes were taken out of it for the tree that replaces it
   uint64_t styleVersion = 0;  // of the styles when it was built (see Graft)
   uint64_t builtFor = 0;  // the versions of the tree and of style it was made from
+  std::shared_ptr<void> derivedStyles;  // the copies of styles its builder made (a flex item's display made a block's): the next build finds them by what they were made from
   // What the painter worked out of the boxes (how they look beyond what the layout has), kept for as long as the tree is what it was: the
   // list of what is painted is made again as the page is scrolled, from the same boxes. It is the painter's: it is of its own type.
   std::shared_ptr<void> paintCache;
@@ -402,6 +452,40 @@ struct Tree {
   // How far elements (and the viewport, under the document) are scrolled; carried over when the tree is made again.
   std::unordered_map<const dom::Node*, std::pair<double, double>> scroll;
   std::vector<std::unique_ptr<Box>> detached;  // boxes the tree no longer holds, kept so that pointers stay good
+  // What the painter may take over of what it worked out for the tree before: the serial of that tree when this one was made from it in one layout of one pass (a box
+  // that layout left as it was is then as it was painted), 0 otherwise. And the boxes whose style, or whose place out of the flow, changed under a box left as it was.
+  uint64_t paintFrom = 0;
+  std::vector<const Box*> paintTouched;
+  // Whether what was worked out of a box for the tree before (paintFrom) is good for this one: layout left it as it was, and nothing under it is in paintTouched.
+  bool KeptFromBefore(const Box& box) {
+    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!touchedKnown) {
+      touchedKnown = true;
+      for (const Box* b : paintTouched) {
+        for (; b && touched.insert(b).second; b = b->parent) {}
+      }
+    }
+    return !touched.count(&box);
+  }
+  bool touchedKnown = false;
+  std::unordered_set<const Box*> touched;  // the boxes of paintTouched and those they are in
+  // The same for what the scrollable overflow and the features of boxes are made of: the boxes of paintTouched but those that were only given other colors (their
+  // places, sizes and every other part of their styles are as they were), and those they are in.
+  std::vector<const Box*> geometryTouched;
+  bool GeometryKeptFromBefore(const Box& box) {
+    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!geometryTouchedKnown) {
+      geometryTouchedKnown = true;
+      for (const Box* b : geometryTouched) {
+        for (; b && geometryTouchedSet.insert(b).second; b = b->parent) {}
+      }
+    }
+    return !geometryTouchedSet.count(&box);
+  }
+  bool geometryTouchedKnown = false;
+  std::unordered_set<const Box*> geometryTouchedSet;
+  // What the boxes under a box add to the scrollable overflow of the viewport (see ScrollableOverflow), of this tree and of the one it was made from.
+  std::shared_ptr<void> overflowParts, overflowPartsBefore;
   // The scrollable overflow of the viewport, worked out once for the tree.
   bool overflowCached = false;
   dom::Element* overflowFor = nullptr;

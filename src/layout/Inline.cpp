@@ -238,14 +238,14 @@ struct TextData {
   double size = 16;
   double letterSpacing = 0, wordSpacing = 0;
   // The width of the glyphs before each byte, made when the first width is asked (the runs do not change after they are shaped): any [b, e) is then a difference.
-  mutable std::vector<long double> widthBefore;
+  mutable std::vector<double> widthBefore;
 };
 
 // How wide [b, e) of the box's text is.
 double WidthOf(const TextData& data, size_t b, size_t e) {
   if (data.widthBefore.empty()) {
     const size_t size = data.box ? data.box->processed.size() : 0;
-    std::vector<long double> before(size + 2, 0);
+    std::vector<double> before(size + 2, 0);
     for (const Run& run : data.runs) {
       for (const font::Glyph& g : run.glyphs) {
         if (g.cluster <= size) before[g.cluster + 1] += g.advance * data.size;
@@ -297,10 +297,31 @@ struct Collector {
   Collector(LayoutContext& l, Box& c) : lc(l), container(c) {}
 
   // The text after white space processing.
-  std::string Process(Box& text) {
+  // Whether collapsing leaves the text as it is (no tab, newline, return or form feed, no two spaces together, no space at its start after one), as most text is: then it is
+  // not made again, a byte at a time with where each came from.
+  bool CollapsesToItself(const std::string& in) const {
+    static const bool off = std::getenv("SOLAR_NO_SAME_TEXT") != nullptr;
+    if (off || (lastWasSpace && !in.empty() && in[0] == ' ')) return false;
+    char before = 0;
+    for (const char c : in) {
+      if (c == '\t' || c == '\n' || c == '\r' || c == '\f' || (c == ' ' && before == ' ')) return false;
+      before = c;
+    }
+    return true;
+  }
+
+  // The text as it is laid out; `same` when that is the box's text as it is.
+  std::string Process(Box& text, bool& same) {
     const BoxStyle& s = *text.style;
     std::string transformed;
     const bool transforms = s.textTransform == TextTransform::Uppercase || s.textTransform == TextTransform::Lowercase || s.textTransform == TextTransform::Capitalize;
+    same = false;
+    if (!transforms && s.whiteSpaceCollapse == WhiteSpaceCollapse::Collapse && CollapsesToItself(text.text.str())) {
+      if (!text.text.str().empty()) lastWasSpace = text.text.str().back() == ' ';
+      text.processedSource.reset();
+      same = true;
+      return std::string();
+    }
     if (transforms) transformed = Transform(text.text, s.textTransform, s.lang);
     const std::string& in = transforms ? transformed : text.text.str();
     std::string out;
@@ -440,8 +461,9 @@ struct Collector {
   }
 
   void AddText(Box& box) {
-    std::string made = Process(box);
-    if (made == box.text.str()) box.processed = box.text;  // (the characters are shared: nothing was collapsed or transformed, as in most text)
+    bool same = false;
+    std::string made = Process(box, same);
+    if (same || made == box.text.str()) box.processed = box.text;  // (the characters are shared: nothing was collapsed or transformed, as in most text)
     else box.processed = std::move(made);
     if (box.processed.empty()) return;
     auto data = std::make_unique<TextData>();
@@ -614,14 +636,26 @@ struct Collector {
       run.end = end;
       run.rtl = runRtl;
       run.face = runFace;
-      std::string slice = text.substr(runBegin, end - runBegin);
-      run.glyphs = runFace->Shape(slice, options);
+      run.glyphs = runFace->Shape(std::string_view(text).substr(runBegin, end - runBegin), options);
       for (font::Glyph& g : run.glyphs) g.cluster += static_cast<uint32_t>(runBegin);
       // tabs and word spacing
       data.runs.push_back(std::move(run));
     };
+    const bool levels = !data.levels.empty();
     for (size_t i = 0; i < text.size();) {
       const size_t start = i;
+      // (A printable ASCII character with its face known, in left to right text: what is below comes to that face, and the run goes on while it is the same.)
+      if (const unsigned char b = static_cast<unsigned char>(text[i]); b >= 0x20 && b < 0x7F && set.ascii[b] && !levels) {
+        const std::shared_ptr<font::Face>* face = set.ascii[b];
+        if (*face != runFace || runRtl) {
+          flush(start);
+          runBegin = start;
+          runFace = *face;
+          runRtl = false;
+        }
+        ++i;
+        continue;
+      }
       const char32_t cp = DecodeAt(text, i);
       // (A mark or a line's end is drawn with the first font; a mark then with what is before it, below.)
       // (By reference: a face for each character was a count up and down of it.)
@@ -823,6 +857,84 @@ void MeasureAtom(LayoutContext& lc, Atom& a, double availableForAtomic) {
 }  // namespace
 
 // (A box laid out again has its pieces made again.)
+namespace {
+// A block container's inline contents before they are broken into lines: processed, shaped, their levels and break opportunities found. Made for the sizes of the
+// contents and kept for the layout of the container in the same layout, which is nearly always next (a flex or grid item is measured and then laid out): the text is
+// then processed, shaped and gone through for breaks once and not twice. Only for a layout: let go of when it is done, and when a box goes.
+struct Prepared {
+  std::vector<std::unique_ptr<TextData>> texts;
+  std::vector<Atom> atoms;
+  std::string all;
+  std::vector<size_t> atomStart;
+  bool bidiActive = false;
+  uint8_t paragraphLevel = 0;
+  std::vector<char> breaks;
+  size_t bytes = 0;
+};
+
+std::unique_ptr<Prepared> Prepare(LayoutContext& lc, Box& container) {
+  auto made = std::make_unique<Prepared>();
+  Collector collector(lc, container);
+  collector.Collect(container);
+  if (!collector.atoms.empty()) {
+    collector.Finish();
+    FindBreaks(collector.all, *container.style, made->breaks);
+  }
+  made->texts = std::move(collector.texts);
+  made->atoms = std::move(collector.atoms);
+  made->all = std::move(collector.all);
+  made->atomStart = std::move(collector.atomStart);
+  made->bidiActive = collector.bidiActive;
+  made->paragraphLevel = collector.paragraphLevel;
+  size_t bytes = sizeof(Prepared) + made->all.size() * 2 + made->atoms.size() * (sizeof(Atom) + sizeof(size_t));
+  for (const auto& t : made->texts) {
+    bytes += sizeof(TextData) + t->levels.size();
+    for (const Run& r : t->runs) bytes += sizeof(Run) + r.glyphs.size() * sizeof(font::Glyph);
+  }
+  made->bytes = bytes;
+  return made;
+}
+
+struct PreparedCache {
+  std::unordered_map<const Box*, std::unique_ptr<Prepared>> kept;
+  size_t bytes = 0;
+};
+thread_local PreparedCache g_prepared;
+constexpr size_t kPreparedBudget = size_t(8) << 20;  // (a few MB at most at a time: what is kept is let go of as each container is laid out)
+
+// What is kept for the container (taken: the caller has it), or null.
+std::unique_ptr<Prepared> TakePrepared(const Box& container) {
+  if (!g_preparedTextLive) return nullptr;
+  const auto found = g_prepared.kept.find(&container);
+  if (found == g_prepared.kept.end()) return nullptr;
+  std::unique_ptr<Prepared> taken = std::move(found->second);
+  g_prepared.bytes -= taken->bytes;
+  g_prepared.kept.erase(found);
+  g_preparedTextLive = g_prepared.kept.size();
+  return taken;
+}
+
+// Whether what the container's inline contents come to is the same in its sizes and its layout: not when ::first-line styles them differently in each.
+bool MayKeepPrepared(const Box& container) { return !container.R().firstLineStyle; }
+}  // namespace
+
+thread_local size_t g_preparedTextLive = 0;
+
+void ForgetPreparedText(const Box* box) {
+  const auto found = g_prepared.kept.find(box);
+  if (found == g_prepared.kept.end()) return;
+  g_prepared.bytes -= found->second->bytes;
+  g_prepared.kept.erase(found);
+  g_preparedTextLive = g_prepared.kept.size();
+}
+
+void ClearPreparedText() {
+  if (!g_preparedTextLive) return;
+  g_prepared.kept.clear();
+  g_prepared.bytes = 0;
+  g_preparedTextLive = 0;
+}
+
 static void ClearFragments(Box& box) {
   for (auto& child : box.children) {
     if (child->kind != Box::Kind::Inline && child->kind != Box::Kind::Text) continue;
@@ -858,13 +970,20 @@ void TakeGlyphs(TextData& data, TextPiece& tp) {
     if (count > before) ++crossed;
   }
   tp.glyphs.reserve(count);
+  bool withExtras = false;
   for (Run& run : data.runs) {
     if (run.end <= begin || run.begin >= end) continue;
     const size_t first = tp.glyphs.size();
     range(run, [&](const font::Glyph& glyph) {
-      font::Glyph g = glyph;
-      g.cluster -= static_cast<uint32_t>(begin);
-      tp.glyphs.push_back(g);
+      const uint32_t cluster = glyph.cluster - static_cast<uint32_t>(begin);
+      // (The extras are kept only for a piece that needs them: until then each glyph's are made from its PieceGlyph when the first comes.)
+      if (!withExtras && (glyph.xOffset != 0 || glyph.yOffset != 0 || glyph.id > UINT16_MAX || cluster > UINT16_MAX)) {
+        withExtras = true;
+        tp.extras.reserve(count);
+        for (const PieceGlyph& before : tp.glyphs) tp.extras.push_back({GlyphOffset{}, before.id, before.cluster});
+      }
+      if (withExtras) tp.extras.push_back({GlyphOffset{glyph.xOffset, glyph.yOffset}, glyph.id, cluster});
+      tp.glyphs.push_back({static_cast<float>(glyph.advance), static_cast<uint16_t>(glyph.id), static_cast<uint16_t>(cluster)});
     });
     // (A piece of one face, the face of the piece, needs no stretches: the painter takes the face of the piece for all of it.)
     if (tp.glyphs.size() > first && !(crossed == 1 && run.face == tp.face)) tp.faceRuns.push_back({run.face, first, tp.glyphs.size()});
@@ -878,15 +997,20 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
   container.lines.clear();
   ClearFragments(container);
   baselineOut = -1;
-  Collector collector(lc, container);
-  collector.Collect(container);
+  std::unique_ptr<Prepared> kept = MayKeepPrepared(container) ? TakePrepared(container) : nullptr;
+  if (!kept) kept = Prepare(lc, container);
+  Prepared& collector = *kept;
   if (collector.atoms.empty()) return 0;
-  collector.Finish();
-  std::vector<char> breaks;
-  FindBreaks(collector.all, *container.style, breaks);
+  const std::vector<char>& breaks = collector.breaks;
 
   // Split text atoms at break opportunities, and measure.
   std::vector<Atom> atoms;
+  {
+    // (As many as there are opportunities, at most: counted, so that the pieces are not copied each time the list grows.)
+    size_t opportunities = 0;
+    for (char b : breaks) opportunities += b != 0;
+    atoms.reserve(collector.atoms.size() + opportunities + 1);
+  }
   for (size_t i = 0; i < collector.atoms.size(); ++i) {
     Atom a = collector.atoms[i];
     if (a.kind == Atom::Kind::Text) {
@@ -942,6 +1066,7 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
 
   // ---- Chunks: runs of atoms up to a break opportunity ----
   std::vector<Chunk> chunks;
+  chunks.reserve(atoms.size());
   {
     Chunk current;
     current.atoms.pool = &atoms;
@@ -1711,8 +1836,6 @@ double LayoutInlineContentOnce(LayoutContext& lc, Box& container, double width, 
   }
   for (Box* f : deferredFloats) placeFloat(f);
   baselineOut = lastBaselineFromTop;
-  // The lines' boxes: floats and the like (placed by the caller).
-  for (Box* b : collector.floatsAndOthers) (void)b;
   return lineTop;
 }
 
@@ -1734,13 +1857,27 @@ void ClampToWidthLimits(const Box& b, double& mn, double& mx) {
 }  // namespace
 
 void InlineContentSizesOnce(LayoutContext& lc, Box& container, double& minContent, double& maxContent, double* firstWord) {
-  Collector collector(lc, container);
-  collector.Collect(container);
-  collector.Finish();
+  // (Kept for the layout of the container, unless this is the first line's sizes: see FirstLine.)
+  const bool mayKeep = !firstWord && MayKeepPrepared(container);
+  std::unique_ptr<Prepared> made;
+  Prepared* found = nullptr;
+  if (mayKeep && g_preparedTextLive) {
+    const auto at = g_prepared.kept.find(&container);
+    if (at != g_prepared.kept.end()) found = at->second.get();
+  }
+  if (!found) {
+    made = Prepare(lc, container);
+    found = made.get();
+  }
+  const Prepared& collector = *found;
+  if (made && mayKeep && !made->atoms.empty() && g_prepared.bytes + made->bytes <= kPreparedBudget) {
+    g_prepared.bytes += made->bytes;
+    g_prepared.kept[&container] = std::move(made);
+    g_preparedTextLive = g_prepared.kept.size();
+  }
   minContent = maxContent = 0;
   if (collector.atoms.empty()) return;
-  std::vector<char> breaks;
-  FindBreaks(collector.all, *container.style, breaks);
+  const std::vector<char>& breaks = collector.breaks;
   double line = 0, word = 0;  // the max-content line so far, the min-content unbreakable piece so far
   double hanging = 0;         // the collapsible space at the end of the line so far: it does not count when the line ends
   bool firstDone = false;

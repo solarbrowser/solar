@@ -4,9 +4,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include <cstring>
 #include "solar/html/Tokenizer.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "solar/html/Entities.h"
 
@@ -110,6 +112,7 @@ void CodePoints::Widen(uint8_t width) {
 }
 
 void CodePoints::Insert(size_t at, const CodePoints& text) {
+  odd_ = odd_ || text.odd_;
   if (text.width_ > width_) Widen(text.width_);
   if (width_ == 1) {
     narrow_.insert(at, text.narrow_);
@@ -136,15 +139,59 @@ CodePoints Tokenizer::Normalize(std::string_view markup) {
   CodePoints out;
   out.reserve(markup.size());
   // Newlines: CR LF and a lone CR are both a LF.
+  static const bool each = std::getenv("SOLAR_DECODE_EACH") != nullptr;
   bool afterCr = false;
-  DecodeUtf8Into(markup, [&](char32_t c) {
-    if (c == '\n' && afterCr) {
+  if (each) {
+    DecodeUtf8Into(markup, [&](char32_t c) {
+      if (c == '\n' && afterCr) {
+        afterCr = false;
+        return;
+      }
+      afterCr = c == '\r';
+      out.push_back(afterCr ? U'\n' : c);
+    });
+    return out;
+  }
+  // (A run of ASCII with no CR in it is put in as it is, and what is between such runs decoded: a byte below 0x80 is never part of a UTF-8 sequence, so a sequence it
+  // cuts short is the same U+FFFD either way. Each code point went in by itself.)
+  const size_t n = markup.size();
+  size_t i = 0;
+  while (i < n) {
+    const unsigned char b = static_cast<unsigned char>(markup[i]);
+    if (b < 0x80) {
+      if (b == '\n' && afterCr) {
+        afterCr = false;
+        ++i;
+        continue;
+      }
+      if (b == '\r') {
+        out.push_back(U'\n');
+        afterCr = true;
+        ++i;
+        continue;
+      }
       afterCr = false;
-      return;
+      size_t j = i + 1;
+      // (Eight bytes at a time: a word with no byte of 0x80 or above and no CR is all of the run; the bytes of the first one that has one are looked at one by one.)
+      static constexpr uint64_t kOnes = 0x0101010101010101ull, kHigh = 0x8080808080808080ull, kCr = 0x0D0D0D0D0D0D0D0Dull;
+      while (j + 8 <= n) {
+        uint64_t word;
+        std::memcpy(&word, markup.data() + j, 8);
+        const uint64_t cr = word ^ kCr;
+        if ((word | ((cr - kOnes) & ~cr)) & kHigh) break;
+        j += 8;
+      }
+      while (j < n && static_cast<unsigned char>(markup[j]) < 0x80 && markup[j] != '\r') ++j;
+      out.AppendAscii(markup.substr(i, j - i));
+      i = j;
+      continue;
     }
-    afterCr = c == '\r';
-    out.push_back(afterCr ? U'\n' : c);
-  });
+    afterCr = false;
+    size_t j = i + 1;
+    while (j < n && static_cast<unsigned char>(markup[j]) >= 0x80) ++j;
+    DecodeUtf8Into(markup.substr(i, j - i), [&](char32_t c) { out.push_back(c); });
+    i = j;
+  }
   return out;
 }
 
@@ -276,7 +323,6 @@ void Tokenizer::StartTag(Token::Type type) {
 
 void Tokenizer::StartAttribute() {
   CommitAttribute();
-  attribute_ = TokenAttribute();
   attributeActive_ = true;
   attributeDropped_ = false;
 }
@@ -295,7 +341,7 @@ void Tokenizer::CommitAttribute() {
   if (attributeActive_ && !attributeDropped_) current_.attributes.push_back(std::move(attribute_));
   attributeActive_ = false;
   attributeDropped_ = false;
-  attribute_ = TokenAttribute();
+  attribute_.Clear();
 }
 
 void Tokenizer::AppendToTagName(char32_t c) { AppendUtf8(current_.name, c); }
@@ -383,6 +429,32 @@ void Tokenizer::ReferenceEnd() {
 
 // ---- The states ----
 
+namespace {
+bool ByRuns() {
+  static const bool on = std::getenv("SOLAR_TOKENIZE_EACH") == nullptr;
+  return on;
+}
+}  // namespace
+
+// Moves past the ASCII code points from pos_ on up to one that `stop` stops at, and appends them to `out`: what each of them would have done one by one, where
+// none is an odd one (an input stream error). Each code point of a page's text, attribute values and names went through the state machine by itself.
+template <class Stop>
+void Tokenizer::TakeAsciiRun(std::string& out, Stop stop) {
+  const char* data = input_.NarrowData();
+  if (!data || input_.MayHaveOdd() || !ByRuns()) return;
+  const size_t end = Available();
+  size_t i = pos_;
+  while (i < end) {
+    const unsigned char b = static_cast<unsigned char>(data[i]);
+    if (b >= 0x80 || stop(b)) break;
+    ++i;
+  }
+  if (i > pos_) {
+    out.append(data + pos_, i - pos_);
+    pos_ = i;
+  }
+}
+
 bool Tokenizer::TakeText(std::string& out) {
   if (!queue_.empty() || finished_) return false;
   const bool rcdata = state_ == State::Rcdata || state_ == State::Data;
@@ -390,6 +462,8 @@ bool Tokenizer::TakeText(std::string& out) {
   const size_t end = Available();
   const size_t start = pos_;
   while (pos_ < end) {
+    TakeAsciiRun(out, [rcdata](unsigned char b) { return b == '<' || b == 0 || (rcdata && b == '&'); });
+    if (pos_ >= end) break;
     const char32_t c = input_[pos_];
     if (c == '<' || c == 0 || (rcdata && c == '&')) break;
     CheckNextInput();
@@ -400,7 +474,7 @@ bool Tokenizer::TakeText(std::string& out) {
 }
 
 void Tokenizer::CheckNextInput() {
-  if (pos_ >= input_.size() || pos_ < reported_) return;
+  if (!input_.MayHaveOdd() || pos_ >= input_.size() || pos_ < reported_) return;
   reported_ = pos_ + 1;
   const char32_t c = input_[pos_];
   if ((c < 0x20 && c != 0 && !IsWhitespace(c) && c != '\r') || (c >= 0x7F && c <= 0x9F)) Error("control-character-in-input-stream");
@@ -482,6 +556,7 @@ void Tokenizer::Step() {
       break;
     }
     case S::TagName: {
+      TakeAsciiRun(current_.name, [](unsigned char b) { return IsWhitespace(b) || b == '/' || b == '>' || b == 0 || IsUpperAlpha(b); });
       const char32_t c = Consume();
       if (IsWhitespace(c)) state_ = S::BeforeAttributeName;
       else if (c == '/') state_ = S::SelfClosingStartTag;
@@ -656,6 +731,7 @@ void Tokenizer::Step() {
       break;
     }
     case S::AttributeName: {
+      TakeAsciiRun(attribute_.name, [](unsigned char b) { return IsWhitespace(b) || b == '/' || b == '>' || b == '=' || b == 0 || b == '"' || b == '\'' || b == '<' || IsUpperAlpha(b); });
       const char32_t c = Consume();
       if (IsWhitespace(c) || c == '/' || c == '>' || c == kEof) { FinishAttributeName(); Reconsume(); state_ = S::AfterAttributeName; }
       else if (c == '=') { FinishAttributeName(); state_ = S::BeforeAttributeValue; }
@@ -689,6 +765,7 @@ void Tokenizer::Step() {
     case S::AttributeValueDoubleQuoted:
     case S::AttributeValueSingleQuoted: {
       const char32_t quote = state_ == S::AttributeValueDoubleQuoted ? '"' : '\'';
+      TakeAsciiRun(attribute_.value, [quote](unsigned char b) { return b == quote || b == '&' || b == 0; });
       const char32_t c = Consume();
       if (c == quote) state_ = S::AfterAttributeValueQuoted;
       else if (c == '&') { returnState_ = state_; state_ = S::CharacterReference; }

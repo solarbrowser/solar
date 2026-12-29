@@ -647,6 +647,11 @@ class XmlParser {
       dom::AppendAttr(element, dom::NewAttr(ctx_, document_, attributeNs, attributePrefix, attributeLocal, attribute.value));
     }
     openName_ = qualified;
+    // A script the parser makes is the parser's to run, when its end tag is reached; putting it in the tree does not run it.
+    if (element->IsHtml("script")) {
+      element->MakeX().scriptParserInserted = true;
+      element->MakeX().scriptForceAsync = false;
+    }
     dom::InsertUnchecked(element, parent, nullptr);
     return element;
   }

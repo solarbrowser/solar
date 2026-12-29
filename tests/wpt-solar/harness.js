@@ -1,5 +1,15 @@
 // The part of WPT's testharness.js that the url tests use, and nothing else.
 (function () {
+  // When the run is complete, as testharness has it: the page has loaded (and its load handlers have run), and every test that was started has ended (or the page that
+  // said it would call done() has called it). The runner stops then, rather than when nothing is left to run: a page with an animation running had it to the end of its time.
+  // (And the runner has run the page's script to its end: a synchronous request in it runs timers, which can come before the tests after it are made.)
+  let loaded = typeof document === 'undefined' || document.readyState === 'complete';
+  let scriptDone = false;
+  let explicitDone = false, doneCalled = false;
+  globalThis.__wptScriptDone = () => { scriptDone = true; checkComplete(); };
+  let checkComplete = () => {};
+  globalThis.__wptLoaded = () => { if (!loaded) { loaded = true; checkComplete(); } };
+  if (!loaded && typeof addEventListener === 'function') addEventListener('load', () => setTimeout(() => globalThis.__wptLoaded(), 0));
   const results = [];
   const pending = [];
   const skips = globalThis.__skip || [];
@@ -113,7 +123,7 @@
   };
   globalThis.self = globalThis;
   // The testharness call that ends a file with asynchronous tests; the runner ends them by itself.
-  globalThis.done = () => {};
+  globalThis.done = () => { doneCalled = true; checkComplete(); };
 
   globalThis.assert_unreached = (description) => fail('reached unreachable code', description);
   globalThis.assert_array_equals = (actual, expected, description) => {
@@ -495,6 +505,7 @@
   globalThis.setup = (func, properties) => {
     // A page that allows uncaught exceptions has them reported (as error events) without failing the test.
     const props = typeof func === 'function' ? properties : func;
+    if (props && (props.explicit_done || props.single_test)) explicitDone = true;
     if (props && props.allow_uncaught_exception && typeof addEventListener === 'function') addEventListener('error', (e) => { if (e && typeof e.preventDefault === 'function') e.preventDefault(); });
     if (typeof func === 'function') func();
   };
@@ -557,6 +568,10 @@
 
   // The tests that were started and have not ended: when the run is over, they are the ones that timed out.
   const unfinished = new Set();
+  checkComplete = () => {
+    // (As testharness has it, not before there is a test: a page may make its tests later, in a frame or after its load.)
+    if (scriptDone && loaded && unfinished.size === 0 && results.length + skipped > 0 && (!explicitDone || doneCalled)) globalThis.__wptComplete = true;
+  };
 
   // As in testharness, promise tests run one after another: each starts when the one before it is done.
   let promiseTests = Promise.resolve();
@@ -577,6 +592,7 @@
           t.runCleanups();
           unfinished.delete(entry);
           results.push(failure && !failure.__precondition ? { name, ok: false, message: messageOf(failure) } : { name, ok: true });
+          checkComplete();
         });
     });
     pending.push(promiseTests);
@@ -601,6 +617,7 @@
       t.runCleanups();
       results.push(failure && !failure.__precondition ? { name, ok: false, message: messageOf(failure) } : { name, ok: true });
       finish();
+      checkComplete();
     };
     const t = makeTestObject((e) => end(e));
     t.done = () => end(null);
@@ -704,6 +721,7 @@
         worker.removeEventListener('message', handler);
         unfinished.delete(entry);
         finish();
+        checkComplete();
       }
     };
     unfinished.add(entry);

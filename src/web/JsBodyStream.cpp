@@ -76,7 +76,7 @@ Value State(Context& ctx, Value, qe::Args args, Value) {
   if (!owner || !owner->body) return qe::FromUint32(kDone);
   const size_t offset = qe::ToUint32(ctx, args[1]);
   const BodyBuffer& buffer = *owner->body;
-  if (offset < buffer.bytes.size()) return qe::FromUint32(kData);
+  if (offset < buffer.Size()) return qe::FromUint32(kData);
   if (buffer.failure) return qe::FromUint32(kFailed);
   return qe::FromUint32(buffer.complete ? kDone : kWait);
 }
@@ -85,11 +85,27 @@ Value State(Context& ctx, Value, qe::Args args, Value) {
 Value Take(Context& ctx, Value, qe::Args args, Value) {
   JsBodyOwner* owner = args.size() > 1 ? OwnerOf(ctx, args[0]) : nullptr;
   if (!owner || !owner->body) return qe::Undefined();
-  const size_t offset = std::min<size_t>(qe::ToUint32(ctx, args[1]), owner->body->bytes.size());
-  const std::string& bytes = owner->body->bytes;
+  BodyBuffer& buffer = *owner->body;
+  std::string& bytes = buffer.bytes;
+  const size_t asked = qe::ToUint32(ctx, args[1]);
+  const size_t offset = std::min<size_t>(asked < buffer.dropped ? 0 : asked - buffer.dropped, bytes.size());
   // A piece at a time, so that a long body does not become one allocation in the stream's queue.
   const size_t count = std::min<size_t>(bytes.size() - offset, 64 * 1024);
-  return qe::NewUint8Array(ctx, {reinterpret_cast<const uint8_t*>(bytes.data()) + offset, count});
+  Value piece = qe::NewUint8Array(ctx, {reinterpret_cast<const uint8_t*>(bytes.data()) + offset, count});
+  // (The stream is the only reader of the body: what it has read is not read again. All of it, as when the reader keeps up with the network, is let go at once;
+  // a part, once it is a megabyte, which is moved only that often.)
+  if (buffer.mayDrop && asked >= buffer.dropped) {
+    const size_t read = offset + count;
+    if (read == bytes.size()) {
+      buffer.dropped += read;
+      if (bytes.capacity() > 256 * 1024) std::string().swap(bytes);
+      else bytes.clear();
+    } else if (read >= 1024 * 1024) {
+      buffer.dropped += read;
+      bytes.erase(0, read);
+    }
+  }
+  return piece;
 }
 
 // __solarBodyError(owner): why the body failed.
@@ -243,6 +259,8 @@ bool ReadBodyStream(Context& ctx, JsBodyOwner* owner, std::function<void(std::st
 }
 
 bool CloneBody(Context& ctx, JsBodyOwner* from, JsBodyOwner* to) {
+  // (The bytes are the same, and each reads them for itself: none of them is let go as one reads it.)
+  if (from->body) from->body->mayDrop = false;
   if (!from->stream) {
     to->body = from->body;  // the bytes are the same; each reads them for itself
     return true;

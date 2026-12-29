@@ -165,7 +165,7 @@ WEB_API_JS = $(sort $(wildcard src/web-api/js/*.js))
 $(GEN_DIR)/WebApiScript.cpp: $(WEB_API_JS) $(BUILD_DIR)/EmbedScripts
 	@mkdir -p $(GEN_DIR)
 	@echo "[EMBED] $@"
-	@$(BUILD_DIR)/EmbedScripts WebApi $(WEB_API_JS) > $@
+	@$(BUILD_DIR)/EmbedScripts +WebApi $(WEB_API_JS) > $@
 
 # (And the global scope of a worker, in src/web-api/worker-js, with the APIs of the page's that a worker has as well: the ones that need nothing of the scope come
 # before it, the ones that need navigator after.)

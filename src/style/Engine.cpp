@@ -7,11 +7,13 @@
 #include "solar/style/Engine.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "solar/css/Cssom.h"
@@ -280,35 +282,152 @@ const AncestorFilter& Engine::FilterAbove(const dom::Element* element) {
   return filters_.empty() ? nothing : filters_.back().second;
 }
 
+namespace {
+
+// What makes two elements alike is what the selectors look at, and the attributes whose values are style of their own (presentational hints, the style
+// attribute, the language and the direction). Of the other attributes of an HTML element, where no selector of the page's rules or of the user agent's looks at
+// one, only that it is there counts, not its value: an id, a link, a picture, what script keeps on an element, the attributes of a custom element. (The values of
+// every attribute of the element and of each one above it made the elements of a feed of posts, each with its own id and links, alike to none: 2 in 100 shared a
+// style.) A selector that asks only whether an attribute is there, as [thingid] does, does not make its value count. Only of HTML elements: the attributes of SVG
+// and MathML are much of their style.
+bool ValueIsStyle(std::string_view name) {
+  static const std::unordered_set<std::string_view> names = {
+      "style", "class", "lang", "dir", "type", "hidden", "align", "background", "bgcolor", "border", "bordercolor", "cellpadding", "cellspacing", "clear",
+      "color", "face", "height", "hspace", "noshade", "nowrap", "size", "text", "valign", "vspace", "width", "marginheight", "marginwidth", "leftmargin",
+      "rightmargin", "topmargin", "bottommargin", "link", "vlink", "alink", "frameborder", "rules", "frame", "span", "char", "charoff", "start", "reversed",
+      "open", "multiple", "disabled", "readonly", "required", "checked", "selected", "popover", "inert", "is", "contenteditable", "translate", "xmlns"};
+  return names.count(name) != 0;
+}
+
+}  // namespace
+
 const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
   const bool view = dom::InCommittedView();
-  if (identityClock_ != clock_ || identityView_ != view) {
+  // (What the values of the attributes count for goes by what the rules of the document look at: made again with them.)
+  static const bool allValues = std::getenv("SOLAR_IDENTITY_ALL_VALUES") != nullptr;
+  const RuleSet* rules = !allValues && element->nodeDocument ? Rules(element->nodeDocument, false) : nullptr;
+  // (An identity is made of the element's name and attributes, its parent's identity and the document's rules: it is kept with the element, good until its
+  // attributes change or the rules do. Kept for a clock, it was made again for every element after each change anywhere: three and more times for each element of a
+  // page as it loaded.)
+  static const bool byClock = std::getenv("SOLAR_IDENTITY_BY_CLOCK") != nullptr;
+  if ((byClock && identityClock_ != clock_) || identityView_ != view || identityRules_ != rules || identityVersion_ != version_ || identityEpoch_ == 0) {
     identityOf_.clear();
     identityClock_ = clock_;
     identityView_ = view;
+    identityRules_ = rules;
+    identityVersion_ = version_;
+    // (Of all the engines: an element that moves to another document keeps what this one gave it.)
+    static uint32_t epochs = 0;
+    epochs = (epochs + 1) & 0x7FFFFFFF;
+    if (epochs == 0) epochs = 1;
+    identityEpoch_ = epochs;
   }
-  if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
+  return IdentityIn(element, rules, byClock);
+}
+
+// (Of the element and the ones above it, with what was worked out above for the first of them: the rules, the epoch. Worked out again for each of the ones above, it was
+// most of the cost of an identity kept.)
+const Engine::Identity* Engine::IdentityIn(const dom::Element* element, const RuleSet* rules, bool byClock) {
+  static const bool noClassFilter = std::getenv("SOLAR_IDENTITY_ALL_CLASSES") != nullptr;
+  constexpr uint32_t kNamedClassBits = 1u << 16;
+  // (As AtomsOf hashes a class: ElementAtoms::Class::hash.)
+  const auto ClassHash = [](std::string_view word) {
+    uint32_t h = 2166136261u;
+    for (const char c : word) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+    return h;
+  };
+  const auto IsClassSpace = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; };
+  ElementAtoms* atoms = nullptr;
+  if (byClock) {
+    if (const auto found = identityOf_.find(element); found != identityOf_.end()) return found->second;
+  } else {
+    atoms = const_cast<ElementAtoms*>(&AtomsOf(element));
+  }
   const dom::Node* up = dom::ParentOf(element);
   const Identity* parent = nullptr;
   bool inDocument = false;
   if (up && up->IsDocument()) inDocument = true;
   else if (up && up->IsElement()) {
-    parent = IdentityOf(static_cast<const dom::Element*>(up));
+    parent = IdentityIn(static_cast<const dom::Element*>(up), rules, byClock);
     inDocument = parent->inDocument;
+  }
+  if (atoms && atoms->identity && atoms->identityEpoch == identityEpoch_) {
+    const Identity* kept = static_cast<const Identity*>(atoms->identity);
+    if (kept->parent == parent && kept->inDocument == inDocument) return kept;
   }
   static std::string text;
   text.clear();
   text.append(element->namespaceUri.str()).push_back('\x1f');
   text.append(element->localName.str()).push_back('\x1e');
+  const bool html = rules && element->namespaceUri == dom::kHtmlNamespace;
   for (const dom::Attr* attribute : element->AttributesInView()) {
     text.append(attribute->namespaceUri.str()).push_back('\x1f');
     text.append(attribute->localName.str()).push_back('\x1f');
-    text.append(attribute->Value()).push_back('\x1e');
+    const std::string_view name = attribute->localName.str();
+    bool value = true;
+    if (html && attribute->namespaceUri.str().empty() && !ValueIsStyle(name)) {
+      const Invalidation& features = rules->Features();
+      if (name == "id") value = features.OfId(attribute->Value()) || features.ReadsValueOf(name) || (sources_.agentLooksAt && sources_.agentLooksAt(name));
+      else value = features.ReadsValueOf(name) || !sources_.agentLooksAt || sources_.agentLooksAt(name);
+    }
+    if (value && html && name == "class" && attribute->namespaceUri.str().empty() && !noClassFilter && !rules->Features().ReadsValueOf(name)) {
+      // (Of the classes, only those a selector names: a class no rule looks at, as a script's hook or a number of its own, is nothing to the style. The comments
+      // of a thread each had a class of their own, and nothing under them was alike to anything.)
+      if (namedClassesRules_ != rules || namedClassesVersion_ != version_ || namedClasses_.empty()) {
+        namedClasses_.assign(kNamedClassBits / 64, 0);
+        rules->Features().ForEachClass([&](std::string_view named) {
+          const uint32_t bit = ClassHash(named) & (kNamedClassBits - 1);
+          namedClasses_[bit >> 6] |= uint64_t{1} << (bit & 63);
+        });
+        namedClassesRules_ = rules;
+        namedClassesVersion_ = version_;
+      }
+      // (A class whose bit is set may be another than the one named: it is kept, which is never wrong. The names are kept with A to Z in lower case, and the bits are of
+      // them: a class with a capital letter in it is kept too.)
+      const auto keep = [&](std::string_view word, uint32_t hash) {
+        if ((namedClasses_[(hash & (kNamedClassBits - 1)) >> 6] >> (hash & 63)) & 1) return true;
+        return std::any_of(word.begin(), word.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+      };
+      const std::string& all = attribute->Value();
+      if (atoms && atoms->words && atoms->Classes() == std::string_view(all)) {
+        // (The classes taken apart already, with their hashes: AtomsOf.)
+        for (const ElementAtoms::Class& c : atoms->List()) {
+          const std::string_view word = atoms->Classes().substr(c.start, c.length);
+          if (keep(word, c.hash)) text.append(word).push_back(' ');
+        }
+      } else {
+        for (size_t at = 0; at < all.size();) {
+          while (at < all.size() && IsClassSpace(all[at])) ++at;
+          size_t end = at;
+          while (end < all.size() && !IsClassSpace(all[end])) ++end;
+          const std::string_view word = std::string_view(all).substr(at, end - at);
+          if (end > at && keep(word, ClassHash(word))) text.append(word).push_back(' ');
+          at = end;
+        }
+      }
+    } else if (value) {
+      text.append(attribute->Value());
+    }
+    text.push_back(value ? '\x1e' : '\x1d');
   }
   const uint64_t first = std::hash<std::string_view>()(text);
+  // (A second hash of another making, eight bytes at a step: the byte at a time of before was most of the cost of an identity.)
   uint64_t second = 0x9e3779b97f4a7c15ull ^ text.size();
-  for (const char c : text) second = (second ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;
-  second ^= second >> 29;
+  {
+    const auto mix = [](uint64_t a, uint64_t b) {
+      const unsigned __int128 product = static_cast<unsigned __int128>(a ^ 0xa0761d6478bd642full) * (b ^ 0xe7037ed1a0b428dbull);
+      return static_cast<uint64_t>(product) ^ static_cast<uint64_t>(product >> 64);
+    };
+    size_t at = 0;
+    for (; at + 8 <= text.size(); at += 8) {
+      uint64_t word;
+      std::memcpy(&word, text.data() + at, 8);
+      second = ((second << 23) | (second >> 41)) ^ mix(second, word);
+    }
+    uint64_t tail = 0;
+    std::memcpy(&tail, text.data() + at, text.size() - at);
+    second = ((second << 23) | (second >> 41)) ^ mix(second, tail ^ (static_cast<uint64_t>(text.size() - at) << 56));
+  }
   size_t hash = first ^ (std::hash<const void*>()(parent) * 1099511628211ull) ^ inDocument;
   const Identity*& head = identities_[hash];
   const Identity* found = nullptr;
@@ -322,7 +441,12 @@ const Engine::Identity* Engine::IdentityOf(const dom::Element* element) {
     found = head = &identityStore_.emplace_back(Identity{parent, hash, inDocument, first, second, head});
     ++identityCount_;
   }
-  identityOf_.emplace(element, found);
+  if (atoms) {
+    atoms->identity = found;
+    atoms->identityEpoch = identityEpoch_;
+  } else {
+    identityOf_.emplace(element, found);
+  }
   return found;
 }
 
@@ -332,9 +456,11 @@ void Engine::SharingFresh() {
   // (What was matched holds for the rules, the window and the view it was matched in; and no more of it is kept than a page's worth.)
   if (sharingVersion_ == version_ && sharingOutside_ == outsideNumber_ && sharingView_ == view && sharing_.size() < 16384 && identityCount_ < 65536) return;
   sharing_.clear();
+  sharingImpure_ = 0;
   if (identityCount_ >= 65536 || sharingView_ != view) {
     identityOf_.clear();
     identityClock_ = 0;
+    identityEpoch_ = 0;  // (the identities are gone: a new number at the next)
     identities_.clear();
     identityStore_.clear();
     identityCount_ = 0;
@@ -346,6 +472,8 @@ void Engine::SharingFresh() {
 
 std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const css::MatchContext& context, std::shared_ptr<const ComputedStyle> parent, bool* askedContainers, bool starting) {
   ++matches;
+  static const bool stats = std::getenv("SOLAR_STYLE_STATS") != nullptr;
+  if (stats && matches % 5000 == 0) std::fprintf(stderr, "style: matches %llu shared %llu missed %llu\n", (unsigned long long)matches, (unsigned long long)sharedHits, (unsigned long long)sharedMisses);
   css::MatchContext matching = context;
   matchedInView_ = matchedInView_ || dom::InCommittedView();
   matching.quirks = sources_.quirks;
@@ -485,14 +613,23 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
   if (askedMaking && askedContainers) *askedContainers = true;
   // (What asked a container, or an @scope, or moves, is the element's own.)
   // (Nor is one with a long list of what is to be asked again: asking it is near to matching, and the list is the memory of a good many elements.)
-  if (!askedHere && !askedMaking && !notes.other && notes.impure.size() <= 64 && !made->Moving() && documentSet == Rules(element->nodeDocument, false)) {
+  // (Up to 256 of them: asking a selector again is a few hundred instructions, and matching and making the style of an element of a page with thousands of rules is
+  // a hundred thousand. The lines of a page of code each had over 64, and none shared: on a code view, a tenth of the time of the page. What is held of them all
+  // is kept to a quarter of a million, two megabytes.)
+  static const size_t impureMax = [] { const char* e = std::getenv("SOLAR_SHARE_IMPURE_MAX"); return e ? static_cast<size_t>(std::atoi(e)) : size_t(256); }();
+  constexpr size_t kImpureHeld = 262144;
+  if (!askedHere && !askedMaking && !notes.other && notes.impure.size() <= impureMax && sharingImpure_ + notes.impure.size() <= kImpureHeld && !made->Moving() &&
+      documentSet == Rules(element->nodeDocument, false)) {
     notes.impure.shrink_to_fit();
     SharedMatch kept{identity, std::move(parent), made, documentSet, std::move(notes.impure), {}};
     sources_.agentState(element, kept.agent);
     size_t same = 0;
     const auto range = sharing_.equal_range(sharingKey);
     for (auto it = range.first; it != range.second; ++it) same += it->second.identity == identity;
-    if (same < 4) sharing_.emplace(sharingKey, std::move(kept));
+    if (same < 4) {
+      sharingImpure_ += kept.impure.size();
+      sharing_.emplace(sharingKey, std::move(kept));
+    }
   }
   return made;
 }
@@ -573,10 +710,34 @@ std::shared_ptr<const ComputedStyle> Engine::Make(const dom::Element* element, s
   return made;
 }
 
+// The element's keys: kept for the pass while it is made (for the elements above the one being made, asked again for each under them), otherwise found into `into`.
+const std::vector<uint32_t>& Engine::KeysOf(const dom::Element* element, std::vector<uint32_t>& into) {
+  static const bool off = std::getenv("SOLAR_NO_KEY_MEMO") != nullptr;
+  if (!recalcing_ || off) {
+    ForEachKey(element, [&](uint32_t k) { into.push_back(k); });
+    return into;
+  }
+  KeyMemo& memo = keyMemo_[(reinterpret_cast<uintptr_t>(element) >> 6) & 7];
+  const uint32_t version = element->VersionsInView().attr;
+  if (memo.of != element || memo.version != version || memo.pass != keyPass_) {
+    memo.of = element;
+    memo.version = version;
+    memo.pass = keyPass_;
+    memo.keys.clear();
+    ForEachKey(element, [&](uint32_t k) { memo.keys.push_back(k); });
+  }
+  return memo.keys;
+}
+
 // Brings the element's slot up to date, those above it first; the latest of the stamps that reach what is under it.
 uint64_t Engine::Ensure(dom::Element* element) {
-  // (What was found good since the last change of anything is good, and so are those above it.)
+  // (What was found good since the last change of anything is good, and so are those above it. Most calls end here: the rest is a function of its own, whose
+  // large frame they then do not set up.)
   if (const ElementStyleSlot* known = SlotOf(element); known && known->checked == clock_) return known->reaches;
+  return EnsureAgain(element);
+}
+
+uint64_t Engine::EnsureAgain(dom::Element* element) {
   dom::Element* up = Above(element);
   const uint64_t reached = std::max(all_, up ? Ensure(up) : 0);
   AtomsOf(element);
@@ -598,8 +759,8 @@ uint64_t Engine::Ensure(dom::Element* element) {
   uint64_t keyed = 0;
   std::vector<uint32_t> keys, others;
   const auto has = [&](const dom::Element* of, std::vector<uint32_t>& known, const Invalidation::Keys& wanted) {
-    if (known.empty()) ForEachKey(of, [&](uint32_t k) { known.push_back(k); });
-    return std::any_of(known.begin(), known.end(), [&](uint32_t k) { return wanted.set.count(k) != 0; });
+    const std::vector<uint32_t>& ks = known.empty() ? KeysOf(of, known) : known;
+    return std::any_of(ks.begin(), ks.end(), [&](uint32_t k) { return wanted.set.count(k) != 0; });
   };
   const auto ask = [&](const dom::Element* of, std::vector<uint32_t>& known, const std::vector<ElementStyleSlot::Stamped>& stamps) {
     for (const ElementStyleSlot::Stamped& stamp : stamps) {
@@ -619,6 +780,7 @@ uint64_t Engine::Ensure(dom::Element* element) {
     for (const ElementStyleSlot::Stamped& stamp : upSlot->Few().childTreesOf) upBound = std::max(upBound, stamp.at);
   }
   slot->upBound = upBound;
+  static const bool noUpStop = std::getenv("SOLAR_NO_UP_STOP") != nullptr;
   if (upBound > slot->matched) for (const dom::Element* child = element; const dom::Element* parentElement = Above(child); child = parentElement) {
     const ElementStyleSlot* parentSlot = SlotOf(parentElement);
     if (!parentSlot) continue;
@@ -627,6 +789,9 @@ uint64_t Engine::Ensure(dom::Element* element) {
     keyed = std::max(keyed, parentSlot->childTrees);
     others.clear();
     ask(child, others, parentSlot->Few().childTreesOf);
+    // (Nothing above this one is later than the matching: its upBound is the latest of them. Walked to the root, for each element under a class that changed, it was
+    // most of restyling a long list.)
+    if (!noUpStop && parentSlot->upBound <= slot->matched) break;
   }
   const uint32_t animations = element->VersionsInView().anim;
   // (Another style above is nothing to this one while what it takes from there is as it was.)
@@ -762,18 +927,21 @@ const Environment& Engine::Outside() {
 }
 
 const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* element) {
-  const std::string& page = sources_.page();
-  if (page != page_) {
-    page_ = page;
-    Everything();
-  }
-  const uint64_t version = sources_.version();
-  if (version != version_) {
-    // (What the rules changed is found at the root and the hosts, on the way down to the elements asked for.)
-    version_ = version;
-    ++clock_;
-    // (What the rules, or the sizes of containers, changed is found on the way down: all of the way.)
-    everything_ = ++stamps_;
+  if (!batchChecked_) {
+    const std::string& page = sources_.page();
+    if (page != page_) {
+      page_ = page;
+      Everything();
+    }
+    const uint64_t version = sources_.version();
+    if (version != version_) {
+      // (What the rules changed is found at the root and the hosts, on the way down to the elements asked for.)
+      version_ = version;
+      ++clock_;
+      // (What the rules, or the sizes of containers, changed is found on the way down: all of the way.)
+      everything_ = ++stamps_;
+    }
+    batchChecked_ = batch_ > 0;
   }
   Ensure(element);
   return SlotOf(element)->computed;
@@ -794,6 +962,7 @@ void Engine::Changed(dom::Element* element, ElementStyleSlot& slot) {
 void Engine::Recalc(dom::Element* root) {
   if (recalced_ == stamps_ || recalcing_) return;
   recalcing_ = true;  // (a container's question can come back here)
+  ++keyPass_;
   StyleOf(root);       // (the version and the address are looked at for the pass)
   const uint64_t since = recalced_;
   // (`reached`: something above says its children, or all under it, are to be looked at.)
@@ -840,15 +1009,18 @@ uint64_t Engine::EpochOf(dom::Element* element) {
   return SlotOf(element)->epoch;
 }
 
-bool Engine::MayGiveContent(dom::Element* element) {
+bool Engine::MayGiveContent(dom::Element* element, bool inDocument) {
   StyleOf(element);
-  return AnyContentRule(element);
+  return AnyContentRule(element, inDocument);
 }
 
-bool Engine::AnyContentRule(dom::Element* element) {
+bool Engine::AnyContentRule(dom::Element* element, bool inDocument) {
   if (sources_.agentGivesContent(element)) return true;
+  // (An element in the document's tree, where there are no shadow trees, is in the document's: the walk up to the root was made for each element at each restyle.)
+  static const bool walk = std::getenv("SOLAR_CONTENT_WALK") != nullptr;
   dom::Node* tree = element;
-  while (dom::ParentOf(tree)) tree = dom::ParentOf(tree);
+  if (inDocument && !walk && !dom::HasShadowTrees() && element->nodeDocument) tree = element->nodeDocument;
+  else while (dom::ParentOf(tree)) tree = dom::ParentOf(tree);
   if (const RuleSet* set = Rules(tree, false); set && set->MayGiveContent(element)) return true;
   // (A host and a slotted element take rules from other trees: not looked into.)
   return element->ShadowRootInView() || dom::AssignedSlotOf(element) || (tree->IsFragment() && element->FindAttribute("part"));

@@ -205,6 +205,8 @@ void RefreshControls(dom::Document* document);
 // The same for the pages of the frames the document holds (and theirs): what their controls show is asked of their own scripts.
 void RefreshFrameControls(dom::Document* document);
 // Whether the document has an iframe (kept while its tree is as it was).
+// The iframe's initial about:blank document and window, made now where they were left to be made when first asked for.
+void EnsureFrameDocument(dom::Element* iframe);
 bool HasIframes(dom::Document* document);
 // Whether the element is :valid (0), :invalid (1), :in-range (2) or :out-of-range (3).
 bool ValidityQuery(const dom::Element* element, int which);
@@ -238,6 +240,9 @@ std::optional<std::string> DecodeDataUrlText(const std::string& address);
 // For the cross-origin view of a window: a document's origin, and the windows of its frames, by index or by name.
 std::string OriginOfDocument(const dom::Document* document);
 std::vector<Quanta::Object*> ChildWindowsOf(dom::Document* document);
+// How many child windows there are, counting the frames whose initial about:blank window is not made yet, and the one at an index (made, if it was not).
+uint32_t ChildWindowCount(dom::Document* document);
+Quanta::Object* ChildWindowAt(dom::Document* document, uint32_t index);
 Quanta::Object* ChildWindowNamed(dom::Document* document, const std::string& name);
 
 // Makes the tree hooks that give iframe elements their contexts. Called by the HTML bindings.

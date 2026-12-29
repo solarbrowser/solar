@@ -2,7 +2,7 @@
 // one record each by their path (a file's bytes as an ArrayBuffer: the database keeps no Blob on disk), so they are there the next time. A handle cannot be sent in a message or stored.
 (() => {
   "use strict";
-  if (typeof indexedDB === "undefined" || typeof StorageManager !== "function" || !isSecureContext || typeof globalThis.FileSystemHandle === "function") return;
+  if (!("indexedDB" in globalThis) || typeof StorageManager !== "function" || !isSecureContext || typeof globalThis.FileSystemHandle === "function") return;
 
   const DATABASE = "__solar-opfs";
   let opening = null;

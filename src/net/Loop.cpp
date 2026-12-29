@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <string>
 
 #include "solar/net/LoopCore.h"
 
@@ -166,6 +167,19 @@ Loop::~Loop() {
 }
 
 const char* Loop::backend_name() const { return impl_->backend->Name(); }
+
+bool Loop::RenewAfterFork() {
+  Impl& core = *impl_;
+  if (!core.connections.empty() || !core.backend) return false;
+  const std::string kind = core.backend->Name();
+  // (The old one is left as it is, not taken down: its taking down would act on the kernel's side, which is the other process's too.)
+  (void)core.backend.release();
+#ifndef _WIN32
+  if (kind == "io_uring") core.backend = internal::MakeUringBackend(core);
+  if (!core.backend) core.backend = internal::MakeReadinessBackend(core);
+#endif
+  return core.backend != nullptr;
+}
 
 Connection* Loop::Connect(const SocketAddress& address, ConnectionHandler* handler) {
   auto* c = new ConnectionState();

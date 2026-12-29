@@ -7,10 +7,17 @@
   const trusted = (event) => { if (markTrusted) markTrusted(event); return event; };
   // (The URL made here: a page may put its own in the place of the global -- soundcloud's iframes do, with one that throws 'Invalid URL' for the address of the document -- and what this script reads with it is not for the page to change.)
   const URL = globalThis.URL;
-  const natives = globalThis.__solarImageNatives || {};
-  const fetchN = globalThis.__solarImageFetch, decodeN = natives.decode, freeN = natives.free;
+  // (What decodes is canvas.js's, which a window runs when it is first used: it is asked for when a picture is first decoded, not as the window is made.)
+  let natives = null;
+  const imageNatives = () => {
+    if (!natives) {
+      natives = globalThis.__solarImageNatives || {};
+      delete globalThis.__solarImageNatives;
+    }
+    return natives;
+  };
+  const fetchN = globalThis.__solarImageFetch;
   delete globalThis.__solarImageFetch;
-  delete globalThis.__solarImageNatives;
   const delayLoad = globalThis.__solarDelayLoad, resumeLoad = globalThis.__solarResumeLoad;
   delete globalThis.__solarDelayLoad;
   delete globalThis.__solarResumeLoad;
@@ -18,14 +25,13 @@
   if (typeof HTMLImageElement !== "function") return;
   const proto = HTMLImageElement.prototype;
   const states = new WeakMap();
-  const ids = typeof FinalizationRegistry === "function" ? new FinalizationRegistry((id) => { if (typeof freeN === "function") freeN(id); }) : null;
+  const ids = typeof FinalizationRegistry === "function" ? new FinalizationRegistry((id) => { if (natives && typeof natives.free === "function") natives.free(id); }) : null;
   const define = (target, name, descriptor) => Object.defineProperty(target, name, { configurable: true, enumerable: true, ...descriptor });
   const stateOf = (el) => {
     let s = states.get(el);
     if (!s) { s = { url: "", generation: 0, id: -1, w: 0, h: 0, complete: true, broken: false, started: false, waiters: [] }; states.set(el, s); }
     return s;
   };
-  const canDecode = typeof decodeN === "function";
 
   const finish = (el, s, generation, result) => {
     if (generation !== s.generation) return;  // (the source changed)
@@ -47,7 +53,7 @@
   };
   const decodeBytes = (el, s, generation, bytes) => {
     let result = null;
-    try { result = canDecode && bytes ? decodeN(bytes) : null; } catch (e) { result = null; }
+    try { const decodeN = bytes ? imageNatives().decode : null; result = typeof decodeN === "function" ? decodeN(bytes) : null; } catch (e) { result = null; }
     finish(el, s, generation, result || null);
   };
 
@@ -212,7 +218,7 @@
     s.url = url;
     s.density = selection.d;
     const generation = ++s.generation;
-    if (s.id >= 0 && ids) { ids.unregister(s); if (typeof freeN === "function") freeN(s.id); }
+    if (s.id >= 0 && ids) { ids.unregister(s); if (natives && typeof natives.free === "function") natives.free(s.id); }
     s.id = -1; s.w = s.h = 0; s.broken = false;
     if (!url) { s.complete = true; return s; }
     s.complete = false;

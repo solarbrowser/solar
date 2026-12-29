@@ -921,9 +921,18 @@ CssRule* BuildRule(Context& ctx, const Rule& syntax, CssStyleSheet* sheet, CssRu
 int PendingKind(const std::string& name, const std::string& value) {
   if (name.empty() || name == "all" || name == "content-visibility" || name.starts_with("contain-intrinsic")) return -1;
   if (name.find('\x1e') != std::string::npos || name.find('\x1f') != std::string::npos || value.find('\x1e') != std::string::npos || value.find('\x1f') != std::string::npos) return -1;
-  std::string lower;
-  for (const char c : value) if (c != ' ' && c != '\t' && c != '\n') lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  if (lower == "inherit" || lower == "unset" || lower == "revert" || lower == "revert-layer" || lower.rfind("inherit!", 0) == 0) return -1;
+  // (The value without its spaces and in lower case: the value itself where it has neither, as nearly every value does, and not a copy made a character at a time.)
+  std::string made;
+  bool asItIs = true;
+  for (const char c : value) {
+    if (c == ' ' || c == '\t' || c == '\n' || (c >= 'A' && c <= 'Z')) { asItIs = false; break; }
+  }
+  if (!asItIs) {
+    made.reserve(value.size());
+    for (const char c : value) if (c != ' ' && c != '\t' && c != '\n') made += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  const std::string_view lower = asItIs ? std::string_view(value) : std::string_view(made);
+  if (lower == "inherit" || lower == "unset" || lower == "revert" || lower == "revert-layer" || lower.starts_with("inherit!")) return -1;
   int kind = 0;
   if (name.starts_with("--") || value.find("--") != std::string::npos) kind |= DeclarationItems::kNotPlain;
   if (lower.find('(') != std::string::npos && (lower.find("var(") != std::string::npos || lower.find("env(") != std::string::npos || lower.find("attr(") != std::string::npos))

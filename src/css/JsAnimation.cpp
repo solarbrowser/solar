@@ -155,7 +155,8 @@ void Settle(dom::Element* element) {
   WriteLook(element, look.pseudo, look.params, look.data->hashes, look.data->seen);
 }
 
-uint64_t HashOfValue(const style::Value& value) {
+// `text`, where given, is value.Text() already made (what the value is hashed by when it is none of the simple kinds).
+uint64_t HashOfValue(const style::Value& value, const std::string* text = nullptr) {
   uint64_t h = 14695981039346656037ull;
   const auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
   mix(static_cast<uint64_t>(value.kind) + 1);
@@ -172,7 +173,7 @@ uint64_t HashOfValue(const style::Value& value) {
       mix(value.rgba);
       mix(std::hash<double>()(value.number));
       break;
-    default: mix(std::hash<std::string>()(value.Text())); break;
+    default: mix(text ? std::hash<std::string>()(*text) : std::hash<std::string>()(value.Text())); break;
   }
   return h;
 }
@@ -448,7 +449,9 @@ std::optional<bool> HasBox(dom::Element* element) {
     if (!style) return std::nullopt;
     const std::optional<style::Value> display = style->Get(displayId);
     if (!display) return std::nullopt;
-    if (display->Text() == "none") return false;
+    static const style::Keyword noneKeyword = style::KeywordOf("none");
+    // (A keyword is compared as one, and not by the text made of it for every element above each that is asked.)
+    if (display->kind == style::Value::Kind::Keyword ? display->keyword == noneKeyword : display->Text() == "none") return false;
     dom::Node* up = dom::ParentOf(here);
     if (up && up->IsElement()) node = up;
     else if (up && up->IsFragment() && static_cast<dom::DocumentFragment*>(up)->isShadowRoot) node = static_cast<dom::DocumentFragment*>(up)->host;
@@ -464,7 +467,8 @@ std::optional<bool> HasBox(dom::Element* element) {
 // The first look at an element with transitions, where script would start none: there is no style before this one to come from (none was seen or read, and no sheet has
 // @starting-style). What script would keep of it is kept here: what each property is, to tell later what changed, and to start a transition from. (A page has hundreds of
 // elements with a transition, and each was a pass of script with a call for every property, on the first style of the page.)
-bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, const style::ComputedStyle& style, const std::shared_ptr<const IdleParams>& params) {
+bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, const std::shared_ptr<const style::ComputedStyle>& held, const std::shared_ptr<const IdleParams>& params) {
+  const style::ComputedStyle& style = *held;
   static const bool oldEngine = std::getenv("SOLAR_STYLE_OLD") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
   if (oldEngine || style::RuleSet::AnyStarting() || params->hasCustom) return false;
   Settle(element);
@@ -476,14 +480,53 @@ bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, c
   }
   std::unordered_map<std::string, uint64_t> hashes;
   std::unordered_map<std::string, std::string> seen;
+  // (What __solarAnimComputed gives, read from the style at once where that is what it reads: an element nothing animated has no other style without animations.
+  // A page with transitions on thousands of elements serialized each value through the whole of ComputedValue.)
+  static const bool eachComputed = std::getenv("SOLAR_FIRST_LOOK_COMPUTED") != nullptr;
+  std::vector<std::string> texts;
+  bool haveTexts = false;
+  // (What comes of it is the same for the same style read and the same parameters: elements that share their style share it, and it is made once for them.)
+  struct Memo {
+    std::weak_ptr<const style::ComputedStyle> read, still;
+    std::shared_ptr<const IdleParams> params;
+    std::shared_ptr<const FirstLookData> data;
+  };
+  static std::unordered_map<uint64_t, Memo> memo;
+  static const bool unmemoized = std::getenv("SOLAR_FIRST_LOOK_UNMEMO") != nullptr;
+  static const bool eagerLook = std::getenv("SOLAR_ANIM_EAGER_LOOK") != nullptr;
+  std::shared_ptr<const style::ComputedStyle> read;
+  uint64_t memoKey = 0;
+  if (!eachComputed && !EverAnimated(element)) read = ReadableStyleOfConnected(element, pseudo);
+  const auto keep = [&](const std::shared_ptr<const FirstLookData>& data) {
+    // (An element that dies takes its first look with it: another may come to its address.)
+    if (!dom::g_elementGone) dom::g_elementGone = [](const void* gone) {
+      auto& pending = PendingLooks();
+      if (!pending.empty()) pending.erase(static_cast<const dom::Element*>(gone));
+    };
+    PendingLooks()[element] = {element->serial, pseudo, params, data};
+  };
+  if (read) {
+    memoKey = std::hash<const void*>()(read.get()) * 31 + std::hash<const void*>()(held.get()) * 17 + std::hash<const void*>()(params.get());
+    if (!unmemoized && !eagerLook) {
+      const auto found = memo.find(memoKey);
+      if (found != memo.end() && found->second.params == params && found->second.read.lock() == read && found->second.still.lock() == held) {
+        keep(found->second.data);
+        return true;
+      }
+    }
+    texts.resize(params->names.size());
+    haveTexts = LonghandTextsOfStyle(*read, params->names.data(), params->names.size(), texts.data());
+  }
+  size_t at = 0;
   for (const style::PropertyId id : params->names) {
+    const size_t index = at++;
     const std::string& name = style::Definition(id).name;
     const PropertyDefinition* definition = FindProperty(name);
     if (!definition || IsShorthand(*definition)) return false;
     // (As __solarAnimChanged hashes it, and as __solarAnimComputed gives it.)
-    const std::string after = ValueWithoutAnimations(ctx, element, name, pseudo);
+    const std::string after = haveTexts ? std::move(texts[index]) : ValueWithoutAnimations(ctx, element, name, pseudo);
     const std::optional<style::Value> value = style.Get(id);
-    hashes.emplace(name, value ? HashOfValue(*value) : std::hash<std::string>()(after));
+    hashes.emplace(name, value ? HashOfValue(*value, haveTexts ? &after : nullptr) : std::hash<std::string>()(after));
     if (!after.empty()) seen.emplace(name, after);
   }
   static const bool eager = std::getenv("SOLAR_ANIM_EAGER_LOOK") != nullptr;
@@ -507,12 +550,11 @@ bool FirstLook(Context& ctx, dom::Element* element, const std::string& pseudo, c
   if (interned.size() > 4096) interned.clear();
   std::shared_ptr<const FirstLookData>& data = interned[key];
   if (!data) data = std::make_shared<const FirstLookData>(FirstLookData{params, std::move(hashes), std::map<std::string, std::string>(seen.begin(), seen.end())});
-  // (An element that dies takes its first look with it: another may come to its address.)
-  if (!dom::g_elementGone) dom::g_elementGone = [](const void* gone) {
-    auto& pending = PendingLooks();
-    if (!pending.empty()) pending.erase(static_cast<const dom::Element*>(gone));
-  };
-  PendingLooks()[element] = {element->serial, pseudo, params, data};
+  if (haveTexts && !unmemoized) {
+    if (memo.size() > 4096) memo.clear();
+    memo[memoKey] = Memo{read, held, params, data};
+  }
+  keep(data);
   return true;
 }
 
@@ -609,7 +651,7 @@ Value TransitionsIdle(Context& ctx, Value, qe::Args args, Value) {
   }
   const auto found = compared.find(element);
   if (found == compared.end() || found->second.serial != element->serial) {
-    if (FirstLook(ctx, element, pseudo, *style, params)) return qe::FromInt32(2);
+    if (FirstLook(ctx, element, pseudo, style, params)) return qe::FromInt32(2);
     // (The first look: script goes through it, and says what it was given.)
     if (compared.size() > 20000) compared.clear();
     Compared& kept = compared[element];
@@ -835,13 +877,27 @@ bool NonZeroTime(const std::string& text) {
 // 4 ::after, 8 ::marker).
 int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
   int mask = 0;
+  int pseudoMay = 0;
   const char* names[] = {"", "before", "after", "marker"};
   for (int i = 0; i < (pseudos ? 4 : 1); ++i) {
     const std::string pseudo = names[i];
     // (For the element itself DeclaresAnimation reads the style that is made already, or asks this itself.)
-    if (i > 0 && !MayDeclareAnimation(element, pseudo)) continue;
+    static const bool eachAlone = std::getenv("SOLAR_PSEUDO_MAY_EACH") != nullptr;
+    if (i == 1) pseudoMay = eachAlone ? 14 : MayDeclarePseudoAnimations(element);
+    if (i > 0 && !(pseudoMay & (1 << i))) continue;
+    if (i > 0 && eachAlone && !MayDeclareAnimation(element, pseudo)) continue;
     if (i > 0 && !HasPseudoStyle(element, pseudo)) continue;
     if (!DeclaresAnimation(element, pseudo)) continue;
+    // (The element's own three values from one look at its style, where that is what ComputedValue reads: the six thousand elements of a page with transitions
+    // went through the computed-value path three times each.)
+    if (i == 0) {
+      static const uint16_t ids[3] = {style::PropertyIdOf("animation-name"), style::PropertyIdOf("transition-duration"), style::PropertyIdOf("transition-delay")};
+      std::string texts[3];
+      if (LonghandTextsOfConnected(element, ids, 3, texts)) {
+        if ((!texts[0].empty() && texts[0] != "none") || NonZeroTime(texts[1]) || NonZeroTime(texts[2])) mask |= 1;
+        continue;
+      }
+    }
     const std::string name = ComputedValue(ctx, element, "animation-name", pseudo);
     if ((!name.empty() && name != "none") || NonZeroTime(ComputedValue(ctx, element, "transition-duration", pseudo)) ||
         NonZeroTime(ComputedValue(ctx, element, "transition-delay", pseudo))) {
@@ -886,15 +942,18 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
     if (!box) return false;
     if (!*box) return true;
   }
-  kept = FirstLook(ctx, element, "", *style, params);
+  kept = FirstLook(ctx, element, "", style, params);
   return kept;
 }
 
 // What the walk saw of an element the last time: the elements whose styles were not made again since, with nothing around them that changed, are not looked at again (a walk of every element
 // of a page for each flush was a tenth of the time of a video page).
+// (Kept in 32 bits: equal is all that is asked of them, and 0 is "none" — a value whose low bits are 0 is kept as 1. The records are of every element of a page that has transitions: 104
+// bytes each with their 64-bit stamps and the pseudos' half, 8.5 MB on a page of 80000 elements; 56 now.)
+inline uint32_t Low32(uint64_t v) { return v == 0 ? 0 : static_cast<uint32_t>(v) == 0 ? 1 : static_cast<uint32_t>(v); }
 struct Walked {
   uint32_t subtree = 0, children = 0, childAttr = 0;
-  uint64_t stamp = 0, epoch = 0;
+  uint32_t stamp = 0, epoch = 0;
 };
 
 void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level) {
@@ -902,28 +961,36 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
   static const bool everything = std::getenv("SOLAR_ALL_ANIM_CANDIDATES") != nullptr;
   // What is kept of each element, in one table: the walk, its styles' ask and what was given (three tables were three looks for each element of a page at every flush).
   struct Seen {
-    uint64_t epoch = 0;
+    uint32_t epoch = 0;
     int mask = 0;
+  };
+  struct Given {
+    Seen seen;
+    uint32_t delivered = 0;
   };
   struct Record {
     Walked walked;
-    Seen seen[2];          // without pseudos, with them
-    uint64_t delivered[2] = {0, 0};
+    Given given;  // without pseudos (with them: pseudoRecords, made only where a walk asks for them)
   };
   static std::unordered_map<const dom::Element*, Record> records;
+  static std::unordered_map<const dom::Element*, Given> pseudoRecords;
   if (records.size() > 200000) records.clear();
+  if (pseudoRecords.size() > 200000) pseudoRecords.clear();
   for (dom::Node* child = node->firstChild; child; child = child->nextSibling) {
     if (!child->IsElement()) continue;
     dom::Element* element = static_cast<dom::Element*>(child);
     const dom::Element::Versions versions = element->VersionsInView();
     Record& entry = records[element];
     Walked& record = entry.walked;
-    const uint64_t stampHere = stamp * 2 + (pseudos ? 1 : 0);
+    const uint32_t stampHere = Low32(stamp * 2 + (pseudos ? 1 : 0));
     if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && !element->Shadow()) continue;
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
-    const uint64_t epoch = StyleEpochOf(element);
-    Seen& slot = entry.seen[pseudos ? 1 : 0];
+    // (The walk goes down from the document: what it comes to is in the document's tree.)
+    const uint64_t fullEpoch = StyleEpochOfConnected(element);
+    const uint32_t epoch = Low32(fullEpoch);
+    Given& given = pseudos ? pseudoRecords[element] : entry.given;
+    Seen& slot = given.seen;
     int mask;
     if (epoch != 0 && slot.epoch == epoch) {
       mask = slot.mask;
@@ -934,13 +1001,13 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     if (mask) {
       // (Only what is new, or made again since it was last given: what asks for animations or transitions and has the same style as when it was given has nothing to start, and the ones that
       // have some are kept by the script. Every flush gave back the hundreds of elements of a page that have a transition, and the script looked at each.)
-      uint64_t& last = entry.delivered[pseudos ? 1 : 0];
+      uint32_t& last = given.delivered;
       if (epoch == 0 || last != epoch || everything) {
         const bool first = last == 0;
         last = epoch;
         bool kept = false;
         if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
-          FirstSeenList().push_back({element, epoch, kept});
+          FirstSeenList().push_back({element, fullEpoch, kept});
         } else {
           qe::ArrayPush(ctx, out, qe::FromObject(element));
           qe::ArrayPush(ctx, out, qe::FromInt32(mask));
@@ -953,7 +1020,10 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     const bool childrenBelow = everythingBelow || record.children != versions.children || record.childAttr != versions.childAttr;
     record = {versions.subtree, versions.children, versions.childAttr, stampHere, epoch};
     // (Nothing under an element that has no box runs an animation or a transition, and its styles are not made for the sake of this: they are when it has a box again, and its own style is another then.)
-    if (!everything && ComputedValue(ctx, element, "display") == "none" && !element->Shadow()) continue;
+    if (!everything) {
+      const std::optional<bool> none = DisplayNoneOfConnected(element);
+      if ((none ? *none : ComputedValue(ctx, element, "display") == "none") && !element->Shadow()) continue;
+    }
     if (element->Shadow()) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true);
     CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow);
   }

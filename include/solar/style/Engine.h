@@ -88,6 +88,8 @@ struct Sources {
   // What of the user agent's answer for the element is not settled by the names and attributes of the element and those above it: what each such selector of
   // the rules that may be for it came to, in order, and whether it is hidden. Two elements alike in those, and alike in this, have the same rules of the agent.
   std::function<void(const dom::Element*, std::vector<uint8_t>& out)> agentState;
+  // Whether a selector of the user agent's rules looks at the attribute of that name (in lower case), by its value or by whether it is there.
+  std::function<bool(std::string_view)> agentLooksAt;
   // The size of the nearest size container of the element (or of the pseudo-element of it); false where there is none.
   std::function<bool(dom::Element*, bool pseudoElement, double& width, double& height, bool& vertical)> containerSize;
   // Another number whenever the rules, or what their conditions ask, may be others.
@@ -103,6 +105,12 @@ class Engine {
 
   // (Good until the engine is told of a change, or asked again.)
   const std::shared_ptr<const ComputedStyle>& StyleOf(dom::Element* element);
+  // While a batch is open (the build of a box tree), what styles are made from outside the elements (the rules, the page, the environment) is not asked again at each
+  // style asked for: it does not change while the boxes are made, and it was a fifth of a style that was made already.
+  void BeginBatch() { ++batch_; }
+  void EndBatch() {
+    if (--batch_ == 0) batchChecked_ = false;
+  }
   uint64_t EpochOf(dom::Element* element);
   // The number the style of the element has without what animations give: another only when the declared style, what it comes from outside, or what it inherits is.
   uint64_t StillEpochOf(dom::Element* element);
@@ -112,7 +120,7 @@ class Engine {
   // Brings every style there is up to date: what layout looks at before it goes by the numbers, as it does not go where nothing says to.
   void Recalc(dom::Element* root);
   // False where no rule can give ::before or ::after of the element a content: it has no box, and nothing is matched to find that out.
-  bool MayGiveContent(dom::Element* element);
+  bool MayGiveContent(dom::Element* element, bool inDocument = false);  // (inDocument: the caller knows the element is in the document's tree)
   // The style of a pseudo-element of the element ("before"), on the element's.
   std::shared_ptr<const ComputedStyle> PseudoStyleOf(dom::Element* element, const std::string& pseudo);
   // The winners for the element, or for the pseudo-element of it in `context`, as a style on `parent`. `starting`: the style it comes from (@starting-style counts).
@@ -129,6 +137,7 @@ class Engine {
 
  private:
   uint64_t Ensure(dom::Element* element);
+  [[gnu::noinline]] uint64_t EnsureAgain(dom::Element* element);
   // The element's style came out another: it and those above it say so.
   void Changed(dom::Element* element, ElementStyleSlot& slot);
   // What comes from outside the document, asked for once after each change.
@@ -160,7 +169,7 @@ class Engine {
   // The :has() that may have changed their answer for a change at `element` (`inside`: among its children).
   void ApplyHas(dom::Element* element, bool inside);
   void Everything();
-  bool AnyContentRule(dom::Element* element);
+  bool AnyContentRule(dom::Element* element, bool inDocument = false);
   // Stamps what the rules of a tree that came, went or changed since last time can be for. `of` is the root, or the host of the tree.
   void CheckRules(dom::Element* of, ElementStyleSlot& slot, dom::Node* tree);
   // (`keys`: null for the element itself, whose stamp asks for none.)
@@ -182,6 +191,8 @@ class Engine {
   Invalidation features_;  // of all the rule sets asked for since they last changed
   std::vector<uint64_t> merged_;  // the serials of those already in it
   uint64_t version_ = 0;
+  int batch_ = 0;
+  bool batchChecked_ = false;
   std::string page_;
   uint64_t clock_ = 1;
   uint64_t all_ = 1;  // when everything may last have changed
@@ -191,6 +202,17 @@ class Engine {
   uint64_t everything_ = 1;  // what it was when anything anywhere was last to be looked at
   void MarkDirty(const dom::Element* element, bool underneath);
   bool recalcing_ = false;
+  // The keys of the elements last asked about in a pass (those above an element are asked again for each element under them): the element, its attributes' count of changes,
+  // the pass, and the keys.
+  struct KeyMemo {
+    const dom::Element* of = nullptr;
+    uint32_t version = 0;
+    uint64_t pass = 0;
+    std::vector<uint32_t> keys;
+  };
+  KeyMemo keyMemo_[8];
+  uint64_t keyPass_ = 0;
+  const std::vector<uint32_t>& KeysOf(const dom::Element* element, std::vector<uint32_t>& into);
   // The styles there are, by a hash of what they are made of: elements made of the same share one, and what was worked out of it.
   std::unordered_multimap<size_t, std::weak_ptr<const ComputedStyle>> shared_;
   size_t sweepAt_ = 4096;
@@ -225,14 +247,23 @@ class Engine {
     std::vector<uint8_t> agent;
   };
   const Identity* IdentityOf(const dom::Element* element);
+  const Identity* IdentityIn(const dom::Element* element, const RuleSet* rules, bool byClock);
   void SharingFresh();
   std::unordered_map<size_t, const Identity*> identities_;
   std::deque<Identity> identityStore_;
   size_t identityCount_ = 0;
-  std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock)
+  std::unordered_map<const dom::Element*, const Identity*> identityOf_;  // (good for a clock; with SOLAR_IDENTITY_BY_CLOCK only)
   uint64_t identityClock_ = 0;
   bool identityView_ = false;
+  const RuleSet* identityRules_ = nullptr;  // the document's rules the identities were made for (what their selectors look at)
+  uint64_t identityVersion_ = 0;  // ... and their version
+  uint32_t identityEpoch_ = 0;  // what the identities kept with the elements are good for (ElementAtoms::identityEpoch): another number for each change of the above
   std::unordered_multimap<size_t, SharedMatch> sharing_;
+  size_t sharingImpure_ = 0;
+  // The classes the document's rules name, as bits of their hashes (as ElementAtoms hashes a class): a class whose bit is clear is named by none (IdentityOf).
+  std::vector<uint64_t> namedClasses_;
+  const RuleSet* namedClassesRules_ = nullptr;
+  uint64_t namedClassesVersion_ = 0;  // the selectors to be asked again, of all that sharing_ holds
   uint64_t sharingVersion_ = 0, sharingOutside_ = 0;
   bool sharingView_ = false;
  public:

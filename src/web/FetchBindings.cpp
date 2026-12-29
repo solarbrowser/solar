@@ -5,6 +5,7 @@
  */
 
 #include "solar/web/FetchBindings.h"
+#include "solar/web/BuiltinScripts.h"
 
 #include <cstdio>
 #include <string>
@@ -13,6 +14,8 @@
 #include "solar/web/Scripts.h"
 
 namespace solar::web {
+
+BuiltinEvaluator g_builtinEvaluator = nullptr;
 
 namespace {
 
@@ -29,18 +32,18 @@ void Install(Host& host) {
   DefineSyncFetch(host.GetContext());
   // Web IDL makes @@iterator the same function object as entries, and the embedding surface has no
   // symbol-keyed definitions, so it is installed from script.
-  host.Evaluate("Headers.prototype[Symbol.iterator] = Headers.prototype.entries; FormData.prototype[Symbol.iterator] = FormData.prototype.entries; Object.setPrototypeOf(File, Blob);");
+  EvaluateBuiltinScript(host, "Headers.prototype[Symbol.iterator] = Headers.prototype.entries; FormData.prototype[Symbol.iterator] = FormData.prototype.entries; Object.setPrototypeOf(File, Blob);", "fetch-iterators.js");
 
   DefineBodyStreamFunctions(host.GetContext());
   // The streams are a script, run here, after the classes it uses (AbortController among them) exist.
   std::string streams;
   for (const char* const* piece = kScriptStreams; *piece; ++piece) streams += *piece;
-  const auto result = host.Evaluate(streams, "streams.js");
+  const auto result = EvaluateBuiltinScript(host, streams, "streams.js");
   if (!result.ok) std::fprintf(stderr, "streams.js: %s\n", result.error.c_str());
 
   // encodeInto returns a dictionary, a plain object, which a native cannot make; the native does the
   // work and this puts its answer in the shape the standard gives.
-  host.Evaluate(R"JS(
+  EvaluateBuiltinScript(host, R"JS(
     (function () {
       const native = __solarEncodeInto;
       delete globalThis.__solarEncodeInto;
@@ -54,7 +57,7 @@ void Install(Host& host) {
       } }).encodeInto;
       Object.defineProperty(TextEncoder.prototype, "encodeInto", { value: encodeInto, writable: true, enumerable: true, configurable: true });
     })();
-  )JS");
+  )JS", "encoding.js");
 
 }
 

@@ -15,6 +15,7 @@
 #include "solar/dom/Range.h"
 #include "solar/dom/Traversal.h"
 #include "solar/web/Scripts.h"
+#include "solar/web/BuiltinScripts.h"
 
 namespace solar::dom {
 
@@ -39,11 +40,11 @@ void Install(Host& host) {
   // The event interfaces written in script, and Document.createEvent, which needs the Document.
   std::string events;
   for (const char* const* piece = web::kScriptUiEvents; *piece; ++piece) events += *piece;
-  const auto eventsResult = host.Evaluate(events, "events.js");
+  const auto eventsResult = web::EvaluateBuiltinScript(host, events, "events.js");
   if (!eventsResult.ok) std::fprintf(stderr, "events.js: %s\n", eventsResult.error.c_str());
 
   // customElements, and the functions of script that the custom element algorithms are written in terms of.
-  host.Evaluate(R"JS(
+  web::EvaluateBuiltinScript(host, R"JS(
     (function () {
       const init = __solarCustomElementsInit;
       const registry = __solarCustomElementsRegistry();
@@ -66,11 +67,11 @@ void Install(Host& host) {
       });
       Object.defineProperty(globalThis, "customElements", { get() { return registry; }, set: undefined, enumerable: true, configurable: true });
     })();
-  )JS");
+  )JS", "custom-elements.js");
 
   // What Web IDL has and the embedding surface cannot say: the constants, which are on the interface
   // object and its prototype, and the static side of each interface inheriting its parent's.
-  host.Evaluate(R"JS(
+  web::EvaluateBuiltinScript(host, R"JS(
     (function () {
       delete globalThis.__solarNotifyObservers;
       const define = (target, constants) => {
@@ -117,7 +118,7 @@ void Install(Host& host) {
       Object.defineProperty(NamedNodeMap.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, enumerable: false, configurable: true });
       Object.defineProperty(HTMLCollection.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, enumerable: false, configurable: true });
     })();
-  )JS");
+  )JS", "node-constants.js");
 }
 
 }  // namespace

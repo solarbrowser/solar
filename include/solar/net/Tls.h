@@ -18,6 +18,8 @@ namespace solar::net {
 struct TlsOptions {
   // PEM certificates to trust in addition to the system's roots, for a private CA.
   std::string extraRootsPem;
+  // Whether the system's roots are trusted: reading them is most of the time of making a context (the bundle of certificates is parsed whole).
+  bool systemRoots = true;
 };
 
 // The settings shared by the connections made with it. TLS 1.2 is the oldest version spoken and

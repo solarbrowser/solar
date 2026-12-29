@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include <optional>
 #include <chrono>
 #include <unordered_set>
 #include <functional>
@@ -22,6 +23,7 @@
 #include "solar/css/Logical.h"
 
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <climits>
 #include <cstdio>
@@ -345,6 +347,24 @@ uint64_t KeyHash(uint8_t kind, std::string_view text, bool lower) {
   return h;
 }
 
+// The key of an interned name (an element's or an attribute's, in lower case), found once for each: the names are never let go, so a name's text is where it
+// always is. (Each element asked for the key of its name and of each attribute's name, letter by letter, for every rule lookup.)
+uint64_t NameKeyHash(uint8_t kind, const std::string& name) {
+  struct Slot {
+    const std::string* text = nullptr;
+    uint8_t kind = 0;
+    uint64_t hash = 0;
+  };
+  thread_local Slot cache[256];
+  const uintptr_t at = reinterpret_cast<uintptr_t>(&name);
+  Slot& slot = cache[((at >> 4) ^ (at >> 12) ^ kind) & 255];
+  if (slot.text == &name && slot.kind == kind) return slot.hash;
+  slot.text = &name;
+  slot.kind = kind;
+  slot.hash = KeyHash(kind, name, true);
+  return slot.hash;
+}
+
 // The keys of an element: its id, its classes and its name. A style rule whose selectors all need a key the element has not can not match it.
 struct ElementKeys {
   // (A few in place: these are made for every element that is asked what rules may be for it, and each was a list on the heap.)
@@ -370,7 +390,7 @@ struct ElementKeys {
     // (Class names and ids are matched without regard to case in quirks mode: no key is used there.)
     if (!element->nodeDocument || element->nodeDocument->mode == dom::Document::Mode::Quirks) return;
     usable = true;
-    keys.push_back(KeyHash(3, element->localName, true));
+    keys.push_back(NameKeyHash(3, element->localName.str()));
     if (const dom::Attr* id = element->FindAttribute("id")) keys.push_back(KeyHash(1, id->Value(), false));
     if (const dom::Attr* cls = element->FindAttribute("class")) {
       const std::string& v = cls->Value();
@@ -384,7 +404,7 @@ struct ElementKeys {
       }
     }
     // (The names of the attributes: a rule whose selector asks for one of them ends in nothing else that is a key.)
-    for (const dom::Attr* attribute : element->AttributesInView()) keys.push_back(KeyHash(5, attribute->localName, true));
+    for (const dom::Attr* attribute : element->AttributesInView()) keys.push_back(NameKeyHash(5, attribute->localName.str()));
   }
   bool Has(uint64_t key) const {
     for (uint64_t k : keys) if (k == key) return true;
@@ -1141,7 +1161,7 @@ struct Gatherer {
       };
       for (uint64_t key : keys.keys) take(key ^ marker);
       if (marker) take(marker);
-      for (const dom::Attr* attribute : element->AttributesInView()) take(KeyHash(5, attribute->localName, true) ^ marker);
+      for (const dom::Attr* attribute : element->AttributesInView()) take(NameKeyHash(5, attribute->localName.str()) ^ marker);
       if (dom::ParentOf(element) && dom::ParentOf(element)->IsDocument()) take(KeyHash(6, "root", false) ^ marker);  // (the rules for :root)
       size_t total = 0;
       for (const Run& run : runs) total += static_cast<size_t>(run.end - run.at);
@@ -3132,16 +3152,20 @@ const style::RuleSet* EngineRules(dom::Node* tree, bool host, Quanta::Context* c
 // The selectors of the user agent's rules by what an element must have, apart for elements and for pseudo-elements: (rule, selector) as one number.
 struct UserAgentKeys {
   struct Index {
-    std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName;
+    std::unordered_map<std::string_view, std::vector<uint32_t>> byId, byClass, byName, byAttribute;
     std::vector<uint32_t> any;
   };
+  static bool Indexed() {
+    static const bool on = std::getenv("SOLAR_UA_ATTR_ANY") == nullptr;
+    return on;
+  }
   Index index[2];
   UserAgentKeys() {
     uint32_t rule = 0;
     for (const UserAgentRule& each : UserAgentRules()) {
       uint32_t selector = 0;
       for (const ComplexSelector& complex : each.selectors) {
-        const SimpleSelector *id = nullptr, *klass = nullptr, *name = nullptr;
+        const SimpleSelector *id = nullptr, *klass = nullptr, *name = nullptr, *attribute = nullptr;
         bool pseudo = false;
         if (!complex.compounds.empty()) {
           for (const SimpleSelector& simple : complex.compounds.back().simples) {
@@ -3149,6 +3173,7 @@ struct UserAgentKeys {
             if (simple.kind == SimpleSelector::Kind::Id) id = &simple;
             else if (simple.kind == SimpleSelector::Kind::Class) klass = &simple;
             else if (simple.kind == SimpleSelector::Kind::Type) name = &simple;
+            else if (simple.kind == SimpleSelector::Kind::Attribute) attribute = &simple;
           }
         }
         const uint32_t at = (rule << 8) | selector++;
@@ -3156,27 +3181,76 @@ struct UserAgentKeys {
         if (id) into.byId[id->name.str()].push_back(at);
         else if (klass) into.byClass[klass->name.str()].push_back(at);
         else if (name) into.byName[name->name.str()].push_back(at);
-        else into.any.push_back(at);
+        else if (attribute && Indexed()) {
+          // (By the attribute's name, as RuleSet keeps them: an HTML element has its attributes' names in lower case, another as they were written. An element
+          // with none of these attributes is not looked at for them: thirty-odd of the rules, [dir], [hidden], [popover] and the like, were tried on every element.)
+          std::string lowered = attribute->name.str();
+          for (char& c : lowered) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+          }
+          into.byAttribute[dom::Name(lowered).str()].push_back(at);
+          if (lowered != attribute->name.str()) into.byAttribute[attribute->name.str()].push_back(at);
+        } else into.any.push_back(at);
       }
       ++rule;
     }
   }
-  // The selectors that can be for the element, in the order of the rules.
-  std::vector<uint32_t> Candidates(const dom::Element* element, bool pseudo) const {
+  // The selectors that can be for the element, in the order of the rules. (Good until the next call.)
+  // (Those of an element whose id and classes the rules do not name are those of its name: made once for each name. They were gathered and sorted twice for
+  // every element that was matched, a list of a hundred and more.)
+  const std::vector<uint32_t>& Candidates(const dom::Element* element, bool pseudo) const {
     const Index& from = index[pseudo];
-    std::vector<uint32_t> out = from.any;
-    const auto take = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
+    const style::ElementAtoms& atoms = style::AtomsOf(element);
+    bool keyed = false;
+    if (atoms.hasId && !from.byId.empty()) keyed = from.byId.count(atoms.Id()) != 0;
+    if (!keyed && !from.byClass.empty()) {
+      for (const style::ElementAtoms::Class& c : atoms.List()) {
+        if (from.byClass.count(atoms.Classes().substr(c.start, c.length))) {
+          keyed = true;
+          break;
+        }
+      }
+    }
+    if (!keyed && !from.byAttribute.empty()) {
+      for (const dom::Attr* attribute : element->AttributesInView()) {
+        if (from.byAttribute.count(attribute->localName.str())) {
+          keyed = true;
+          break;
+        }
+      }
+    }
+    const auto take = [&](std::vector<uint32_t>& out, const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {
       const auto found = map.find(key);
       if (found != map.end()) out.insert(out.end(), found->second.begin(), found->second.end());
     };
-    const style::ElementAtoms& atoms = style::AtomsOf(element);
-    if (atoms.hasId) take(from.byId, atoms.Id());
-    for (const style::ElementAtoms::Class& c : atoms.List()) take(from.byClass, atoms.Classes().substr(c.start, c.length));
-    take(from.byName, element->localName.str());
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
+    const auto finish = [](std::vector<uint32_t>& out) {
+      std::sort(out.begin(), out.end());
+      out.erase(std::unique(out.begin(), out.end()), out.end());
+    };
+    if (!keyed) {
+      auto [at, fresh] = byNameDone_[pseudo].try_emplace(&element->localName.str());
+      if (fresh) {
+        at->second = from.any;
+        take(at->second, from.byName, element->localName.str());
+        finish(at->second);
+      }
+      return at->second;
+    }
+    std::vector<uint32_t>& out = scratch_;
+    out = from.any;
+    if (atoms.hasId) take(out, from.byId, atoms.Id());
+    for (const style::ElementAtoms::Class& c : atoms.List()) take(out, from.byClass, atoms.Classes().substr(c.start, c.length));
+    take(out, from.byName, element->localName.str());
+    if (!from.byAttribute.empty()) {
+      for (const dom::Attr* attribute : element->AttributesInView()) take(out, from.byAttribute, attribute->localName.str());
+    }
+    finish(out);
     return out;
   }
+
+ private:
+  mutable std::unordered_map<const std::string*, std::vector<uint32_t>> byNameDone_[2];  // by the interned name of the element
+  mutable std::vector<uint32_t> scratch_;
 };
 
 // The new engine answers for the old one, unless SOLAR_STYLE_OLD is set.
@@ -3190,6 +3264,9 @@ std::map<const dom::Document*, std::unique_ptr<style::Engine>>& DocumentEngines(
   static std::map<const dom::Document*, std::unique_ptr<style::Engine>> engines;
   return engines;
 }
+// (The engine last asked for, and its document: a style is asked for several times for each element, and nearly always of one document. Let go with the document.)
+const dom::Document* g_lastEngineDocument = nullptr;
+style::Engine* g_lastEngine = nullptr;
 
 style::Engine& DocumentEngine(dom::Element* element) {
   static const bool hooked = [] {
@@ -3210,8 +3287,13 @@ style::Engine& DocumentEngine(dom::Element* element) {
   }();
   (void)hooked;
   dom::Document* document = element->nodeDocument;
+  if (document == g_lastEngineDocument && g_lastEngine) return *g_lastEngine;
   std::unique_ptr<style::Engine>& engine = DocumentEngines()[document];
-  if (engine) return *engine;
+  if (engine) {
+    g_lastEngineDocument = document;
+    g_lastEngine = engine.get();
+    return *engine;
+  }
   static const std::shared_ptr<const style::Block> hidden = style::Compile({DeclarationEntry{"display", "none", true, "", "", dom::Name()}});
   style::Sources sources;
   sources.quirks = document->mode == dom::Document::Mode::Quirks;
@@ -3219,7 +3301,7 @@ style::Engine& DocumentEngine(dom::Element* element) {
   sources.agent = [](const dom::Element* element, const MatchContext& context, const std::function<void(const style::Block&, Specificity)>& add) {
     static const UserAgentKeys keys;
     const std::vector<UserAgentCompiled>& rules = CompiledUserAgent();
-    const std::vector<uint32_t> candidates = keys.Candidates(element, context.pseudoElement != nullptr);
+    const std::vector<uint32_t>& candidates = keys.Candidates(element, context.pseudoElement != nullptr);
     for (size_t i = 0; i < candidates.size();) {
       const uint32_t number = candidates[i] >> 8;
       const UserAgentCompiled& rule = rules[number];
@@ -3245,6 +3327,26 @@ style::Engine& DocumentEngine(dom::Element* element) {
     }
     out.push_back(HiddenByBlocker(const_cast<dom::Element*>(element), context) ? 2 : 3);
   };
+  sources.agentLooksAt = [](std::string_view name) {
+    static const std::unordered_set<std::string> names = [] {
+      std::unordered_set<std::string> out;
+      std::function<void(const ComplexSelector&)> walk = [&](const ComplexSelector& selector) {
+        for (const CompoundSelector& compound : selector.compounds) {
+          for (const SimpleSelector& simple : compound.simples) {
+            if (simple.kind == SimpleSelector::Kind::Attribute) {
+              std::string lowered(simple.name.str());
+              for (char& c : lowered) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+              out.insert(std::move(lowered));
+            }
+            if (simple.list) for (const ComplexSelector& each : *simple.list) walk(each);
+          }
+        }
+      };
+      for (const UserAgentRule& rule : UserAgentRules()) for (const ComplexSelector& selector : rule.selectors) walk(selector);
+      return out;
+    }();
+    return names.count(std::string(name)) != 0;
+  };
   sources.container = [document](dom::Element* element, const CssRule& rule, bool pseudoElement) {
     Quanta::Context* asking = g_activeContext ? g_activeContext : document->context;
     // (What the old engine notes where it meets a query: layout is brought up to date for the documents that have them, and again for those that asked.)
@@ -3257,10 +3359,17 @@ style::Engine& DocumentEngine(dom::Element* element) {
   sources.styleParent = [](dom::Element* element) { return StyleParentOf(element); };
   sources.agentGivesContent = [](const dom::Element* element) {
     static const UserAgentKeys keys;
+    // (Which rules of the sheet give content, found once: each element asked went through the declarations of each rule it may match, twice for each restyle.)
+    static const std::vector<char> givesContent = [] {
+      std::vector<char> out;
+      for (const UserAgentRule& rule : UserAgentRules()) out.push_back(std::any_of(rule.declarations.begin(), rule.declarations.end(), [](const DeclarationEntry& entry) { return entry.name == "content"; }));
+      return out;
+    }();
+    // (The sheet gives no pseudo-element content at all: no element need be looked up in it.)
+    static const bool none = std::none_of(givesContent.begin(), givesContent.end(), [](char c) { return c != 0; });
+    if (none) return false;
     for (const uint32_t at : keys.Candidates(element, true)) {
-      for (const DeclarationEntry& entry : UserAgentRules()[at >> 8].declarations) {
-        if (entry.name == "content") return true;
-      }
+      if (givesContent[at >> 8]) return true;
     }
     return false;
   };
@@ -3314,9 +3423,24 @@ style::Engine& DocumentEngine(dom::Element* element) {
     }
   };
   sources.version = [document] {
-    const MediaEnvironment media = EnvironmentFor(document);
-    return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + std::hash<std::string>()(media.colorScheme) +
-           std::hash<std::string>()(media.type);
+    const auto of = [](const MediaEnvironment& media, uint64_t strings) {
+      return dom::SheetOwnersVersion() * 0x9E3779B97F4A7C15ull + (((static_cast<uint64_t>(g_authorVersion) * 1000003 + g_styleVersion) * 1000003 + g_containerEpoch) * 1000003 + static_cast<uint64_t>(media.width * 8)) * 1000003 + static_cast<uint64_t>(media.height * 8) + strings;
+    };
+    const auto stringsOf = [](const MediaEnvironment& media) -> uint64_t { return std::hash<std::string>()(media.colorScheme) + std::hash<std::string>()(media.type); };
+    // (Asked at every style asked for: the environment of a document that is not a frame's is the current one, not a copy of it.)
+    const dom::Element* frame = document->frameElement;
+    if (!frame || !frame->nodeDocument || !frame->nodeDocument->context || frame->nodeDocument == document) {
+      // (What its strings come to is kept while it is the environment it was: they were hashed again for every style asked for.)
+      static uint64_t generation = 0, strings = 0;
+      const MediaEnvironment& current = CurrentMediaEnvironment();
+      if (generation != CurrentMediaEnvironmentGeneration()) {
+        generation = CurrentMediaEnvironmentGeneration();
+        strings = stringsOf(current);
+      }
+      return of(current, strings);
+    }
+    const MediaEnvironment environment = EnvironmentFor(document);
+    return of(environment, stringsOf(environment));
   };
   sources.page = [document]() -> const std::string& { return document->url; };
   engine = std::make_unique<style::Engine>(std::move(sources));
@@ -4277,6 +4401,8 @@ bool ContextFreeInitial(const PropertyDefinition& definition) {
   return true;
 }
 }  // namespace
+
+
 
 const std::string* FastInitial(const PropertyDefinition& definition) {
   const auto found = InitialComputed().find(&definition);
@@ -5431,6 +5557,64 @@ uint64_t StyleEpochOf(dom::Element* element) {
   return EntryOf(element).epoch;
 }
 
+uint64_t StyleEpochOfConnected(dom::Element* element) {
+  if (NewEngine()) return DocumentEngine(element).EpochOf(element);
+  return StyleEpochOf(element);
+}
+
+std::optional<bool> DisplayNoneOfConnected(dom::Element* element) {
+  static const style::PropertyId displayId = style::PropertyIdOf("display");
+  dom::Document* document = element->nodeDocument;
+  // (Only where reading the computed value would come to the engine's style as it is: no container to bring layout up to date for, no starting style, nothing held back.)
+  if (!NewEngine() || g_engineAsking || !document || document->containerQueriesSeen || AnimatedValuesSuppressed() || StartingStyleFor(element, "")) return std::nullopt;
+  g_engineAsking = true;
+  const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
+  g_engineAsking = false;
+  if (!mine) return std::nullopt;
+  const std::optional<style::Value> display = mine->Get(displayId);
+  if (!display) return std::nullopt;
+  return display->Text() == "none";
+}
+
+bool LonghandTextsOfConnected(dom::Element* element, const uint16_t* ids, size_t count, std::string* out) {
+  static const bool off = std::getenv("SOLAR_ANIM_MASK_EACH") != nullptr;
+  if (off) return false;
+  return LonghandTextsOfConnected(element, std::string(), ids, count, out);
+}
+
+std::shared_ptr<const style::ComputedStyle> ReadableStyleOfConnected(dom::Element* element, const std::string& pseudo) {
+  const bool own = pseudo.empty();
+  if (!own && pseudo != "before" && pseudo != "after" && pseudo != "marker") return nullptr;
+  dom::Document* document = element->nodeDocument;
+  // (Where EngineValue reads the element's own style as it is, and nothing before it brings layout up to date: as DisplayNoneOfConnected.)
+  if (!NewEngine() || g_engineAsking || !document || document->containerQueriesSeen || !InDocumentTree(element) || StartingStyleFor(element, pseudo)) return nullptr;
+  // (And where ComputedValue would neither bring what animations give up to date first nor note that the document has some: its flush has nothing to do, and the
+  // document is known to declare them.)
+  if (!document->animationStyleSeen || (document->styleFlush && !StyleFlushSuppressed() && document->styleFlushedVersion != FlushVersion())) return nullptr;
+  dom::CommittedViewScope view;
+  g_engineAsking = true;
+  std::shared_ptr<const style::ComputedStyle> mine = own ? DocumentEngine(element).StyleOf(element) : DocumentEngine(element).PseudoStyleOf(element, pseudo);
+  g_engineAsking = false;
+  if (mine && AnimatedValuesSuppressed()) mine = style::ComputedStyle::Still(mine);
+  return mine;
+}
+
+bool LonghandTextsOfConnected(dom::Element* element, const std::string& pseudo, const uint16_t* ids, size_t count, std::string* out) {
+  const std::shared_ptr<const style::ComputedStyle> mine = ReadableStyleOfConnected(element, pseudo);
+  if (!mine) return false;
+  return LonghandTextsOfStyle(*mine, ids, count, out);
+}
+
+bool LonghandTextsOfStyle(const style::ComputedStyle& mine, const uint16_t* ids, size_t count, std::string* out) {
+  for (size_t i = 0; i < count; ++i) {
+    if (ids[i] == style::kNoProperty || IsShorthandProperty(style::Definition(ids[i]))) return false;
+    const std::optional<style::Value> value = mine.Get(ids[i]);
+    if (!value) return false;
+    out[i] = value->Text();
+  }
+  return true;
+}
+
 uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch) {
   if (NewEngine() && InDocumentTree(element)) return structEpoch = DocumentEngine(element).EpochOf(element);
   StyleOf(element);
@@ -5743,7 +5927,7 @@ bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   // (The engine says of ::before and ::after from the indexes of its rules, which is closer and cheaper.)
   if (!(typed && pseudo != "marker") && !PseudoNameMayHaveRules(element, pseudo)) return false;
   if (typed) {
-    if (pseudo != "marker" && !DocumentEngine(element).MayGiveContent(element)) return false;
+    if (pseudo != "marker" && !DocumentEngine(element).MayGiveContent(element, true)) return false;
     const std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).PseudoStyleOf(element, pseudo);
     if (mine->Winners().empty() && mine->CustomWinners().empty()) return false;
     static const style::PropertyId content = style::PropertyIdOf("content");
@@ -5759,6 +5943,12 @@ bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   // box of, and the style of it is not worth working out.
   if ((pseudo == "before" || pseudo == "after") && !style.cascade.count("content") && !style.cascade.count("all")) return false;
   return true;
+}
+
+bool HasBeforeOrAfterStyle(dom::Element* element) {
+  static const std::string before = "before", after = "after";
+  if (NewEngine() && InDocumentTree(element) && !DocumentEngine(element).MayGiveContent(element, true)) return false;
+  return HasPseudoStyle(element, before) || HasPseudoStyle(element, after);
 }
 
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos) {
@@ -5861,7 +6051,8 @@ bool AuthorSheetsHavePseudoElements(dom::Document* document) {
   return answer;
 }
 
-bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
+namespace {
+bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, const ElementKeys* given) {
   dom::Document* document = element->nodeDocument;
   if (!document || dom::HasShadowTrees()) return true;
   struct Kept {
@@ -5877,6 +6068,13 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
     std::unordered_map<uint64_t, std::vector<Entry>> byKey;
     std::vector<Entry> anyKey;
     bool indexed = false;
+    // The pseudo-element markers that any entry is for (an element asked for one that none is for has nothing to look at), and whether one is for every marker.
+    std::vector<uint64_t> markers;
+    bool everyMarker = false;
+    void Note(uint64_t marker) {
+      if (marker == ~uint64_t(0)) everyMarker = true;
+      else if (std::find(markers.begin(), markers.end(), marker) == markers.end()) markers.push_back(marker);
+    }
   };
   static Kept kept;
   // What the sheets of the tree are is told by the version the style flush is told by (the structure of the tree and everything that changes an author style): the
@@ -5902,12 +6100,13 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
             if (!rule->selectors) continue;
             if (rule->quickState() == 0) WorkOutQuickKeys(*const_cast<CssRule*>(rule));
             if (rule->quickState() != 1) {
-              kept.anyKey.push_back({rule, ~uint64_t(0)});
+              kept.anyKey.push_back({rule, ~uint64_t(0)}), kept.Note(~uint64_t(0));
               continue;
             }
             for (size_t j = 0; j < rule->quickKeys().size(); ++j) {
               const uint64_t base = rule->quickKeys()[j] ^ rule->quickMarkers()[j];
-              if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
+              kept.Note(rule->quickMarkers()[j]);
+if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
               else kept.byKey[base].push_back({rule, rule->quickMarkers()[j]});
             }
           }
@@ -5933,7 +6132,9 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
   context.quirks = document->mode == dom::Document::Mode::Quirks;
   context.pseudoElement = pseudo.empty() ? nullptr : &pseudo;
   // (A rule is looked at only when the element has what its selector asks of the subject: its tag, a class, an id.)
-  const ElementKeys keys{element};
+  std::optional<ElementKeys> own;
+  if (!given) own.emplace(element);
+  const ElementKeys& keys = given ? *given : *own;
   const uint64_t marker = PseudoMarker(context.pseudoElement);
   if (!kept.indexed) {
     kept.indexed = true;
@@ -5941,17 +6142,20 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
       if (!rule->selectors) continue;
       if (rule->quickState() == 0) WorkOutQuickKeys(*const_cast<CssRule*>(rule));
       if (rule->quickState() != 1) {
-        kept.anyKey.push_back({rule, ~uint64_t(0)});     // (a marker that no element asks for says "every marker")
+        kept.anyKey.push_back({rule, ~uint64_t(0)}), kept.Note(~uint64_t(0));     // (a marker that no element asks for says "every marker")
         continue;
       }
       for (size_t j = 0; j < rule->quickKeys().size(); ++j) {
         const uint64_t base = rule->quickKeys()[j] ^ rule->quickMarkers()[j];
-        if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
+        kept.Note(rule->quickMarkers()[j]);
+if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
         else kept.byKey[base].push_back({rule, rule->quickMarkers()[j]});
       }
     }
   }
   if (keys.usable) {
+    static const bool noMarkerSkip = std::getenv("SOLAR_ANIM_NO_MARKER_SKIP") != nullptr;
+    if (!noMarkerSkip && !kept.everyMarker && std::find(kept.markers.begin(), kept.markers.end(), marker) == kept.markers.end()) return false;
     for (const Kept::Entry& entry : kept.anyKey) {
       if (entry.marker != ~uint64_t(0) && entry.marker != marker) continue;
       if (MatchesAny(*entry.rule->selectors, element, context)) return true;
@@ -5982,17 +6186,29 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) {
   }
   return false;
 }
+}  // namespace
+
+bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) { return MayDeclareAnimationWith(element, pseudo, nullptr); }
+
+// (The keys of the element made once for its three pseudo-elements: they were made again for each, most of the cost of asking.)
+int MayDeclarePseudoAnimations(dom::Element* element) {
+  static const std::string names[] = {"before", "after", "marker"};
+  std::optional<ElementKeys> keys;
+  if (element->nodeDocument && !dom::HasShadowTrees()) keys.emplace(element);
+  int mask = 0;
+  for (int i = 0; i < 3; ++i) {
+    if (MayDeclareAnimationWith(element, names[i], keys ? &*keys : nullptr)) mask |= 2 << i;
+  }
+  return mask;
+}
 
 bool DeclaresAnimation(dom::Element* element, const std::string& pseudo) {
   if (NewEngine() && InDocumentTree(element) && (pseudo.empty() || pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
     style::Engine& engine = DocumentEngine(element);
-    if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element)) return false;  // (no box, nothing to animate)
+    if ((pseudo == "before" || pseudo == "after") && !engine.MayGiveContent(element, true)) return false;  // (no box, nothing to animate)
     const std::shared_ptr<const style::ComputedStyle> mine = pseudo.empty() ? engine.StyleOf(element) : engine.PseudoStyleOf(element, pseudo);
-    for (const style::Won& won : mine->Winners()) {
-      const std::string_view name = style::Definition(won.property).name;
-      if (name.starts_with("animation") || name.starts_with("transition")) return true;
-    }
-    return false;
+    // (Found once for the winners, which many styles share: the winners of every element were looked through.)
+    return mine->DeclaresAnimating();
   }
   // (What a container's size makes of the rules is not in the styles yet: all are looked at.)
   if (element->nodeDocument && element->nodeDocument->containerQueriesSeen) return true;
@@ -6137,7 +6353,16 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
   // (The style is made from the tree as it was committed, however script changes it meanwhile.)
   dom::CommittedViewScope view;
   Resolver resolver(ctx);
-  std::string result = resolver.Compute(element, property, pseudo);
+  // (Only the style made, with what goes with it, and no value: see PrepareStyle. The engine's style of an element of the document is made by asking for it.)
+  const bool prepareOnly = &property == &PrepareProperty();
+  std::string result;
+  if (prepareOnly && NewEngine() && element && InDocumentTree(element) && (pseudo.empty() || pseudo == "before" || pseudo == "after" || pseudo == "marker")) {
+    style::Engine& engine = DocumentEngine(element);
+    if (pseudo.empty()) engine.StyleOf(element);
+    else engine.PseudoStyleOf(element, pseudo);
+  } else {
+    result = resolver.Compute(element, prepareOnly ? std::string("display") : property, pseudo);
+  }
   if (document && document->containerQueriesSeen && g_layoutHook && !inLayoutHook && depth == 1) {
     // (The first time a rule asks for a container's size, the size is not known yet: layout finds it and the style is made again.)
     static std::set<const dom::Document*> asked;
@@ -6167,6 +6392,13 @@ std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std
   }
   return result;
 }
+
+const std::string& PrepareProperty() {
+  static const std::string name = "display";
+  return name;
+}
+
+void PrepareStyle(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo) { ComputedValue(ctx, element, PrepareProperty(), pseudo); }
 
 std::string UsedColorScheme(Quanta::Context& ctx, dom::Element* element) {
   ComputedValue(ctx, element, "color-scheme");  // (what a style flush has to do is done)
@@ -6484,6 +6716,7 @@ namespace solar::css {
 bool StyleComputationActive() { return g_styleHolds > 0; }
 
 void ForgetDocument(dom::Document* document) {
+  if (g_lastEngineDocument == document) g_lastEngineDocument = nullptr, g_lastEngine = nullptr;
   DocumentEngines().erase(document);
   DocumentStates().erase(document);
   ForgetDocumentFonts(document);
@@ -6553,6 +6786,20 @@ std::shared_ptr<const style::ComputedStyle> ElementStyleOf(dom::Element* element
   std::shared_ptr<const style::ComputedStyle> mine = DocumentEngine(element).StyleOf(element);
   g_engineAsking = false;
   return mine;
+}
+
+StyleBatch::StyleBatch(dom::Document* document) {
+  static const bool off = std::getenv("SOLAR_NO_STYLE_BATCH") != nullptr;
+  if (off || !NewEngine() || !document) return;
+  dom::Element* root = document->DocumentElement();
+  if (!root) return;
+  style::Engine& found = DocumentEngine(root);
+  found.BeginBatch();
+  engine = &found;
+}
+
+StyleBatch::~StyleBatch() {
+  if (engine) static_cast<style::Engine*>(engine)->EndBatch();
 }
 
 }  // namespace solar::css

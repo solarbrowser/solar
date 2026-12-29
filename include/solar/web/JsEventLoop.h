@@ -71,13 +71,20 @@ class JsEventLoop {
   // Where the time of Step went (for looking at it): in the network's loop, and in script (promise jobs and timers).
   double networkMs = 0, scriptMs = 0;
 
-  // Runs until the network is quiet and no timer is pending, or `limit` has passed.
-  void Run(std::chrono::milliseconds limit = std::chrono::hours(24)) {
+  // Runs until the network is quiet and no timer is pending, or `limit` has passed, or `done` says so (asked after each turn of script).
+  void Run(std::chrono::milliseconds limit = std::chrono::hours(24), std::function<bool()> done = {}) {
     const auto deadline = std::chrono::steady_clock::now() + limit;
+    done_ = std::move(done);
+    struct Clear {
+      JsEventLoop* loop;
+      ~Clear() { loop->done_ = {}; }
+    } clear{this};
     while (std::chrono::steady_clock::now() < deadline) {
+      if (done_ && done_()) break;
       Arm();
       loop_.Run();  // the network's turn, until nothing is in flight
       hooks_.checkpoint();
+      if (done_ && done_()) break;
       const std::optional<int64_t> delay = hooks_.nextTimerDelayMs();
       if (!delay) break;
       // Nothing is in flight but a timer is pending: wait for it, and run it.
@@ -99,12 +106,17 @@ class JsEventLoop {
       armed_ = 0;
       hooks_.runDueTimers();
       hooks_.checkpoint();
+      if (done_ && done_()) {
+        loop_.Stop();
+        return;
+      }
       Arm();
     }, /*background=*/true);
   }
 
   net::Loop& loop_;
   Hooks hooks_;
+  std::function<bool()> done_;  // (while Run runs: see there)
   net::Loop::TimerId armed_ = 0;
 };
 

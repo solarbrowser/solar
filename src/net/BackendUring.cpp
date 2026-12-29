@@ -19,7 +19,9 @@ namespace solar::net::internal {
 namespace {
 
 constexpr unsigned kRingEntries = 256;
-constexpr unsigned kBufferCount = 256;  // a power of two, as the buffer ring requires
+// A power of two, as the buffer ring requires. Each buffer is given back as soon as what it received has been handed on, so the kernel needs few at once; but it
+// takes them in turn, so all of them are written in the end and stay resident: 256 were 4 MB a loop for the life of the process (64 read 27 MB as fast).
+constexpr unsigned kBufferCount = 64;
 constexpr unsigned kBufferSize = 16 * 1024;
 constexpr int kBufferGroup = 0;
 constexpr unsigned kCompletionBatch = 64;

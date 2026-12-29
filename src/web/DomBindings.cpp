@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/web/BuiltinScripts.h"
 #include "solar/web/DomBindings.h"
 
 #include "solar/web/DomBindingsInternal.h"
@@ -22,7 +23,7 @@ void Install(Host& host) {
 
   // What Web IDL has and the embedding surface cannot say: the constants, which are on the
   // interface object and its prototype, and the static side of AbortSignal inheriting EventTarget's.
-  host.Evaluate(R"JS(
+  EvaluateBuiltinScript(host, R"JS(
     (function () {
       const define = (target, constants) => {
         for (const [name, value] of Object.entries(constants)) {
@@ -62,7 +63,7 @@ void Install(Host& host) {
       };
       Object.defineProperty(AbortSignal, "timeout", { value: timeout, writable: true, enumerable: true, configurable: true });
     })();
-  )JS");
+  )JS", "dom-constants.js");
 }
 
 }  // namespace

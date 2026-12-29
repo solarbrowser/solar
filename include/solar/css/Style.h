@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <optional>
 #include <memory>
 
 #include <initializer_list>
@@ -40,10 +41,30 @@ struct StyleReuse {
 StyleReuse StyleReuseFor(dom::Document* document);
 // A number that changes when the styles kept of the element are made anew (see Validate): what was read of them is good while it is the same.
 uint64_t StyleEpochOf(dom::Element* element);
+// The same, for an element known to be in a document's tree (shadow trees included): a walk down from the document does not ask each element to look up to the top.
+uint64_t StyleEpochOfConnected(dom::Element* element);
+// Whether its computed display is none, for such an element, where that is the engine's style as it is (nullopt: ask ComputedValue).
+std::optional<bool> DisplayNoneOfConnected(dom::Element* element);
+// The computed values of these longhands of such an element itself (no pseudo-element), as ComputedValue gives them, read from one look at the engine's style where that is
+// what ComputedValue would read: false where it is not (ask ComputedValue then). `ids` are property numbers (style::PropertyIdOf), `out` holds as many strings.
+bool LonghandTextsOfConnected(dom::Element* element, const uint16_t* ids, size_t count, std::string* out);
+// The same for ::before, ::after or ::marker of the element (`pseudo` empty: the element itself).
+bool LonghandTextsOfConnected(dom::Element* element, const std::string& pseudo, const uint16_t* ids, size_t count, std::string* out);
+// The style LonghandTextsOfConnected reads the texts from, or null where it would read none; and the texts of a style so found.
+std::shared_ptr<const style::ComputedStyle> ReadableStyleOfConnected(dom::Element* element, const std::string& pseudo);
+bool LonghandTextsOfStyle(const style::ComputedStyle& style, const uint16_t* ids, size_t count, std::string* out);
 // A number that changes when what the boxes of what is under the element are made from does (not for its padding, its size, its background: see StructureDiffers).
 uint64_t StructEpochOf(dom::Element* element);
 // Both of the above, for what asks for both: the style is found once.
 uint64_t StyleEpochsOf(dom::Element* element, uint64_t& structEpoch);
+// For the build of a box tree: the styles of the document's elements are asked for while nothing they are made from outside the elements changes (see style::Engine).
+struct StyleBatch {
+  explicit StyleBatch(dom::Document* document);
+  ~StyleBatch();
+  StyleBatch(const StyleBatch&) = delete;
+  StyleBatch& operator=(const StyleBatch&) = delete;
+  void* engine = nullptr;
+};
 // Changes when a style sheet or what the cascade depends on besides the elements does.
 uint64_t SheetsVersion();
 // The same, but a sheet that was added and told which elements it is for does not change it (what layout made of the styles of the others stays good).
@@ -68,6 +89,8 @@ void NoteDrawAnimated();
 void SetLoadThrottle(bool on);
 // Whether any rule gives the pseudo-element of the element a style.
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo);
+// Whether the element has a ::before or an ::after (as HasPseudoStyle says of each): the rules that could give either content are looked at once for both.
+bool HasBeforeOrAfterStyle(dom::Element* element);
 // The width the vertical scrollbar or gutter of the viewport takes, and the height of the horizontal one.
 // Whether the overflow of the viewport is auto on each axis (a scrollbar of that thickness comes when the contents overflow).
 struct ViewportAuto {
@@ -76,6 +99,9 @@ struct ViewportAuto {
 };
 void ViewportScrollbars(Quanta::Context& ctx, dom::Document* document, double& vertical, double& horizontal, ViewportAuto* autos = nullptr);
 std::string ComputedValue(Quanta::Context& ctx, dom::Element* element, const std::string& property, const std::string& pseudo = "");
+// What ComputedValue does before it reads a value (animations brought up to date, the sizes of containers found, the style made), without reading one.
+void PrepareStyle(Quanta::Context& ctx, dom::Element* element, const std::string& pseudo = "");
+const std::string& PrepareProperty();
 // With the new engine (the default): the style the element (or its pseudo-element) has without what animations give; null where the engine has none to say.
 std::shared_ptr<const style::ComputedStyle> StillStyleOf(dom::Element* element, const std::string& pseudo);
 // ... and the style it has, what animations give included; null where the engine has none to say.
@@ -166,6 +192,8 @@ bool DeclaresAnimation(dom::Element* element, const std::string& pseudo);
 // Whether a rule of the sheets of the document is for ::before, ::after or ::marker.
 bool AuthorSheetsHavePseudoElements(dom::Document* document);
 bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo);
+// MayDeclareAnimation for ::before, ::after and ::marker at once: a bit for each that may (2, 4, 8).
+int MayDeclarePseudoAnimations(dom::Element* element);
 // Scrollbars of the viewport that float over the page and take no room (a window; the tests have the ones that do).
 void SetOverlayScrollbars(bool overlay);
 // A document that is gone (a page that was left): what style kept for it is let go.

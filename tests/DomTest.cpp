@@ -103,7 +103,7 @@ void TestFragmentsAndAdoption(Quanta::Context& ctx) {
   AppendChild(intoSecond, NewElement(ctx, second, "html"));
   Element* target = intoSecond->DocumentElement();
   Check(!AppendChild(target, root), "inserted into another document");
-  Check(root->nodeDocument == second && child->nodeDocument == second && child->attributes[0]->nodeDocument == second, "adopted with the whole subtree");
+  Check(root->nodeDocument == second && child->nodeDocument == second && child->attributes[0]->ownerElement == child, "adopted with the whole subtree");
 }
 
 void TestText(Quanta::Context& ctx) {

@@ -97,7 +97,7 @@ std::shared_ptr<TlsContext> TlsContext::Create(const TlsOptions& options) {
   SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION);
   SSL_CTX_set_options(context, SSL_OP_NO_RENEGOTIATION);  // HTTP/2 forbids it, and nothing here wants it
   SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
-  SSL_CTX_set_default_verify_paths(context);
+  if (options.systemRoots) SSL_CTX_set_default_verify_paths(context);
 
   if (!options.extraRootsPem.empty()) {
     BIO* pem = BIO_new_mem_buf(options.extraRootsPem.data(), static_cast<int>(options.extraRootsPem.size()));
