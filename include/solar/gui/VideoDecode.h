@@ -16,6 +16,8 @@ namespace solar::gui {
 void ServeVideo(int fd, uint64_t token);
 // A picture kept for a page, for drawing it (null where there is none of the number).
 std::shared_ptr<const media::VideoFrame> HeldFrame(uint64_t token, uint64_t id);
+// How many pictures of the card the pages hold here, and their bytes (for SOLAR_GPU_MEMORY).
+void HeldFramesSize(size_t& count, size_t& bytes);
 
 // The page's side. `fd` is taken over.
 media::HardwareDecoderFactory MakeRemoteVideoDecoderFactory(int fd);

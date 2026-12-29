@@ -503,8 +503,17 @@ struct SkiaPainter::Impl {
     // The frame the image was made of: held, so that its pixels are there until the GPU has taken them, and so that another is never at its address.
     std::shared_ptr<const media::VideoFrame> frame;
     sk_sp<SkImage> image;
+    uint64_t drawn = 0;  // the last of the painter's drawings that showed it
   };
   std::unordered_map<const media::VideoSource*, VideoPicture> videoPictures;
+  uint64_t drawings = 0;
+  // (A video that is no longer drawn, one that was taken off the page above all (a preview, an advertisement), gives back its last picture and the textures made of it: kept, a
+  // feed's every video held a picture of the card's and two textures until the page was closed.)
+  void ForgetUnshownVideos() {
+    static const bool keep = std::getenv("SOLAR_KEEP_VIDEO_PICTURES") != nullptr;
+    if (keep || videoPictures.empty()) return;
+    std::erase_if(videoPictures, [&](const auto& entry) { return entry.second.drawn + 64 < drawings; });
+  }
 
   // A frame in planes becomes textures whose colors the GPU makes as it draws; without a GPU (or if that fails) it is drawn from B G R A.
   static sk_sp<SkImage> VideoImage(SkCanvas& canvas, const std::shared_ptr<const media::VideoFrame>& frame) {
@@ -779,6 +788,7 @@ struct SkiaPainter::Impl {
       return;
     }
     VideoPicture& picture = videoPictures[item.player.get()];
+    picture.drawn = drawings;
     if (!picture.image || picture.frame != frame) {
       picture.image = VideoImage(canvas, frame);
       picture.frame = frame;
@@ -1105,6 +1115,8 @@ std::vector<LayerExtent> LayerExtents(const DisplayList& list) {
 void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas) { Draw(list, canvas, list.scrollX, list.scrollY); }
 
 void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas, double scrollX, double scrollY) {
+  ++impl_->drawings;
+  impl_->ForgetUnshownVideos();
   if (impl_->images.size() > 700) {
     impl_->images.clear();
     impl_->sampledBytes = 0;

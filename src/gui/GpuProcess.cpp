@@ -96,6 +96,31 @@ void StartWatchdog() {
 }
 
 // What the GPU's process does for one page: it keeps the display list the page sent (and what that has), and the memory the pictures go in, and draws when it is asked to.
+// SOLAR_GPU_MEMORY: every five seconds of drawing, what the process holds: all of it (resident), what Skia's cache has on the GPU, and the pictures of the card's decoder that the
+// pages hold here. (For telling a GPU process that grows while a video plays from one that keeps what it should.)
+void ReportMemory(GpuRaster& raster) {
+  static const bool on = std::getenv("SOLAR_GPU_MEMORY") != nullptr;
+  if (!on) return;
+  static std::mutex mutex;
+  static std::chrono::steady_clock::time_point last{};
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard lock(mutex);
+    if (now - last < std::chrono::seconds(5)) return;
+    last = now;
+  }
+  long pages = 0, resident = 0;
+  if (FILE* statm = std::fopen("/proc/self/statm", "r")) {
+    if (std::fscanf(statm, "%ld %ld", &pages, &resident) != 2) resident = 0;
+    std::fclose(statm);
+  }
+  size_t frames = 0, frameBytes = 0;
+  HeldFramesSize(frames, frameBytes);
+  const double mb = 1024.0 * 1024.0;
+  std::fprintf(stderr, "gpu memory: resident %.0f MB, Skia's cache %.0f MB, %zu pictures of the card's decoder %.0f MB\n", static_cast<double>(resident) * static_cast<double>(::sysconf(_SC_PAGESIZE)) / mb,
+               static_cast<double>(raster.ResourceBytes()) / mb, frames, static_cast<double>(frameBytes) / mb);
+}
+
 void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::string>& fontDirectories) {
   net::ipc::Channel channel(fd);
   paint::ListDecoder decoder;
@@ -198,6 +223,7 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
         out.U64(draw.serial);
         Phase("telling the page");
         channel.SendRaw(static_cast<uint8_t>(drawn ? gpu::FromGpu::Drawn : gpu::FromGpu::Failed), out.bytes());
+        ReportMemory(raster);
         break;
       }
       default:

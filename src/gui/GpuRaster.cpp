@@ -44,6 +44,7 @@ struct GpuRaster::Impl {
   sk_sp<GrDirectContext> direct;
   sk_sp<SkSurface> surface;
   int width = 0, height = 0;
+  uint64_t draws = 0;
 
   ~Impl() {
     surface.reset();
@@ -128,6 +129,9 @@ bool GpuRaster::Draw(paint::SkiaPainter& painter, const paint::DisplayList& list
   g_drawing = &impl;
   painter.Draw(list, *canvas, scrollX, scrollY);
   g_drawing = nullptr;
+  // (What the cache holds that no drawing has used for a while is given back: the textures of a video's pictures stayed, up to the budget, after the video was gone.)
+  static const bool keepAll = std::getenv("SOLAR_GPU_KEEP_RESOURCES") != nullptr;
+  if (!keepAll && ++impl.draws % 64 == 0) impl.direct->performDeferredCleanup(std::chrono::seconds(5));
   DrawScrollbar(*canvas, bar);
   const auto t1 = std::chrono::steady_clock::now();
   // (SOLAR_GUI_TIMES: the drawing is waited for before the picture is read, to tell what the GPU took from what the reading did.)
