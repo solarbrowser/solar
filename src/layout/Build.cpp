@@ -1425,8 +1425,16 @@ class Builder {
     bool own = false;
     if (node->IsElement()) {
       const dom::Element* e = static_cast<const dom::Element*>(node);
-      const dom::Attr* a = e->FindAttribute("", "lang");
-      if (!a) a = e->FindAttribute("http://www.w3.org/XML/1998/namespace", "lang");
+      // (Both looked for in one pass over the attributes: lang first, then xml:lang.)
+      const dom::Attr* a = nullptr;
+      for (const dom::Attr* each : e->AttributesInView()) {
+        if (each->localName.str() != "lang") continue;
+        if (each->namespaceUri.str().empty()) {
+          a = each;
+          break;
+        }
+        if (!a && each->namespaceUri.str() == "http://www.w3.org/XML/1998/namespace") a = each;
+      }
       if (a) {
         lang = a->Value();
         for (char& c : lang) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));

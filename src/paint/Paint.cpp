@@ -714,7 +714,9 @@ class Painter {
   const Bounds* KeptBounds(const Box& box) {
     static const bool off = std::getenv("SOLAR_NO_KEPT_BOUNDS") != nullptr;
     if (off || !before_ || !tree_.paintFrom || before_->treeSerial != tree_.paintFrom) return nullptr;
-    if (!tree_.KeptFromBefore(box)) return nullptr;
+    // (The bounds are of the places and sizes of the boxes, and of what of their styles is not a color: a box only given other colors, a theme's, is where it was.)
+    static const bool strict = std::getenv("SOLAR_BOUNDS_STRICT") != nullptr;
+    if (!(strict ? tree_.KeptFromBefore(box) : tree_.GeometryKeptFromBefore(box))) return nullptr;
     const auto found = before_->bounds.find(&box);
     return found == before_->bounds.end() ? nullptr : &found->second;
   }
