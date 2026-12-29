@@ -1407,13 +1407,14 @@ struct CbRect {
 
 bool IsPositioned(const Box& b) { return b.style->position != Position::Static; }
 
-CbRect ContainingBlockOf(LayoutContext& lc, const Box& box) {
+// (`known`: a box whose border box is already worked out, as `knownRect`: used if it is the one.)
+CbRect ContainingBlockOf(LayoutContext& lc, const Box& box, const Box* known = nullptr, const Rect* knownRect = nullptr) {
   const bool fixed = box.style->position == Position::Fixed;
   for (const Box* p = box.parent; p; p = p->parent) {
     if (p->parent == nullptr) break;  // the initial containing block
     if (!(fixed ? p->style->containsPositioned : (IsPositioned(*p) || p->style->containsPositioned))) continue;
     if (p->kind == Box::Kind::Block) {
-      const Rect r = AbsoluteBorderBox(*p);
+      const Rect r = p == known && knownRect ? *knownRect : AbsoluteBorderBox(*p);
       return {r.x + p->border.left, r.y + p->border.top, r.width - p->border.Horizontal(), r.height - p->border.Vertical(), p};
     }
     // An inline box: the box around its fragments.
@@ -1699,7 +1700,12 @@ void PlaceOne(LayoutContext& lc, Box& a) {
 void PlaceOneAt(LayoutContext& lc, Box& a) {
   const BoxStyle& s = *a.style;
   const WritingMode mode = a.Mode();
-  CbRect cbPhys = ContainingBlockOf(lc, a);
+  // The block the box is in, and where it is: the static position is from it, the box's own place is given from it, and it is often the containing block. (Worked out once: each
+  // is a walk up to the root, and they were three for every positioned box of the page at every layout.)
+  const Box* blockParent = a.parent;
+  while (blockParent && blockParent->kind != Box::Kind::Block) blockParent = blockParent->parent;
+  const Rect blockParentBox = blockParent ? AbsoluteBorderBox(*blockParent) : Rect{0, 0, 0, 0};
+  CbRect cbPhys = ContainingBlockOf(lc, a, blockParent, &blockParentBox);
   // The area a position-area makes of the containing block.
   if (lc.areaKnown) cbPhys = {lc.areaX, lc.areaY, lc.areaWidth, lc.areaHeight, cbPhys.box};
   bool inGridArea = false;
@@ -1723,20 +1729,17 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   // The static position: the box's parent's physical corner and where in that the box would be, in the containing block's frame.
   double staticLeft = 0, staticTop = 0;
   {
-    const Box* p = a.parent;
-    while (p && p->kind != Box::Kind::Block) p = p->parent;
-    const Rect parentBox = p ? AbsoluteBorderBox(*p) : Rect{0, 0, 0, 0};
+    const Rect& parentBox = blockParentBox;
     const Rect physical = {parentBox.x + a.staticX - cbPhys.x, parentBox.y + a.staticY - cbPhys.y, 0, 0};
     double w2, h2;
     PhysicalToFrame(mode, cw, ch, physical, staticLeft, staticTop, w2, h2);
   }
 
   // The static-position rectangle: the content box of a flex or grid container parent, else a point.
-  const Box* staticParent = a.parent;
-  while (staticParent && staticParent->kind != Box::Kind::Block) staticParent = staticParent->parent;
+  const Box* staticParent = blockParent;
   double spL = staticLeft, spR = staticLeft, spT = staticTop, spB = staticTop;
   if (staticParent && (IsFlexDisplay(staticParent->style->display) || IsGridDisplay(staticParent->style->display)) && staticParent->Mode() == mode) {
-    const Rect pr = AbsoluteBorderBox(*staticParent);
+    const Rect& pr = blockParentBox;
     const Rect content = {pr.x + staticParent->border.left + staticParent->padding.left - cbPhys.x, pr.y + staticParent->border.top + staticParent->padding.top - cbPhys.y,
                           pr.width - staticParent->border.Horizontal() - staticParent->padding.Horizontal(), pr.height - staticParent->border.Vertical() - staticParent->padding.Vertical()};
     double rx, ry, rw, rh;
@@ -1757,9 +1760,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   // Placed before from all the same, with nothing in it changed since (the box was taken over from the tree before, which takes over only a box under which nothing changed): left
   // as it was. (Not in the rounds that settle a tree, which want what is under it laid out again, nor where scrollbars found before or anchors take part.)
   static const bool noPlacedMemo = std::getenv("SOLAR_NOMEMO") != nullptr || std::getenv("SOLAR_NO_PLACED_MEMO") != nullptr;
-  const Box* coordinateParent = a.parent;
-  while (coordinateParent && coordinateParent->kind != Box::Kind::Block) coordinateParent = coordinateParent->parent;
-  const Rect origin = coordinateParent ? AbsoluteBorderBox(*coordinateParent) : Rect{0, 0, 0, 0};
+  const Rect& origin = blockParentBox;
   const bool memoable = !noPlacedMemo && !lc.tree.strictMemo && !a.memoStrict && !lc.tree.keepScrollbars && !lc.anchorKnown && !lc.areaKnown && !s.IsMulticol() &&
                         !s.containIntrinsicWidthAuto && !s.containIntrinsicHeightAuto && !s.contentVisibilityAuto &&
                         PlacedFromInputsAlone(a);
