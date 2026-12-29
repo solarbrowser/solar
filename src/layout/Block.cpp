@@ -8,6 +8,7 @@
 // (https://www.w3.org/TR/CSS22/visuren.html#floats) and absolute positioning (https://www.w3.org/TR/CSS22/visuren.html#absolute-positioning).
 #include <functional>
 #include <algorithm>
+#include <unordered_set>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -276,10 +277,24 @@ void ReplacedContentSize(const Box& box, double cbWidth, double cbHeight, double
   }
 }
 
+namespace {
+// How deep the sizes of contents being worked out are: a box laid out for them (a box in another writing mode, whose size is its layout's) is laid out where its parent is not.
+thread_local int g_sizingDepth = 0;
+// The boxes whose contents' sizes were worked out in this layout, of those that do not keep them from one layout to the next because something in another writing mode
+// is under them: within the layout they stay what they were (what they come from, the room the page gives, does not change in it), and working them out again after the
+// box was laid out laid out what is under it to measure it, where it was placed already, and left it so.
+thread_local std::unordered_set<const Box*> g_sizedThisLayout;
+}  // namespace
+
 void ComputeContentSizes(LayoutContext& lc, Box& box) {
   if (box.minContent >= 0) return;
+  struct Depth {
+    Depth() { ++g_sizingDepth; }
+    ~Depth() { --g_sizingDepth; }
+  } depth;
   box.minContent = box.maxContent = 0;
   const BoxStyle& s = *box.style;
+  if ((box.FeaturesBelow() & (Box::kVertical | Box::kScroller | Box::kIframe)) == Box::kVertical) g_sizedThisLayout.insert(&box);
   if (box.replaced) {
     ResolveEdges(box, 0);
     double w, h;
@@ -363,6 +378,29 @@ namespace {
 
 double QuickMarginTop(const Box& child, double cbWidth) { return MarginOf(*child.style, 0, cbWidth); }
 
+// A guess at the margins that end up at the top of a child: its own, and those of the first children that collapse through its top as LayoutBlockLevelOnce
+// collapses them (no border or padding between, no formatting context of its own, block children, the first of them in the flow). It is only a guess (the
+// child's layout says), but a page whose body starts with a heading was laid out twice when it had floats: the body's top is the heading's margin.
+void GuessTopMargins(const Box& child, double cbWidth, MarginSet& into) {
+  const Box* b = &child;
+  for (int depth = 0; b && depth < 32; ++depth) {
+    const BoxStyle& s = *b->style;
+    into.Add(MarginOf(s, 0, cbWidth));
+    const bool plainBlock = b->kind == Box::Kind::Block && !b->replaced && !IsFlexDisplay(s.display) && !IsGridDisplay(s.display) && !IsTableDisplay(s.display) &&
+                            s.display != Display::TableCell && !s.IsMulticol();
+    if (!plainBlock || b->hasInlineContent || s.CreatesBlockFormattingContext() || IsRootBox(*b) || b->forceBfc || s.border[0] != 0 || s.padding[0].Resolve(cbWidth) > 0) return;
+    if (s.alignContent.kind != Align::Kind::Normal && s.alignContent.kind != Align::Kind::Stretch && s.alignContent.kind != Align::Kind::Auto) return;
+    const Box* next = nullptr;
+    for (const auto& c : b->children) {
+      if (c->outsideMarker || c->style->IsOutOfFlow()) continue;
+      if (c->style->IsFloating() || c->style->clear != Clear::None) return;
+      next = c.get();
+      break;
+    }
+    b = next;
+  }
+}
+
 // The block children of a box, placed one under another with margins collapsing; floats are placed beside them.
 // (px, py) is the box's content origin in the coordinates of the block formatting context.
 void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double heightBasis, bool topOpen, bool bottomOpen, double px, double py, double& contentHeight,
@@ -395,6 +433,7 @@ void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double 
     const BoxStyle& cs = *child.style;
     // Clearance: the child's top border edge goes below the floats it clears.
     double estimateTop = (atTop && topOpen) ? py : py + y + pending.Sum() + QuickMarginTop(child, contentWidth);
+    const double plainEstimate = estimateTop;
     bool cleared = false;
     if (cs.clear != Clear::None && !lc.bfc->floats.empty()) {
       const bool rtl = P.style->direction == Direction::Rtl;
@@ -444,6 +483,15 @@ void LayoutBlockChildren(LayoutContext& lc, Box& P, double contentWidth, double 
                      !Orthogonal(P.Mode(), child.Mode()) && !child.replaced && !establishes;
     if (Orthogonal(P.Mode(), child.Mode())) justified = justify != Align::Kind::Auto && justify != Align::Kind::Normal && justify != Align::Kind::Stretch && !cs.margin[1].IsAuto() && !cs.margin[3].IsAuto();
     if (justified && !Orthogonal(P.Mode(), child.Mode()) && child.replaced) justified = true;
+    // Where it is laid out first, when neither clearance nor the floats moved it: with its top margin, and those that collapse through its top, collapsed into
+    // the ones before it, as they will be. (Added to them, the guess was off by the smaller of the two for nearly every paragraph after another, and where the
+    // context had a float anywhere, each such child was laid out again where it really was, and its children in it again: a long article with one float was
+    // laid out twice over, four times at the second level. Clearance and the room beside floats still go by the guess they always did.)
+    if (estimateTop == plainEstimate && !(atTop && topOpen)) {
+      MarginSet guess = pending;
+      GuessTopMargins(child, contentWidth, guess);
+      estimateTop = py + y + guess.Sum();
+    }
     lc.cbX = px + shiftX;
     lc.boxY = estimateTop;
     lc.availOverride = availOverride;
@@ -759,10 +807,83 @@ bool SubtreeHasAutoOverflow(const Box& box) {
 
 namespace {
 
+// Whether nothing of the flex item or under it reads the height of its containing block (see Box::kHeights): asked again with another, it is laid out as it was.
+bool CbHeightFree(const Box& box) {
+  static const bool off = std::getenv("SOLAR_CB_HEIGHT_STRICT") != nullptr;
+  // Only for a flex item, whose container gives it its height in the passes it is laid out in: a grid or a table hands its items heights that tell its passes apart.
+  if (off || !box.parent || !IsFlexDisplay(box.parent->style->display) || (box.FeaturesBelow() & (Box::kHeights | Box::kOutOfFlow | Box::kVertical))) return false;
+  const dom::Document* document = box.node ? box.node->nodeDocument : nullptr;
+  return document && document->mode == dom::Document::Mode::NoQuirks;
+}
+
+// Whether the box is asked for the height it came to by itself when it was laid out that way, and nothing of it or under it tells a height that is given from one that is not
+// (a flex item measured and then given its measure as its main size): it comes to the same.
+bool ForcedAsItWas(const LayoutMemo& memo, const LayoutContext& lc, const Box& box) {
+  if (Known(memo.forceHeight) || !Known(lc.forceHeight) || !CbHeightFree(box)) return false;
+  const double content = memo.height - memo.border.Vertical() - memo.padding.Vertical() - memo.scrollbar.Vertical();
+  return content == lc.forceHeight;
+}
+
+// Whether the box, laid out again in a viewport of another height, comes to the same: the height of the viewport reaches it only through the containing blocks it is given
+// (which the memo compares), unless something under it is placed against the viewport or is in another writing mode. (A horizontal scrollbar that the first layout of a
+// long page found it needs took fifteen pixels off the viewport's height, and the whole page was laid out again.)
+bool ViewportHeightFree(const Box& box) {
+  static const bool off = std::getenv("SOLAR_VIEWPORT_HEIGHT_STRICT") != nullptr;
+  return !off && !(box.FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical));
+}
+
 bool MemoMatches(const LayoutMemo& memo, LayoutContext& lc, const Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
   return memo.valid && memo.shrinkToFit == shrinkToFit && memo.keepOwnFrame == lc.keepOwnFrame && memo.keepScrollbars == (lc.tree.keepScrollbars && SubtreeHasAutoOverflow(box)) &&
-         SameNumber(memo.cbWidth, cbWidth) && SameNumber(memo.cbHeight, cbHeight) && SameNumber(memo.forceWidth, lc.forceWidth) && SameNumber(memo.forceHeight, lc.forceHeight) &&
-         SameNumber(memo.availOverride, lc.availOverride) && SameNumber(memo.inlineCbHeight, box.style->IsMulticol() ? lc.inlineCbHeight : kNaN) && memo.viewportWidth == lc.viewportWidth && memo.viewportHeight == lc.viewportHeight;
+         SameNumber(memo.cbWidth, cbWidth) && (SameNumber(memo.cbHeight, cbHeight) || CbHeightFree(box)) && SameNumber(memo.forceWidth, lc.forceWidth) &&
+         (SameNumber(memo.forceHeight, lc.forceHeight) || ForcedAsItWas(memo, lc, box)) &&
+         SameNumber(memo.availOverride, lc.availOverride) && SameNumber(memo.inlineCbHeight, box.style->IsMulticol() ? lc.inlineCbHeight : kNaN) && memo.viewportWidth == lc.viewportWidth && (memo.viewportHeight == lc.viewportHeight || ViewportHeightFree(box));
+}
+
+// Two ways of laying a box out that differ only in the width of its containing block, and came to the same box (its size, its edges, its baselines): what is under it is
+// laid out the same in both, for it is laid out in the box's content box (nothing under it is placed by a box above it, nor in another writing mode, nor sticky). The
+// box is then as it was laid out in either. (A flex row's items, measured and placed in a container of another width, were each laid out again where they were.)
+bool SameWayForContents(const Box& box, const LayoutMemo& a, const LayoutMemo& b) {
+  static const bool off = std::getenv("SOLAR_NO_SAME_WAY") != nullptr;
+  if (off || !a.valid || !b.valid) return false;
+  const auto same = [](Coord x, Coord y) { return x.v == y.v || (std::isnan(x.v) && std::isnan(y.v)); };
+  const auto sameEdges = [&](const Edges& x, const Edges& y) { return same(x.top, y.top) && same(x.right, y.right) && same(x.bottom, y.bottom) && same(x.left, y.left); };
+  if (a.shrinkToFit != b.shrinkToFit || a.keepOwnFrame != b.keepOwnFrame || a.keepScrollbars != b.keepScrollbars || !same(a.cbHeight, b.cbHeight) ||
+      !same(a.forceWidth, b.forceWidth) || !same(a.forceHeight, b.forceHeight) || !same(a.availOverride, b.availOverride) || !same(a.inlineCbHeight, b.inlineCbHeight) ||
+      !same(a.viewportWidth, b.viewportWidth) || !same(a.viewportHeight, b.viewportHeight))
+    return false;
+  if (!same(a.width, b.width) || !same(a.height, b.height) || !same(a.ownWidth, b.ownWidth) || !same(a.ownHeight, b.ownHeight) || !sameEdges(a.margin, b.margin) ||
+      !sameEdges(a.border, b.border) || !sameEdges(a.padding, b.padding) || !sameEdges(a.scrollbar, b.scrollbar) || a.scrollbarForce[0] != b.scrollbarForce[0] ||
+      a.scrollbarForce[1] != b.scrollbarForce[1] || a.collapsedThrough != b.collapsedThrough || !same(a.topPositive, b.topPositive) || !same(a.topNegative, b.topNegative) ||
+      !same(a.bottomPositive, b.bottomPositive) || !same(a.bottomNegative, b.bottomNegative) || !same(a.baseline, b.baseline) || !same(a.firstBaseline, b.firstBaseline) ||
+      !same(a.minContent, b.minContent) || !same(a.maxContent, b.maxContent) || !same(a.ownFirstBaseline, b.ownFirstBaseline) || !same(a.ownLastBaseline, b.ownLastBaseline) ||
+      !same(a.staticX, b.staticX) || !same(a.staticY, b.staticY) || !same(a.shiftX, b.shiftX) || !same(a.shiftY, b.shiftY))
+    return false;
+  if (box.kind != Box::Kind::Block || box.inlineLevel || box.style->IsOutOfFlow() || box.style->IsFloating() || (box.FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky)))
+    return false;
+  for (const Box* p = &box; p; p = p->parent) {
+    if (p->Mode() != WritingMode::HorizontalTb || p->style->IsMulticol()) return false;
+  }
+  return true;
+}
+
+// A box whose layout does not read the width of its containing block, when its own width is given to it (a flex item's): no percentage in its width, its margins
+// and paddings (those of the top and bottom are of that width too) or its limits, and nothing under it that is placed by a box above it, in another writing mode,
+// sticky; nor replaced or a control, nor in columns. What is under it reads its own width, which is given. (The items of a flex row in a container of another width were
+// laid out anew, the first time.)
+bool CbWidthFree(const LayoutMemo& memo, LayoutContext& lc, const Box& box, double cbWidth, double cbHeight, bool shrinkToFit) {
+  static const bool off = std::getenv("SOLAR_NO_CB_FREE") != nullptr;
+  if (off || !memo.valid || !Known(lc.forceWidth) || box.kind != Box::Kind::Block || box.inlineLevel || box.replaced || box.formControl || box.anonymous) return false;
+  const BoxStyle& s = *box.style;
+  if (s.IsOutOfFlow() || s.IsFloating() || s.IsMulticol() || s.width.IsPercentage() || s.minWidth.IsPercentage() || s.maxWidth.IsPercentage() || s.containSizeInline) return false;
+  for (int i = 0; i < 4; ++i) if (s.margin[i].IsPercentage() || s.padding[i].IsPercentage() || s.margin[i].IsAnchor() || s.padding[i].IsAnchor()) return false;
+  if (box.FeaturesBelow() & (Box::kOutOfFlow | Box::kVertical | Box::kSticky)) return false;
+  for (const Box* p = &box; p; p = p->parent) {
+    if (p->Mode() != WritingMode::HorizontalTb || p->style->IsMulticol()) return false;
+  }
+  // (Everything else the way was asked with is as it was.)
+  LayoutMemo same = memo;
+  same.cbWidth = cbWidth;
+  return MemoMatches(same, lc, box, cbWidth, cbHeight, shrinkToFit);
 }
 
 void RestoreFromMemo(Box& box, const LayoutMemo& memo) {
@@ -802,10 +923,16 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   const bool establishes = eligible && Establishes(box);
   const bool floatsEmpty = !lc.bfc || lc.bfc->floats.empty();
   int hit = -1;
-  if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) box.memoStrict = true;  // (it was left unsettled before, as another box of the element)
+  if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) {
+    box.memoStrict = true;
+    if (dom::Document* document = box.node->nodeDocument) document->layoutStrictRecent |= 1;  // (let go of at the next layout: see UpdateLayout)
+  }  // (it was left unsettled before, as another box of the element)
   if (eligible && (floatsEmpty || establishes)) {
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
-    else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot && !box.inlineLevel) {  // (an atomic inline is given back only as its contents are: the line may not ask it again)
+    else if (box.memoDesc >= 0 && !box.memoStrict && !lc.tree.strictMemo && CbWidthFree(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) {
+      hit = box.memoDesc;
+      box.Memo(hit).cbWidth = cbWidth;  // (it is the way it is asked in now)
+    } else if (!lc.tree.strictMemo && !box.memoStrict && !oneSlot && !box.inlineLevel) {  // (an atomic inline is given back only as its contents are: the line may not ask it again)
       for (int j = 0; j < Box::kMemoSlots && hit < 0; ++j) {
         if (j != box.memoDesc && box.MemoAt(j) && MemoMatches(*box.MemoAt(j), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = j;
       }
@@ -813,7 +940,9 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   }
   if (hit >= 0) {
     RestoreFromMemo(box, box.Memo(hit));
-    if (hit != box.memoDesc) {
+    if (hit != box.memoDesc && SameWayForContents(box, box.Memo(hit), box.Memo(box.memoDesc))) {
+      box.memoInconsistent = false;
+    } else if (hit != box.memoDesc) {
       if (!box.memoInconsistent) lc.tree.memoInconsistent.push_back(&box);
       box.memoInconsistent = true;
     } else {
@@ -827,6 +956,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   } else {
     const uint64_t events = lc.floatEvents;
     box.converted = false;
+    box.hitSerial = 0;  // (laid out anew in this tree: not as it was, should a round after leave it so)
     // Where the boxes taken out of the flow would have been is worked out again by this layout (what the last one left is in another frame by now).
     if (!box.style->IsOutOfFlow()) box.staticX = box.staticY = 0;
     ResetStatics(box);
@@ -848,6 +978,12 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
       box.InvalidateMemos();
       box.memoDesc = -1;
     }
+  }
+  // A box laid out for the sizes of the contents of a box above it is laid out where the boxes between were not: what is under them is no longer as their last layout
+  // left it, and they are not to be given back as if it were (a box in another writing mode in a grid in a grid was left as the outer grid measured it).
+  static const bool noSizingMark = std::getenv("SOLAR_NO_SIZING_MARK") != nullptr;
+  if (g_sizingDepth > 0 && !noSizingMark) {
+    for (Box* p = box.parent; p && p->memoDesc >= 0; p = p->parent) p->memoDesc = -1;
   }
   if (box.node && box.node->IsElement() && !box.anonymous) {
     dom::Element* element = static_cast<dom::Element*>(box.node);
@@ -891,7 +1027,14 @@ void LayoutBlockLevelOnce(LayoutContext& lc, Box& box, double cbWidth, double cb
   double ml = MarginOf(s, 3, cbWidth), mr = MarginOf(s, 1, cbWidth);
   box.margin.top = MarginOf(s, 0, cbWidth);
   box.margin.bottom = MarginOf(s, 2, cbWidth);
-  box.minContent = box.maxContent = -1;
+  // The sizes of its contents stay from one layout to the next while nothing under it changes (the build forgets them for a box it changes and those around it), as
+  // they are worked out from its styles and contents alone; not when they also come from how it or something under it was laid out: a scrollbar it was found to need, a box
+  // in another writing mode (whose sizes come from its layout), an iframe, a replaced box or a control, contents whose first line is styled.
+  static const bool noKeptSizes = std::getenv("SOLAR_NO_KEPT_SIZES") != nullptr;
+  static const bool noLayoutSizes = std::getenv("SOLAR_NO_LAYOUT_SIZES") != nullptr;
+  const uint8_t below = box.FeaturesBelow() & (Box::kScroller | Box::kVertical | Box::kIframe);
+  const bool sizedHere = !noLayoutSizes && below == Box::kVertical && g_sizedThisLayout.count(&box);
+  if (noKeptSizes || (below && !sizedHere) || box.replaced || box.formControl || s.containSizeInline || box.R().firstLineStyle) box.minContent = box.maxContent = -1;
   const double availableWidth = Known(availOverride) ? availOverride : cbWidth;
 
   // ---- width ----
@@ -1627,8 +1770,8 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
     key.viewportWidth = lc.viewportWidth; key.viewportHeight = lc.viewportHeight;
     key.inlineSide = static_cast<int>(inlineSide); key.blockSide = static_cast<int>(blockSide); key.cbMode = static_cast<int>(cbMode); key.cbDirection = static_cast<int>(cbDirection);
     key.orthogonal = orthogonalToCb;
-    const PlacedMemo* was = a.memoStore ? a.memoStore->placed.get() : nullptr;
-    if (was && was->out.valid && a.memoStore->placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
+    const PlacedMemo* was = a.memoStore ? a.memoStore->Placed() : nullptr;
+    if (was && was->out.valid && a.memoStore->extra->placedSerial != static_cast<uint32_t>(lc.tree.serial) && SamePlacing(*was, key)) {
       const double sx = a.staticX, sy = a.staticY;
       RestoreFromMemo(a, was->out);
       a.staticX = sx;
@@ -1637,6 +1780,10 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
       lc.keepOwnFrame = false;
       return;
     }
+  }
+  if (lc.tree.paintFrom) {
+    lc.tree.paintTouched.push_back(&a);  // (placed anew: the boxes it is in may have been left as they were)
+    lc.tree.geometryTouched.push_back(&a);
   }
   // Trial layout, for the width the contents want and the box's edges.
   Bfc scratch;
@@ -1823,13 +1970,14 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   a.y = cbPhys.y + physical.y - origin.y;
   if (memoable) {
     if (!a.memoStore) a.memoStore = std::make_unique<Box::MemoStore>();
-    if (!a.memoStore->placed) a.memoStore->placed = std::make_unique<PlacedMemo>();
-    PlacedMemo& placed = *a.memoStore->placed;
+    Box::MemoExtra& extra = a.memoStore->Extra();
+    if (!extra.placed) extra.placed = std::make_unique<PlacedMemo>();
+    PlacedMemo& placed = *extra.placed;
     placed = key;
     StoreInMemo(placed.out, LayoutMemo(), a);
-    a.memoStore->placedSerial = static_cast<uint32_t>(lc.tree.serial);
-  } else if (a.memoStore && a.memoStore->placed) {
-    a.memoStore->placed->out.valid = false;
+    extra.placedSerial = static_cast<uint32_t>(lc.tree.serial);
+  } else if (a.memoStore && a.memoStore->Placed()) {
+    a.memoStore->Placed()->out.valid = false;
   }
 }
 
@@ -1849,6 +1997,17 @@ void PlacePositioned(LayoutContext& lc) {
 }
 
 void LayoutRoot(LayoutContext& lc) {
+  // (What was kept of inline contents is for one layout: see Inline.cpp.)
+  struct Clear {
+    Clear() {
+      ClearPreparedText();
+      g_sizedThisLayout.clear();
+    }
+    ~Clear() {
+      ClearPreparedText();
+      g_sizedThisLayout.clear();
+    }
+  } clear;
   Box& icb = *lc.tree.root;
   // The root element's writing mode is the viewport's.
   if (!icb.children.empty()) {

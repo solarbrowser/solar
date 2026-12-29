@@ -8,7 +8,7 @@
 
 namespace solar::test {
 
-TestServer::TestServer(Script script, bool ipv6) : script_(std::move(script)) {
+TestServer::TestServer(Script script, bool ipv6, bool start) : script_(std::move(script)) {
   sock::Init();
   listener_ = static_cast<int>(::socket(ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0));
   if (listener_ < 0) return;
@@ -37,11 +37,20 @@ TestServer::TestServer(Script script, bool ipv6) : script_(std::move(script)) {
   socklen_t nameLength = static_cast<socklen_t>(length);
   ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &nameLength);
   port_ = ntohs(ipv6 ? reinterpret_cast<sockaddr_in6*>(&address)->sin6_port : reinterpret_cast<sockaddr_in*>(&address)->sin_port);
+  if (start) Start();
+}
+
+void TestServer::Start() {
+  if (started_ || listener_ < 0) return;
+  started_ = true;
   acceptor_ = std::thread([this] { AcceptLoop(); });
 }
 
 TestServer::~TestServer() {
   stopping_ = true;
+  // (Shutting the listener down wakes the acceptor where the system lets it, rather than at the end of its wait: two of them were most of the time a page of
+  // the tests took to end. Not one that was never started: it may be the listener of the process it was forked from, which a shutdown would shut for both.)
+  if (listener_ >= 0 && started_) sock::ShutdownBoth(static_cast<sock::Handle>(listener_));
   if (acceptor_.joinable()) acceptor_.join();
   {
     // A script may be waiting on its client; shutting the socket down wakes it.

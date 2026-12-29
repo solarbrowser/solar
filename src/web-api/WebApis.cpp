@@ -109,6 +109,20 @@ std::string Script() {
   return all + DisableEpilogue() + TraceEpilogue();
 }
 
+void ScriptFiles(const std::function<void(std::string_view file, std::string_view source)>& each) {
+  std::string all;
+  for (const char* const* piece = web::kScriptWebApi; *piece; ++piece) all += *piece;
+  const std::string_view text = all;
+  static constexpr std::string_view kMark = "//@@file ";
+  for (size_t at = text.find(kMark); at != std::string_view::npos;) {
+    const size_t nameEnd = text.find('\n', at);
+    const size_t next = text.find(kMark, nameEnd);
+    each(text.substr(at + kMark.size(), nameEnd - at - kMark.size()), text.substr(nameEnd + 1, (next == std::string_view::npos ? text.size() : next) - nameEnd - 1));
+    at = next;
+  }
+  each("epilogue", DisableEpilogue() + TraceEpilogue());
+}
+
 std::string WorkerScopeScript() {
   std::string all;
   for (const char* const* piece = web::kScriptWebApiWorker; *piece; ++piece) all += *piece;

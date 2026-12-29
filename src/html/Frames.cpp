@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <fstream>
+#include "solar/dom/Damage.h"
 #include "solar/dom/MediaHook.h"
 #include "solar/html/Frames.h"
 #include "solar/net/PageFetch.h"
@@ -476,6 +477,7 @@ std::optional<FrameContext> MakeContext(dom::Element* iframe, const std::string&
 }
 
 void Adopt(dom::Element* iframe, const FrameContext& context) {
+  iframe->MakeX().frameBlankPending = false;
   iframe->MakeX().contentDocument = context.document;
   iframe->MakeX().contentWindow = context.document->globalObject;
   iframe->NoteWrite();
@@ -523,22 +525,40 @@ void StartLoad(dom::Element* iframe) {
   QueueTask(parent, "iframe load", iframe, [iframe, load = iframe->X().frameLoad] { RunFrameLoad(iframe, load); });
 }
 
-// "create a new nested browsing context", and start what the iframe's attributes say to load in it.
-void CreateContext(dom::Element* iframe) {
-  dom::Document* parent = iframe->nodeDocument;
-  if (!parent || !parent->window || iframe->X().contentDocument) return;
+// The initial about:blank document of a frame: an empty page, which is complete at once.
+void MakeInitialBlank(dom::Element* iframe) {
   std::optional<FrameContext> context = MakeContext(iframe, "about:blank");
   if (!context) return;
-  // The initial about:blank document: an empty page, which is complete at once.
   RunAs(*context->realm, [&] {
     ParseDocument(context->realm->GetContext(), context->document, "", ScriptingMode::Normal);
     context->document->readyState = "complete";
   });
   Adopt(iframe, *context);
+}
+
+// "create a new nested browsing context", and start what the iframe's attributes say to load in it. (Its initial about:blank document is made when it is first
+// asked for: see EnsureFrameDocument.)
+void CreateContext(dom::Element* iframe) {
+  static const bool eager = std::getenv("SOLAR_EAGER_BLANK_FRAMES") != nullptr;
+  dom::Document* parent = iframe->nodeDocument;
+  if (!parent || !parent->window || iframe->X().contentDocument || iframe->X().frameBlankPending) return;
+  if (eager) {
+    MakeInitialBlank(iframe);
+    if (!iframe->X().contentDocument) return;
+  } else {
+    iframe->MakeX().frameBlankPending = true;
+  }
   StartLoad(iframe);
 }
 
 void DiscardContext(dom::Element* iframe) {
+  if (iframe->X().frameBlankPending) {
+    // (Nothing was made of it: the load it waited for counts no more.)
+    iframe->MakeX().frameBlankPending = false;
+    ++iframe->MakeX().frameLoad;
+    iframe->NoteWrite();
+    return;
+  }
   if (!iframe->X().contentDocument) return;
   // The document is going: its window is told (a service worker is told by the page that it is no client of it any more).
   if (iframe->X().contentDocument->context) {
@@ -824,6 +844,7 @@ void AfterRemove(dom::Node* node, bool) {
   Watched watched;
   WatchedIn(node, watched);
   for (dom::Element* style : watched.styles) {
+    if (style->extras) style->extras->styleOpenInParser = false;  // (out of the document, it is no parser's to finish)
     if (style->nodeDocument && style->nodeDocument->context) UpdateStyle(style);
   }
   for (dom::Element* link : watched.links) {
@@ -857,12 +878,12 @@ void TreeAdopted(dom::Node* root) {
   const std::function<void(dom::Node*)> visit = [&](dom::Node* node) {
     if (node->IsElement()) {
       dom::Element* element = static_cast<dom::Element*>(node);
-      const std::vector<dom::Attr*> attributes = element->attributes;
-      for (const dom::Attr* attribute : attributes) {
-        if (!attribute->namespaceUri.empty()) continue;
-        const std::string name = attribute->localName;
-        if (name.size() > 2 && name.starts_with("on")) ContentHandlerChanged(element, name);
+      // (The names first: a handler that is compiled may change the attributes.)
+      std::vector<std::string> names;
+      for (const dom::Attr* attribute : element->attributes) {
+        if (attribute->namespaceUri.empty() && attribute->localName.str().size() > 2 && attribute->localName.str().starts_with("on")) names.push_back(attribute->localName);
       }
+      for (const std::string& name : names) ContentHandlerChanged(element, name);
     }
     for (dom::Node* child = node->firstChild; child; child = child->nextSibling) visit(child);
   };
@@ -889,14 +910,14 @@ void AttributeChanged(dom::Element* element, const std::string& name) {
   }
   if (!IsIframe(element) || (name != "src" && name != "srcdoc")) return;
   dom::Node* root = dom::ShadowIncludingRoot(element);
-  if (!root || !root->IsDocument() || !element->X().contentDocument) return;
+  if (!root || !root->IsDocument() || (!element->X().contentDocument && !element->X().frameBlankPending)) return;
   StartLoad(element);
 }
 
 // The task that loads what the iframe asks for.
 void RunFrameLoad(dom::Element* iframe, uint64_t load) {
   if (!iframe || !g_environment) return;
-  if (load != iframe->X().frameLoad || !iframe->X().contentDocument) {
+  if (load != iframe->X().frameLoad || (!iframe->X().contentDocument && !iframe->X().frameBlankPending)) {
     // Not the load that counts any more: the count it was in goes down all the same.
     FrameFinished(iframe, false);
     return;
@@ -1229,7 +1250,7 @@ bool LoadPageIn(Quanta::Embed::Realm& realm, dom::Document* document, const std:
 // The text of a style element changed: its sheet is made again.
 void ChildrenChanged(dom::Node* parent) {
   dom::Element* element = dom::AsElement(parent);
-  if (element && element->IsHtml("style") && element->nodeDocument && element->nodeDocument->context) UpdateStyle(element);
+  if (element && element->IsHtml("style") && !element->X().styleOpenInParser && element->nodeDocument && element->nodeDocument->context) UpdateStyle(element);
 }
 
 void InstallFrameHooks() {
@@ -1330,7 +1351,9 @@ Value Write(Context& ctx, Value t, qe::Args args, bool newline, const char* memb
     return qe::Undefined();
   }
   if (!self->scriptParser) OpenDocument(self);
-  ScriptParser* parser = static_cast<ScriptParser*>(self->scriptParser.get());
+  // (Held for the run: a script the run starts may close the document, which lets the parser go while this run is still in it.)
+  std::shared_ptr<void> keep = self->scriptParser;
+  ScriptParser* parser = static_cast<ScriptParser*>(keep.get());
   parser->builder->Append(text);
   parser->builder->Run();
   return qe::Undefined();
@@ -1365,6 +1388,7 @@ std::vector<Object*> ChildWindows(dom::Document* document) {
   if (!document) return windows;
   // (The kept list: window.length and window[i] asked for a walk of the whole page each time.)
   for (dom::Element* iframe : IframesOfDocument(document)) {
+    EnsureFrameDocument(iframe);
     if (iframe->X().contentWindow) windows.push_back(iframe->X().contentWindow);
   }
   return windows;
@@ -1428,12 +1452,12 @@ Value ContentTypeOf(Context& ctx, Value, qe::Args args, Value) {
   return qe::FromWtf8(ctx, g_environment->ContentType(address));
 }
 
-Value ChildCount(Context& ctx, Value, qe::Args, Value) { return qe::FromUint32(static_cast<uint32_t>(ChildWindows(DocumentOfRealm(ctx)).size())); }
+// (A frame whose initial about:blank window is still to be made counts as one: it is made when it is asked for by its index, not to count it.)
+Value ChildCount(Context& ctx, Value, qe::Args, Value) { return qe::FromUint32(ChildWindowCount(DocumentOfRealm(ctx))); }
 
 Value ChildWindow(Context& ctx, Value, qe::Args args, Value) {
-  const std::vector<Object*> windows = ChildWindows(DocumentOfRealm(ctx));
-  const uint32_t index = args.empty() ? 0 : qe::ToUint32(ctx, args[0]);
-  return index < windows.size() ? qe::FromObject(windows[index]) : qe::Undefined();
+  Object* window = ChildWindowAt(DocumentOfRealm(ctx), args.empty() ? 0 : qe::ToUint32(ctx, args[0]));
+  return window ? qe::FromObject(window) : qe::Undefined();
 }
 
 // The iframe element members: the document and window of the context, and the attributes it is made from.
@@ -1448,11 +1472,13 @@ dom::Element* ThisIframe(Context& ctx, const Value& t) {
 
 Value GetContentDocument(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = ThisIframe(ctx, t);
+  EnsureFrameDocument(self);
   return self ? (self->X().contentDocument ? qe::FromObject(self->X().contentDocument) : qe::Null()) : qe::Undefined();
 }
 
 Value GetContentWindow(Context& ctx, Value t, qe::Args, Value) {
   dom::Element* self = ThisIframe(ctx, t);
+  EnsureFrameDocument(self);
   return self ? (self->X().contentWindow ? qe::FromObject(self->X().contentWindow) : qe::Null()) : qe::Undefined();
 }
 
@@ -1780,13 +1806,35 @@ void DefineIframeMembers(Context& ctx, Object* prototype) {
 
 std::string OriginOfDocument(const dom::Document* document) { return OriginOf(document); }
 std::vector<Quanta::Object*> ChildWindowsOf(dom::Document* document) { return ChildWindows(document); }
+
+uint32_t ChildWindowCount(dom::Document* document) {
+  uint32_t count = 0;
+  if (document) {
+    for (dom::Element* iframe : IframesOfDocument(document)) count += iframe->X().contentWindow || iframe->X().frameBlankPending;
+  }
+  return count;
+}
+
+Quanta::Object* ChildWindowAt(dom::Document* document, uint32_t index) {
+  if (!document) return nullptr;
+  uint32_t at = 0;
+  for (dom::Element* iframe : IframesOfDocument(document)) {
+    if (!iframe->X().contentWindow && !iframe->X().frameBlankPending) continue;
+    if (at++ != index) continue;
+    EnsureFrameDocument(iframe);
+    return iframe->X().contentWindow;
+  }
+  return nullptr;
+}
 Quanta::Object* ChildWindowNamed(dom::Document* document, const std::string& name) {
   if (!document) return nullptr;
   // (Only the frames of the document's own tree are named in the window, not those in a shadow tree: the document keeps them as they come and go, and most have none.)
   Quanta::Object* found = nullptr;
   dom::Element* first = nullptr;
   for (dom::Element* iframe : *dom::IframeElementsOf(document)) {
-    if (!iframe->X().contentWindow || dom::GetAttribute(iframe, "name") != name) continue;
+    if (dom::GetAttribute(iframe, "name") != name) continue;
+    EnsureFrameDocument(iframe);
+    if (!iframe->X().contentWindow) continue;
     // (The first in the order of the tree, as the walk of the tree found it.)
     if (!first || (dom::CompareDocumentPosition(first, iframe) & dom::kPreceding) != 0) {
       first = iframe;
@@ -1809,6 +1857,19 @@ void ResumeDocumentLoad(dom::Document* document) { if (document) ResumeLoad(docu
 }  // namespace solar::html
 
 namespace solar::html {
+
+const bool g_frameDocumentHookSet = [] {
+  dom::g_frameDocumentHook = [](dom::Element* iframe) { EnsureFrameDocument(iframe); };
+  return true;
+}();
+
+void EnsureFrameDocument(dom::Element* iframe) {
+  if (!iframe || !iframe->extras || !iframe->extras->frameBlankPending || iframe->extras->contentDocument) return;
+  iframe->extras->frameBlankPending = false;
+  dom::Document* parent = iframe->nodeDocument;
+  if (!parent || !parent->window) return;
+  MakeInitialBlank(iframe);
+}
 
 bool HasIframes(dom::Document* document) { return document && !IframesOfDocument(document).empty(); }
 

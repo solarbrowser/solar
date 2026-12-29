@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,8 @@ struct MediaEnvironment {
 const MediaEnvironment& CurrentMediaEnvironment();
 // The window the pages are in: its size (and the pixels it has for each CSS pixel). What depends on it is worked out again when it changes.
 void SetCurrentMediaEnvironment(const MediaEnvironment& environment);
+// (Another number each time it is set: what is worked out from it can be kept until then.)
+uint64_t CurrentMediaEnvironmentGeneration();
 // The environment of a document: the viewport of a document in a frame is the frame's size.
 MediaEnvironment EnvironmentFor(const dom::Document* document);
 

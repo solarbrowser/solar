@@ -156,7 +156,7 @@ std::optional<std::string> LocateNamespace(const Node* node, const std::optional
     case NodeType::DocumentFragment:
       return std::nullopt;
     case NodeType::Attribute: {
-      const Element* owner = static_cast<const Attr*>(node)->ownerElement;
+      const Element* owner = static_cast<const AttrNode*>(node)->attr->ownerElement;
       return owner ? LocateNamespace(owner, prefix) : std::nullopt;
     }
     default: {
@@ -192,7 +192,7 @@ Value GetNodeType(Context& ctx, Value t, qe::Args, Value) {
 std::string NodeNameOf(const Node* node) {
   switch (node->nodeType) {
     case NodeType::Element: return TagNameOf(static_cast<const Element*>(node));
-    case NodeType::Attribute: return static_cast<const Attr*>(node)->QualifiedName();
+    case NodeType::Attribute: return static_cast<const AttrNode*>(node)->attr->QualifiedName();
     case NodeType::Text: return "#text";
     case NodeType::CdataSection: return "#cdata-section";
     case NodeType::ProcessingInstruction: return static_cast<const CharacterData*>(node)->target;
@@ -279,7 +279,7 @@ void SetData(CharacterData* node, std::string data) { SetCharacterData(node, std
 Value GetNodeValue(Context& ctx, Value t, qe::Args, Value) {
   Node* self = ThisNode(ctx, t);
   if (!self) return qe::Undefined();
-  if (self->nodeType == NodeType::Attribute) return qe::FromWtf8(ctx, static_cast<Attr*>(self)->value);
+  if (self->nodeType == NodeType::Attribute) return qe::FromWtf8(ctx, static_cast<AttrNode*>(self)->attr->value);
   if (self->IsCharacterData()) return qe::FromWtf8(ctx, static_cast<CharacterData*>(self)->data);
   return qe::Null();
 }
@@ -293,7 +293,7 @@ Value SetNodeValue(Context& ctx, Value t, qe::Args args, Value) {
     if (qe::HasException(ctx)) return qe::Undefined();
   }
   if (self->nodeType == NodeType::Attribute) {
-    SetAttrValue(static_cast<Attr*>(self), std::move(text));
+    SetAttrValue(static_cast<AttrNode*>(self)->attr, std::move(text));
   } else if (self->IsCharacterData()) {
     SetData(static_cast<CharacterData*>(self), std::move(text));
   }
@@ -311,7 +311,7 @@ Value GetTextContent(Context& ctx, Value t, qe::Args, Value) {
     case NodeType::Element:
       return qe::FromWtf8(ctx, self->DescendantText());
     case NodeType::Attribute:
-      return qe::FromWtf8(ctx, static_cast<Attr*>(self)->value);
+      return qe::FromWtf8(ctx, static_cast<AttrNode*>(self)->attr->value);
     default:
       return qe::FromWtf8(ctx, static_cast<CharacterData*>(self)->data);
   }
@@ -331,7 +331,7 @@ Value SetTextContentValue(Context& ctx, Value t, qe::Args args, Value) {
       SetTextContent(ctx, self, std::move(text));
       break;
     case NodeType::Attribute:
-      SetAttrValue(static_cast<Attr*>(self), std::move(text));
+      SetAttrValue(static_cast<AttrNode*>(self)->attr, std::move(text));
       break;
     case NodeType::Document:
     case NodeType::DocumentType:
@@ -441,7 +441,7 @@ Value LookupPrefix(Context& ctx, Value t, qe::Args args, Value) {
     case NodeType::Document: element = static_cast<Document*>(self)->DocumentElement(); break;
     case NodeType::DocumentType:
     case NodeType::DocumentFragment: return qe::Null();
-    case NodeType::Attribute: element = static_cast<Attr*>(self)->ownerElement; break;
+    case NodeType::Attribute: element = static_cast<AttrNode*>(self)->attr->ownerElement; break;
     default: element = self->parentNode && self->parentNode->IsElement() ? static_cast<Element*>(self->parentNode) : nullptr; break;
   }
   return element ? StringValue(ctx, LocatePrefix(element, *ns)) : qe::Null();

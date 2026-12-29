@@ -369,6 +369,10 @@ void Winners::Find() {
     pending = pending || value.kind == Value::Kind::Pending;
     asksParent = asksParent || TakesFromParent(won.property, value);
     logical = logical || FactsOf().logical[won.property] != 0;
+    if (!animating) {
+      const std::string_view name = Definition(won.property).name;
+      animating = name.starts_with("animation") || name.starts_with("transition");
+    }
   }
   for (const CustomDeclared& each : custom) {
     customContainer = customContainer || UsesContainerUnits(*each.tokens);

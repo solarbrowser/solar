@@ -44,8 +44,11 @@ void TimerHost::DropRealm(qe::Realm* realm) {
 void TimerHost::Schedule(qe::Task task) {
   dropped_.erase(task.GetRealm());  // (an address can be a new realm's)
   double delay = std::max(0.0, task.DelayMs());
-  // A timer nested five deep, or a repeating one that has run as often, waits at least four milliseconds.
-  if (task.NestingLevel() >= 5) delay = std::max(delay, 4.0);
+  // A timer nested five deep, or a repeating one that has run as often, waits at least four milliseconds. (A timer: a task posted for a message or another source is not
+  // held back, however deep it was posted, as the timer initialization steps are a timer's alone. Each message of a port posted the next from the task of the one
+  // before, and a thousand of them took four seconds.)
+  const std::string& source = task.Source();
+  if (task.NestingLevel() >= 5 && (source == "setTimeout" || source == "setInterval")) delay = std::max(delay, 4.0);
   queue_.emplace(Clock::now() + std::chrono::microseconds(static_cast<int64_t>(delay * 1000)), std::move(task));
 }
 

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <deque>
@@ -27,6 +28,14 @@ struct TokenAttribute {
   std::string namespaceUri;
   std::string prefix;
   std::string localName;
+  // (Empty again, keeping what room its strings have: the tokenizer starts each attribute of a page in the one it had, and five strings made anew and moved in were most of an attribute.)
+  void Clear() {
+    name.clear();
+    value.clear();
+    namespaceUri.clear();
+    prefix.clear();
+    localName.clear();
+  }
 };
 
 struct Token {
@@ -84,11 +93,43 @@ class CodePoints {
     return width_ == 2 ? static_cast<char32_t>(bmp_[i]) : wide_[i];
   }
   void push_back(char32_t c) {
+    if (c < 0x20 ? (c != 0 && c != '\t' && c != '\n' && c != '\f') : c >= 0x7F && (c <= 0x9F || c >= 0xFDD0)) odd_ = true;
     if (c >= 0x100 && width_ < (c >= 0x10000 ? 4 : 2)) Widen(c >= 0x10000 ? 4 : 2);
     if (width_ == 1) narrow_.push_back(static_cast<char>(c));
     else if (width_ == 2) bmp_.push_back(static_cast<char16_t>(c));
     else wide_.push_back(c);
   }
+  // Code points below 0x80, none a CR.
+  void AppendAscii(std::string_view text) {
+    // (Eight bytes at a time: a word with no byte below 0x20 and none of 0x7F has no odd one; the others are looked at one by one.)
+    if (!odd_) {
+      static constexpr uint64_t kOnes = 0x0101010101010101ull, kHigh = 0x8080808080808080ull, kDel = 0x7F7F7F7F7F7F7F7Full;
+      size_t i = 0;
+      const size_t n = text.size();
+      for (; i + 8 <= n && !odd_; i += 8) {
+        uint64_t word;
+        std::memcpy(&word, text.data() + i, 8);
+        const uint64_t del = word ^ kDel;
+        if (!(((word - kOnes * 0x20) & ~word) & kHigh) && !(((del - kOnes) & ~del) & kHigh)) continue;
+        for (size_t k = i; k < i + 8; ++k) {
+          const char c = text[k];
+          if ((c < 0x20 && c != 0 && c != '\t' && c != '\n' && c != '\f') || c == 0x7F) odd_ = true;
+        }
+      }
+      for (; i < n && !odd_; ++i) {
+        const char c = text[i];
+        if ((c < 0x20 && c != 0 && c != '\t' && c != '\n' && c != '\f') || c == 0x7F) odd_ = true;
+      }
+    }
+    if (width_ == 1) narrow_.append(text);
+    else if (width_ == 2) bmp_.append(text.begin(), text.end());
+    else wide_.append(text.begin(), text.end());
+  }
+  // Whether a code point may be one the tokenizer reports as an error in the input stream (a control character or maybe a noncharacter): where none is, it does
+  // not look at each one.
+  bool MayHaveOdd() const { return odd_; }
+  // The code points as bytes, where each is below 0x100; null otherwise.
+  const char* NarrowData() const { return width_ == 1 ? narrow_.data() : nullptr; }
   void reserve(size_t n) { narrow_.reserve(n); }
   void Insert(size_t at, const CodePoints& text);
   void Append(const CodePoints& text) { Insert(size(), text); }
@@ -99,6 +140,7 @@ class CodePoints {
   std::u16string bmp_;
   std::u32string wide_;
   uint8_t width_ = 1;
+  bool odd_ = false;
 };
 
 class Tokenizer {
@@ -257,6 +299,8 @@ class Tokenizer {
   void Step();
   // The input stream errors of the character that is next, which the standard has checked before each step.
   void CheckNextInput();
+  template <class Stop>
+  void TakeAsciiRun(std::string& out, Stop stop);
   void ConvertTemporaryToComment();
   void EmitCharacter(char32_t c);
   void EmitCurrent();

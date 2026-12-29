@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+#include "solar/web/BuiltinScripts.h"
 #include "solar/web/Console.h"
 
 #include <algorithm>
@@ -155,7 +156,8 @@ class Inspector {
 
   // The entries of an object, as `key: value` text.
   void Properties(const Value& object, int level, std::vector<std::string>& out, const std::set<std::string>& skip, bool skipIndices) {
-    qe::PropertyList list = qe::InspectProperties(ctx_, object);
+    // (Where the indices are skipped they are not asked for: the elements of an array of ten million were made into keys, and the process ran out of memory.)
+    qe::PropertyList list = skipIndices ? qe::InspectNamedProperties(ctx_, object) : qe::InspectProperties(ctx_, object);
     for (const qe::PropertyInfo& property : list) {
       if (!property.enumerable) continue;
       if (!property.key.is_symbol()) {
@@ -754,7 +756,7 @@ void Install(Host& host, ConsoleSink* sink) {
   hidden.enumerable = false;
   qe::DefineProperty(ctx, qe::FromObject(ctx.get_global_object()), "console", hidden);
   // Its prototype is an empty object, which has Object.prototype, as the standard has it for compatibility.
-  host.Evaluate("Object.setPrototypeOf(console, Object.create(Object.prototype)); Object.defineProperty(console, Symbol.toStringTag, { value: 'console', configurable: true });", "console.js");
+  EvaluateBuiltinScript(host, "Object.setPrototypeOf(console, Object.create(Object.prototype)); Object.defineProperty(console, Symbol.toStringTag, { value: 'console', configurable: true });", "console.js");
 }
 
 }  // namespace

@@ -73,6 +73,7 @@ struct Document;
 struct Element;
 struct ShadowRoot;
 struct Attr;
+struct AttrNode;
 struct CustomDefinition;
 class DamageTracker;
 }  // namespace solar::dom
@@ -199,6 +200,8 @@ struct Node : web::JsEventTarget {
     ShadowRoot* shadowRoot = nullptr;
     ShadowRoot* committedShadowRoot = nullptr;
     std::unique_ptr<std::vector<Attr*>> committedAttributes;
+    // An element's attributes that were taken off while committedAttributes still has them: let go at the commit.
+    std::vector<Attr*> attributesGone;
   };
   std::unique_ptr<Lists> lists;
   Lists& MakeLists() {
@@ -265,7 +268,15 @@ struct ControlState {
   double fraction = 0;  // a range: where the thumb is, from 0 to 1
 };
 // Notes that the node changed in the way, to be committed. Called BEFORE the change of links or of the slot it is assigned to: it keeps what the node has as the committed ones.
-void MarkPending(Node* node, uint8_t kinds);
+void MarkPendingSlow(Node* node, uint8_t kinds);
+// (The node that is in the list already, and keeps what it had of its links or needs none kept, is only given the kinds: most are, and the call was most of it.)
+inline void MarkPending(Node* node, uint8_t kinds) {
+  if (node && node->pendingMask && (!(kinds & (kPendingLinks | kPendingShadow)) || !node->committedOnce || node->committedLinks)) {
+    node->pendingMask |= kinds;
+    return;
+  }
+  MarkPendingSlow(node, kinds);
+}
 // The elements that have been destroyed since style last looked: it keeps what it worked out by the address of an element, and drops it for these (an element dies when the collector finds it
 // unreachable, which is not when it left the tree). Taken by style at a point where nothing holds a reference into what it keeps.
 std::vector<Element*>& DeadElements();
@@ -356,20 +367,30 @@ struct ShadowRoot : DocumentFragment {
 };
 
 // An attribute: a node of its own, so that script can hold one and see it change.
-struct Attr : Node {
-  using Parent = Node;
+// An attribute, as its element keeps it (or as an Attr node that is on no element keeps its own). It is not a node: the Attr node of it is made only when script asks
+// for one (see NodeOfAttr), and from then on the two go together. (Every attribute of a page was a node in the script heap, of 216 bytes, which the collector
+// went through: tens of thousands of them on a page, nearly none of which a script ever looks at as a node.)
+struct Attr {
   Name namespaceUri;  // empty: none
   Name prefix;        // empty: none
   Name localName;
   std::string value;
   std::unique_ptr<std::string> committedValue_;  // what style and layout read, when it is not the value (see CharacterData::committedData_)
   Element* ownerElement = nullptr;
+  AttrNode* node = nullptr;  // the Attr node of it, once one was asked for
   // The value as style and layout see it: the committed one in a committed view.
   const std::string& Value() const { return g_committedViewDepth && committedValue_ ? *committedValue_ : value; }
   void KeepCommitted();  // before value is changed
 
   // The qualified name: prefix:localName, or the local name alone.
   std::string QualifiedName() const { return prefix.empty() ? localName : prefix + ":" + localName; }
+};
+
+// The Attr node of an attribute: the attribute of an element while it is on one (which keeps the element), its own otherwise.
+struct AttrNode : Node {
+  using Parent = Node;
+  Attr* attr = nullptr;
+  std::unique_ptr<Attr> own;  // while it is on no element
   void Visit(Quanta::Visitor& visitor);
 };
 
@@ -434,8 +455,9 @@ struct Element : Node {
   signed char contentVisibilityReported = -1;  // the state a contentvisibilityautostatechange event last told: 0 not skipped, 1 skipped, -1 none yet
   bool contentVisible = false;  // content-visibility: auto: its contents are relevant to the user (on screen, focused...), so they are not skipped
   bool scrollbarSeen[2] = {false, false};  // the scrollbars the last layout gave it: kept while container queries are settled, so they do not flicker
-  bool layoutMemoStrictFresh = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
-  bool layoutMemoStrict = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
+  bool layoutMemoStrictFresh : 1 = false;  // (set by the layout that left a box of it unsettled: the flag below stays through the next layout and is let go of after it, unless this is set again)
+  bool layoutHiddenKept : 1 = false;  // layout keeps the boxes it had before it came to have none (display: none), for a while: they are let go of when it goes (see g_elementGoneHook)
+  bool layoutMemoStrict : 1 = false;  // layout once left a box of it unsettled: its boxes are left as they were only in the way their contents are laid out as (see layout::LayoutBlockLevel)
   Name namespaceUri;  // empty: none
   Name prefix;        // empty: none
   Name localName;
@@ -463,6 +485,9 @@ struct Element : Node {
     bool scriptStarted = false;
     bool scriptParserInserted = false;
     bool scriptForceAsync = true;  // a script a page makes is async until its async is set (the parser's is not)
+    // A style element on the stack of open elements of a parser: what its children are changes nothing until it is popped off it (the HTML standard's "update a
+    // style block": its text came in pieces, and the sheet was parsed for the first of them and again at the end).
+    bool styleOpenInParser = false;
     Quanta::Object* inlineStyle = nullptr;
     Quanta::Object* dataset = nullptr;  // HTMLElement.dataset
     // A template element's contents, which are not its children.
@@ -471,6 +496,9 @@ struct Element : Node {
     Document* contentDocument = nullptr;
     Quanta::Object* contentWindow = nullptr;
     uint64_t frameLoad = 0;  // which load of the frame is the one that counts
+    // The frame's initial about:blank document is not made yet: it is made when something asks for the frame's document or window before what the iframe loads
+    // is there (most frames load something at once, and a window was most of the time and memory of a frame).
+    bool frameBlankPending = false;
     // The content box of an element that is a size container, as layout found it (negative: not known), for container queries.
     double containerWidth = -1, containerHeight = -1;
     double lastRenderedWidth = -1, lastRenderedHeight = -1;  // the content box it had when its contents were last rendered (contain-intrinsic-size: auto)
@@ -586,12 +614,13 @@ struct Element : Node {
   bool IsHtml() const { return namespaceUri == kHtmlNamespace; }
   bool IsHtml(std::string_view local) const { return IsHtml() && localName == local; }
   void Visit(Quanta::Visitor& visitor);
+  ~Element();  // (its attributes)
 };
 // A page has tens of thousands of these, each in a cell of the script heap, whose size classes go 192, 208, 224, 232, 240, 256, 320, 384, 448, 512: a field more can cost a class.
 static_assert(sizeof(Element) <= 384, "Element grew past its size class");
 static_assert(sizeof(CharacterData) <= 192, "A text node grew past its size class");
 static_assert(sizeof(CharacterData) <= 208, "CharacterData grew past its size class");
-static_assert(sizeof(Attr) <= 232, "Attr grew past its size class");
+static_assert(sizeof(AttrNode) <= 160, "AttrNode grew past its size class");
 
 struct Document : Node {
   using Parent = Node;
@@ -642,6 +671,9 @@ struct Document : Node {
   // The function (script's, animations') that brings what animations give up to date before a computed style is read, and the style version it last ran for.
   Quanta::Object* styleFlush = nullptr;
   uint64_t styleFlushedVersion = 0;
+  // Which of the last two layouts made a box strict (bit 0 the last, bit 1 the one before): the flags are let go of at the start of the two after (see layout::UpdateLayout),
+  // and the tree is walked for that only then.
+  uint8_t layoutStrictRecent = 0;
   // Whether style has been seen to ask for animations or transitions (or script made animations): only then is the function run.
   bool animationStyleSeen = false;
   // Whether a style has asked for the size of a container: only then is layout done before a computed style is read.
@@ -740,7 +772,12 @@ DocumentType* NewDocumentType(Quanta::Context& ctx, Document* document, std::str
 DocumentFragment* NewDocumentFragment(Quanta::Context& ctx, Document* document);
 // The inert document that the contents of the template elements of `document` belong to.
 Document* TemplateContentsOwner(Quanta::Context& ctx, Document* document);
+// An attribute to put on an element (AppendAttr); the context and the document are not asked.
 Attr* NewAttr(Quanta::Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value);
+// An Attr node on no element, with an attribute of its own (createAttribute).
+AttrNode* NewAttrNode(Quanta::Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value);
+// The Attr node of an attribute: the one it has, or one made for it now.
+AttrNode* NodeOfAttr(Quanta::Context& ctx, Attr* attribute);
 
 // A number that changes whenever any tree does, which the live collections check to know whether what
 // they have found is still so.
@@ -788,6 +825,8 @@ extern bool (*g_stateIsLocalHook)(Document* document, Element* element);
 extern bool (*g_beingRenderedHook)(Element* element);
 // Called with a node that was taken out of its tree.
 extern void (*g_nodeRemovedHook)(Node* node);
+// Called as an element whose layoutHiddenKept is set goes (on whatever thread frees it).
+extern void (*g_elementGoneHook)(Element* element);
 // The document base URL, which the html module works out (a base element, a frame's parent): the address by default.
 std::string DocumentBaseUri(const Document* document);
 void SetDocumentBaseUriProvider(std::string (*provider)(const Document*));
@@ -899,6 +938,9 @@ uint16_t CompareDocumentPosition(Node* a, Node* b);
 // `a` comes before `b` in tree order (an ancestor before what it holds); nodes of two trees are put in an order of their own, which is fixed. A strict weak order, for sorting:
 // what CompareDocumentPosition(a, b) & kFollowing says, worked out in one walk up from each.
 bool TreeOrderLess(const Node* a, const Node* b);
+// Puts each of `lists` in the order TreeOrderLess sorts it in. Where that would take many comparisons (each a walk up from both nodes), the elements are numbered
+// instead by one walk of the tree from `root`, and sorted by their numbers; where any is not found in that walk each list is sorted by TreeOrderLess.
+void SortInTreeOrder(const Node* root, const std::vector<std::vector<Element*>*>& lists);
 
 // ---- Names ----
 // Whether `name` is an XML Name (the Name production), and an NCName (one without a colon).
@@ -919,8 +961,8 @@ std::optional<DomError> ValidateAndExtract(std::string_view namespaceUri, std::s
 // ---- Attributes ----
 // "set an attribute": puts `attribute` in the element's list, in the place of the one with its namespace
 // and local name if there is one, which is `replaced`. InUseAttributeError if another element has it.
-std::optional<DomError> SetAttributeNode(Element* element, Attr* attribute, Attr*& replaced);
-// "remove an attribute".
+std::optional<DomError> SetAttributeNode(Quanta::Context& ctx, Element* element, AttrNode* attribute, AttrNode*& replaced);
+// "remove an attribute" (an attribute of the element: its node, if it has one, keeps a copy of it).
 void RemoveAttributeNode(Element* element, Attr* attribute);
 
 // setAttribute-style access on an element: the name is lowered on an HTML element in an HTML document.

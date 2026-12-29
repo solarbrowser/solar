@@ -863,9 +863,10 @@ int main() {
       all = all && collectors[i].result.ended && collectors[i].result.body == "echo /item" + std::to_string(i);
     }
     Check("30 fetches at once each get their own response", all);
-    Check("each used a connection of its own", log.connections == 30, std::to_string(log.connections));
+    // (At most six connections to one origin at a time, as in the other browsers: the rest wait for one of them.)
+    Check("they share six connections", log.connections == 6, std::to_string(log.connections));
     Result reuse = s.Get(Origin(server) + "/after");
-    Check("one of them is reused afterwards", reuse.ended && log.connections == 30, std::to_string(log.connections));
+    Check("one of them is reused afterwards", reuse.ended && log.connections == 6, std::to_string(log.connections));
   }
 
 

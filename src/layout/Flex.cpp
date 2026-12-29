@@ -50,6 +50,7 @@ struct Item {
   double baselineOffset = 0;  // from the item's margin-box cross start
   double lastAbove = 0;       // an item that lines up on its last baseline: from the start of its margin box to the baseline
   double posMain = 0, posCross = 0;  // margin box start, in the line's coordinates
+  double provisionalCross = kNaN;    // a column item's: the width its content main size was found at (see CrossSizes)
   double OuterMain() const { return mainSize + padBorderMain + marginMainStart + marginMainEnd; }
   double OuterHypothetical() const { return hypothetical + padBorderMain + marginMainStart + marginMainEnd; }
   double OuterCross() const { return crossSize + padBorderCross + marginCrossStart + marginCrossEnd; }
@@ -223,6 +224,7 @@ struct Flex {
       Box& b = *it.box;
       const BoxStyle& s = *b.style;
       const double crossForColumn = row ? kNaN : ProvisionalCross(it);
+      it.provisionalCross = crossForColumn;
       // flex-basis
       double base = kNaN;
       if (!s.flexBasisContent) {
@@ -267,7 +269,9 @@ struct Flex {
     for (Item& it : items) {
       Line* line = &lines.back();
       const double outer = it.OuterHypothetical();
-      if (limited && !line->items.empty() && used + gapMain + outer > mainAvailable + 1e-6) {
+      // (Within a little: sizes are kept as floats, and a container whose main size is the sum of its items' — measured, then given back to it — came to a hair less
+      // than the sum, and its last item went to a line of its own.)
+      if (limited && !line->items.empty() && used + gapMain + outer > mainAvailable + 0.0005) {
         lines.emplace_back();
         line = &lines.back();
         used = 0;
@@ -353,6 +357,14 @@ struct Flex {
     }
   }
 
+  static bool FitsProvisional(const Box& b) {
+    static const bool off = std::getenv("SOLAR_FLEX_NO_PROVISIONAL") != nullptr;
+    if (off || b.replaced || b.formControl || b.kind != Box::Kind::Block) return false;
+    const BoxStyle& s = b.style->Physical();
+    const auto noneOrAuto = [](const Length& l) { return l.IsAuto() || l.IsNone() || (l.IsFixed() && l.value == 0); };
+    return s.width.IsAuto() && noneOrAuto(s.minWidth) && (s.maxWidth.IsNone() || s.maxWidth.IsAuto()) && s.writingMode == WritingMode::HorizontalTb && !(s.aspectRatio > 0 && !s.aspectRatioAuto);
+  }
+
   // Lays the items out at their main sizes, which gives the cross sizes.
   void CrossSizes() {
     for (Item& it : items) {
@@ -363,6 +375,12 @@ struct Flex {
         const Align::Kind a = (b.style->alignSelf.kind == Align::Kind::Auto) ? style.alignItems.kind : b.style->alignSelf.kind;
         if ((a == Align::Kind::Normal || a == Align::Kind::Stretch) && !it.autoCrossStart && !it.autoCrossEnd) {
           forceCross = std::max(0.0, containerWidth - it.marginCrossStart - it.marginCrossEnd - it.padBorderCross);
+        } else if (a != Align::Kind::Baseline && a != Align::Kind::LastBaseline && !it.autoCrossStart && !it.autoCrossEnd && Known(it.provisionalCross) &&
+                   style.writingMode == WritingMode::HorizontalTb && FitsProvisional(b)) {
+          // Aligned otherwise, it is as wide as it fits: the width it was measured at, which the box would come to by itself (it has no min or max width, nothing in percent of
+          // that height), given so that it is laid out in the way it was measured and is left as it was when its main size is what it measured (each item of a column was laid
+          // out three times more than that: two votes and their count in each of a thousand cards).
+          forceCross = it.provisionalCross;
         }
       }
       LayoutItem(it, it.mainSize, forceCross);

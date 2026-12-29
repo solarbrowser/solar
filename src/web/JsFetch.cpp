@@ -100,6 +100,7 @@ void FetchOperation::OnResponseIn(const net::PageResponse& info) {
     if (info.hasBody) {
       body = std::make_shared<BodyBuffer>();
       body->complete = false;
+      body->mayDrop = true;
       r->body = body;
     }
   }
@@ -150,7 +151,7 @@ void FetchOperation::OnEndIn() {
     Value note = qe::Get(ctx, qe::FromObject(ctx.get_global_object()), "__solarNoteResource");
     if (qe::IsObject(note)) {
       const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-      Value arguments[] = {qe::FromWtf8(ctx, address), qe::FromUtf8(ctx, "fetch"), qe::FromNumber(ms), qe::FromNumber(body ? static_cast<double>(body->bytes.size()) : 0.0), qe::FromNumber(responseStatus)};
+      Value arguments[] = {qe::FromWtf8(ctx, address), qe::FromUtf8(ctx, "fetch"), qe::FromNumber(ms), qe::FromNumber(body ? static_cast<double>(body->Size()) : 0.0), qe::FromNumber(responseStatus)};
       qe::Call(ctx, note, qe::Undefined(), qe::Args(arguments, 5));
       if (qe::HasException(ctx)) ctx.clear_exception();
     }

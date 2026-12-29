@@ -9,7 +9,10 @@
 #include "solar/dom/CustomElements.h"
 #include "solar/dom/Mutation.h"
 
+#include <unordered_set>
+#include <unordered_map>
 #include <algorithm>
+#include <cstdlib>
 
 #include "solar/html/Tables.h"
 
@@ -24,12 +27,25 @@ namespace {
 constexpr std::string_view kHtml = dom::kHtmlNamespace;
 constexpr std::string_view kSvg = dom::kSvgNamespace;
 constexpr std::string_view kMathMl = dom::kMathMlNamespace;
+// (The namespaces as names: an element's is one, and comparing two names is comparing two pointers, where a name and a string compared the URL's characters.)
+const dom::Name& HtmlNs() {
+  static const dom::Name name(kHtml);
+  return name;
+}
+const dom::Name& SvgNs() {
+  static const dom::Name name(kSvg);
+  return name;
+}
+const dom::Name& MathMlNs() {
+  static const dom::Name name(kMathMl);
+  return name;
+}
 
 bool IsOneOf(std::string_view name, std::initializer_list<std::string_view> names) { return std::find(names.begin(), names.end(), name) != names.end(); }
 
-bool IsHtmlElement(const Element* element, std::string_view name) { return element && element->namespaceUri == kHtml && element->localName == name; }
+bool IsHtmlElement(const Element* element, std::string_view name) { return element && element->namespaceUri == HtmlNs() && element->localName == name; }
 bool IsHtmlElementOneOf(const Element* element, std::initializer_list<std::string_view> names) {
-  return element && element->namespaceUri == kHtml && IsOneOf(element->localName, names);
+  return element && element->namespaceUri == HtmlNs() && IsOneOf(element->localName, names);
 }
 
 bool IsWhitespaceCharacter(const Token& token) {
@@ -110,7 +126,7 @@ std::vector<std::string> TreeBuilder::Errors() const {
 void TreeBuilder::Run() {
   while (!done_) {
     const Element* adjusted = AdjustedCurrentNode();
-    tokenizer_.SetCdataAllowed(adjusted && adjusted->namespaceUri != kHtml);
+    tokenizer_.SetCdataAllowed(adjusted && adjusted->namespaceUri != HtmlNs());
     Token token = tokenizer_.Next();
     if (token.type == Token::Type::NeedMoreInput) return;
     const bool end = token.type == Token::Type::EndOfFile;
@@ -127,7 +143,7 @@ void TreeBuilder::RunToInsertionPoint() {
   const bool wasDone = done_;
   while (!done_) {
     const Element* adjusted = AdjustedCurrentNode();
-    tokenizer_.SetCdataAllowed(adjusted && adjusted->namespaceUri != kHtml);
+    tokenizer_.SetCdataAllowed(adjusted && adjusted->namespaceUri != HtmlNs());
     Token token = tokenizer_.Next();
     if (token.type == Token::Type::NeedMoreInput) break;
     const bool end = token.type == Token::Type::EndOfFile;
@@ -146,7 +162,7 @@ void TreeBuilder::Process(Token& token) {
     if (token.type == Token::Type::Character && token.data == "\n") return;
   }
   const Element* adjusted = AdjustedCurrentNode();
-  bool html = open_.empty() || adjusted->namespaceUri == kHtml || token.type == Token::Type::EndOfFile;
+  bool html = open_.empty() || adjusted->namespaceUri == HtmlNs() || token.type == Token::Type::EndOfFile;
   if (!html) {
     const bool start = token.type == Token::Type::StartTag;
     const bool character = token.type == Token::Type::Character;
@@ -154,7 +170,7 @@ void TreeBuilder::Process(Token& token) {
       if (start && token.name != "mglyph" && token.name != "malignmark") html = true;
       if (character) html = true;
     }
-    if (adjusted->namespaceUri == kMathMl && adjusted->localName == "annotation-xml" && IsStart(token, "svg")) html = true;
+    if (adjusted->namespaceUri == MathMlNs() && adjusted->localName == "annotation-xml" && IsStart(token, "svg")) html = true;
     if (IsHtmlIntegrationPoint(adjusted) && (start || character)) html = true;
   }
   if (html) ProcessUsing(mode_, token);
@@ -218,19 +234,30 @@ void TreeBuilder::RemoveFromStack(Element* element) {
 bool TreeBuilder::InStack(const Element* element) const { return std::find(open_.begin(), open_.end(), element) != open_.end(); }
 
 bool TreeBuilder::IsScopeBoundary(const Element* element, Scope scope) const {
-  if (scope == Scope::Table) return IsHtmlElementOneOf(element, {"html", "table", "template"});
-  if (element->namespaceUri == kHtml) {
-    if (IsOneOf(element->localName, {"applet", "caption", "html", "table", "td", "th", "marquee", "object", "select", "template"})) return true;
-    if (scope == Scope::ListItem && IsOneOf(element->localName, {"ol", "ul"})) return true;
-    if (scope == Scope::Button && element->localName == "button") return true;
+  // (By the names themselves, as pointers: the open elements are gone through for each tag that closes or opens a paragraph.)
+  static const dom::Name table[] = {dom::Name("html"), dom::Name("table"), dom::Name("template")};
+  static const dom::Name html[] = {dom::Name("applet"), dom::Name("caption"), dom::Name("html"), dom::Name("table"), dom::Name("td"), dom::Name("th"), dom::Name("marquee"),
+                                   dom::Name("object"), dom::Name("select"), dom::Name("template")};
+  static const dom::Name list[] = {dom::Name("ol"), dom::Name("ul")};
+  static const dom::Name button(std::string_view("button"));
+  static const dom::Name mathMl[] = {dom::Name("mi"), dom::Name("mo"), dom::Name("mn"), dom::Name("ms"), dom::Name("mtext"), dom::Name("annotation-xml")};
+  static const dom::Name svg[] = {dom::Name("foreignObject"), dom::Name("desc"), dom::Name("title")};
+  const auto in = [&](const auto& names) { return std::find(std::begin(names), std::end(names), element->localName) != std::end(names); };
+  if (scope == Scope::Table) return element && element->namespaceUri == HtmlNs() && in(table);
+  if (element->namespaceUri == HtmlNs()) {
+    if (in(html)) return true;
+    if (scope == Scope::ListItem && in(list)) return true;
+    if (scope == Scope::Button && element->localName == button) return true;
     return false;
   }
-  if (element->namespaceUri == kMathMl) return IsOneOf(element->localName, {"mi", "mo", "mn", "ms", "mtext", "annotation-xml"});
-  if (element->namespaceUri == kSvg) return IsOneOf(element->localName, {"foreignObject", "desc", "title"});
+  if (element->namespaceUri == MathMlNs()) return in(mathMl);
+  if (element->namespaceUri == SvgNs()) return in(svg);
   return false;
 }
 
 bool TreeBuilder::HasInScope(std::string_view name, Scope scope) const {
+  static const bool walking = std::getenv("SOLAR_SCOPE_WALK") != nullptr;
+  if (!walking && name == "p" && open_.Paragraphs() == 0) return false;  // (none is open: see OpenStack)
   for (size_t i = open_.size(); i-- > 0;) {
     if (IsHtmlElement(open_[i], name)) return true;
     if (IsScopeBoundary(open_[i], scope)) return false;
@@ -440,8 +467,21 @@ void TreeBuilder::InsertProcessingInstruction(const Token& token, const Location
   dom::InsertUnchecked(dom::NewProcessingInstruction(ctx_, document, token.name, token.data), location.parent, location.reference);
 }
 
+void TreeBuilder::StopParsing() {
+  done_ = true;
+  // (A style element left open is one the parser is done with: its sheet is made of what it has, as if it were popped.)
+  for (dom::Element* element : open_) {
+    if (element->X().styleOpenInParser) {
+      element->MakeX().styleOpenInParser = false;
+      dom::NotifyChildrenParsed(element);
+    }
+  }
+}
+
 void TreeBuilder::GenericTextElement(Token& token, Tokenizer::State state) {
   InsertHtmlElement(token);
+  static const bool eager = std::getenv("SOLAR_STYLE_EACH_PIECE") != nullptr;
+  if (!eager && IsHtmlElement(CurrentNode(), "style")) CurrentNode()->MakeX().styleOpenInParser = true;
   tokenizer_.SetState(state);
   originalMode_ = mode_;
   mode_ = Mode::Text;
@@ -583,7 +623,7 @@ void TreeBuilder::AdoptionAgency(Token& token) {
       }
       Element* replacement = CreateElementForToken(formatting_[static_cast<size_t>(entry)].token, kHtml, commonAncestor);
       formatting_[static_cast<size_t>(entry)].element = replacement;
-      open_[static_cast<size_t>(index)] = replacement;
+      open_.Set(static_cast<size_t>(index), replacement);
       node = replacement;
       if (lastNode == furthestBlock) bookmark = entry + 1;
       dom::InsertUnchecked(lastNode, node, nullptr);
@@ -621,21 +661,21 @@ void TreeBuilder::AdoptionAgency(Token& token) {
 void TreeBuilder::SetQuirks(dom::Document::Mode mode) { document_->mode = mode; }
 
 bool TreeBuilder::IsMathTextIntegrationPoint(const Element* element) {
-  return element->namespaceUri == kMathMl && IsOneOf(element->localName, {"mi", "mo", "mn", "ms", "mtext"});
+  return element->namespaceUri == MathMlNs() && IsOneOf(element->localName, {"mi", "mo", "mn", "ms", "mtext"});
 }
 
 bool TreeBuilder::IsHtmlIntegrationPoint(const Element* element) const {
-  if (element->namespaceUri == kMathMl && element->localName == "annotation-xml") {
+  if (element->namespaceUri == MathMlNs() && element->localName == "annotation-xml") {
     const dom::Attr* encoding = element->FindAttribute("", "encoding");
     if (!encoding) return false;
     const std::string value = LowerAscii(encoding->value);
     return value == "text/html" || value == "application/xhtml+xml";
   }
-  return element->namespaceUri == kSvg && IsOneOf(element->localName, {"foreignObject", "desc", "title"});
+  return element->namespaceUri == SvgNs() && IsOneOf(element->localName, {"foreignObject", "desc", "title"});
 }
 
 bool TreeBuilder::IsSpecial(const Element* element) {
-  if (element->namespaceUri == kHtml) {
+  if (element->namespaceUri == HtmlNs()) {
     return IsOneOf(element->localName, {"address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button", "caption", "center",
                                          "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame",
                                          "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img", "input", "keygen", "li",
@@ -643,8 +683,8 @@ bool TreeBuilder::IsSpecial(const Element* element) {
                                          "plaintext", "pre", "script", "search", "section", "select", "source", "style", "summary", "table", "tbody", "td", "template",
                                          "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp"});
   }
-  if (element->namespaceUri == kMathMl) return IsOneOf(element->localName, {"mi", "mo", "mn", "ms", "mtext", "annotation-xml"});
-  if (element->namespaceUri == kSvg) return IsOneOf(element->localName, {"foreignObject", "desc", "title"});
+  if (element->namespaceUri == MathMlNs()) return IsOneOf(element->localName, {"mi", "mo", "mn", "ms", "mtext", "annotation-xml"});
+  if (element->namespaceUri == SvgNs()) return IsOneOf(element->localName, {"foreignObject", "desc", "title"});
   return false;
 }
 
@@ -659,10 +699,17 @@ void TreeBuilder::AdjustMathAttributes(Token& token) {
 }
 
 void TreeBuilder::AdjustSvgAttributes(Token& token) {
+  // (Looked up, not compared with each of the list: a page of many icons had every attribute of every SVG element compared with all of it. No name it gives is
+  // itself one it adjusts, so one lookup does what going through all of it did.)
+  static const std::unordered_map<std::string_view, const char*> adjustments = [] {
+    std::unordered_map<std::string_view, const char*> map;
+    for (size_t i = 0; i < kSvgAttributeAdjustmentCount; ++i) map.emplace(kSvgAttributeAdjustments[i].from, kSvgAttributeAdjustments[i].to);
+    return map;
+  }();
   for (TokenAttribute& attribute : token.attributes) {
-    for (size_t i = 0; i < kSvgAttributeAdjustmentCount; ++i) {
-      if (attribute.name == kSvgAttributeAdjustments[i].from) attribute.name = kSvgAttributeAdjustments[i].to;
-    }
+    if (attribute.name.size() < 4) continue;  // (none of the list is shorter)
+    const auto found = adjustments.find(std::string_view(attribute.name));
+    if (found != adjustments.end()) attribute.name = found->second;
   }
 }
 
@@ -682,6 +729,7 @@ void TreeBuilder::AdjustForeignAttributes(Token& token) {
       {"xmlns:xlink", "xmlns", "xlink", dom::kXmlnsNamespace},
   };
   for (TokenAttribute& attribute : token.attributes) {
+    if (attribute.name.empty() || attribute.name[0] != 'x') continue;  // (all of them start with x)
     for (const Foreign& foreign : kForeign) {
       if (attribute.name == foreign.name) {
         attribute.namespaceUri = foreign.ns;
@@ -931,7 +979,29 @@ void TreeBuilder::InBody(Token& token) {
   }
 
   const std::string& name = token.name;
+  // (The names that the steps below look for, so that one that none of them is for goes straight to what is done with any other: each tag of a page went
+  // through the whole list of them, compared one by one. Taken from the conditions below: a name added to one of them is added here too.)
+  static const bool comparingAll = std::getenv("SOLAR_INBODY_COMPARE_ALL") != nullptr;
+  static const std::unordered_set<std::string_view> startNames = {
+      // (the formatting ones: IsFormatting)
+      "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+      "a", "address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup",
+      "dd", "details", "dialog", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4",
+      "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "image", "img", "input", "keygen", "li", "link", "listing", "main", "marquee", "math", "menu",
+      "meta", "nav", "nobr", "noembed", "noframes", "noscript", "object", "ol", "optgroup", "option", "p", "param", "plaintext", "pre", "rb", "rp", "rt", "rtc",
+      "script", "search", "section", "select", "source", "style", "summary", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title",
+      "tr", "track", "ul", "wbr", "xmp"};
+  static const std::unordered_set<std::string_view> endNames = {
+      "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+      "address", "applet", "article", "aside", "blockquote", "body", "br", "button", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset",
+      "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "html", "li", "listing", "main", "marquee", "menu", "nav",
+      "object", "ol", "p", "pre", "sarcasm", "search", "section", "select", "summary", "template", "ul"};
   if (token.type == Token::Type::StartTag) {
+    if (!comparingAll && !startNames.count(name)) {
+      ReconstructFormatting();
+      InsertHtmlElement(token);
+      return;
+    }
     if (name == "html") {
       if (HasTemplateInStack()) return;
       AddMissingAttributes(open_[0], token);
@@ -1217,6 +1287,10 @@ void TreeBuilder::InBody(Token& token) {
   }
 
   // End tags.
+  if (!comparingAll && !endNames.count(name)) {
+    InBodyAnyOtherEndTag(token);
+    return;
+  }
   if (name == "template") {
     InHead(token);
     return;
@@ -1341,7 +1415,10 @@ void TreeBuilder::TextMode(Token& token) {
     Error("expected-named-closing-tag-but-got-eof");
     Element* current = CurrentNode();
     Pop();
-    if (IsHtmlElement(current, "style")) dom::NotifyChildrenParsed(current);
+    if (IsHtmlElement(current, "style")) {
+      current->MakeX().styleOpenInParser = false;
+      dom::NotifyChildrenParsed(current);
+    }
     mode_ = originalMode_;
     Process(token);
     return;
@@ -1357,7 +1434,10 @@ void TreeBuilder::TextMode(Token& token) {
       std::string& data = static_cast<dom::CharacterData*>(child)->data;
       if (data.capacity() - data.size() > 4096) data.shrink_to_fit();
     }
-    if (IsHtmlElement(current, "style")) dom::NotifyChildrenParsed(current);
+    if (IsHtmlElement(current, "style")) {
+      current->MakeX().styleOpenInParser = false;
+      dom::NotifyChildrenParsed(current);
+    }
     // A script's end tag is where the script runs, and the parser waits for it.
     if (token.name == "script" && scriptHandler_ && IsHtmlElement(current, "script")) {
       // While the script runs, what it document.writes goes in the input where the parser is.
@@ -1777,13 +1857,13 @@ void TreeBuilder::ProcessForeign(Token& token) {
         (token.name == "font" && (token.Attribute("color") || token.Attribute("face") || token.Attribute("size")));
     if (breaksOut) {
       Error("unexpected-html-element-in-foreign-content");
-      while (CurrentNode() && !IsMathTextIntegrationPoint(CurrentNode()) && !IsHtmlIntegrationPoint(CurrentNode()) && CurrentNode()->namespaceUri != kHtml) Pop();
+      while (CurrentNode() && !IsMathTextIntegrationPoint(CurrentNode()) && !IsHtmlIntegrationPoint(CurrentNode()) && CurrentNode()->namespaceUri != HtmlNs()) Pop();
       ProcessUsing(mode_, token);
       return;
     }
     const Element* adjusted = AdjustedCurrentNode();
-    if (adjusted->namespaceUri == kMathMl) AdjustMathAttributes(token);
-    if (adjusted->namespaceUri == kSvg) {
+    if (adjusted->namespaceUri == MathMlNs()) AdjustMathAttributes(token);
+    if (adjusted->namespaceUri == SvgNs()) {
       for (size_t i = 0; i < kSvgTagAdjustmentCount; ++i) {
         if (token.name == kSvgTagAdjustments[i].from) token.name = kSvgTagAdjustments[i].to;
       }
@@ -1799,11 +1879,11 @@ void TreeBuilder::ProcessForeign(Token& token) {
   // End tags.
   if (IsEndOneOf(token, {"br", "p"})) {
     Error("unexpected-html-element-in-foreign-content");
-    while (CurrentNode() && !IsMathTextIntegrationPoint(CurrentNode()) && !IsHtmlIntegrationPoint(CurrentNode()) && CurrentNode()->namespaceUri != kHtml) Pop();
+    while (CurrentNode() && !IsMathTextIntegrationPoint(CurrentNode()) && !IsHtmlIntegrationPoint(CurrentNode()) && CurrentNode()->namespaceUri != HtmlNs()) Pop();
     ProcessUsing(mode_, token);
     return;
   }
-  if (token.name == "script" && CurrentNode()->namespaceUri == kSvg && CurrentNode()->localName == "script") {
+  if (token.name == "script" && CurrentNode()->namespaceUri == SvgNs() && CurrentNode()->localName == "script") {
     Pop();
     return;
   }
@@ -1818,7 +1898,7 @@ void TreeBuilder::ProcessForeign(Token& token) {
       return;
     }
     node = open_[--index];
-    if (node->namespaceUri == kHtml) {
+    if (node->namespaceUri == HtmlNs()) {
       ProcessUsing(mode_, token);
       return;
     }
@@ -1830,7 +1910,7 @@ void TreeBuilder::ProcessForeign(Token& token) {
 void TreeBuilder::SetUpFragment(Element* context, dom::DocumentFragment* fragment) {
   fragmentContext_ = context;
   rootInsertionTarget_ = fragment;
-  if (context->namespaceUri == kHtml) {
+  if (context->namespaceUri == HtmlNs()) {
     const std::string& name = context->localName;
     if (name == "title" || name == "textarea") tokenizer_.SetState(Tokenizer::State::Rcdata);
     else if (IsOneOf(name, {"style", "xmp", "iframe", "noembed", "noframes"})) tokenizer_.SetState(Tokenizer::State::Rawtext);

@@ -84,10 +84,16 @@
   if (typeof File === "function") add(File.prototype, "lastModifiedDate", { get() { return new Date(this.lastModified); } });
 
   // Every event interface says its own name (Object.prototype.toString).
+  // (One whose file a window runs when it is first used is said when it is there: looking at it here ran the file at every window.)
+  const lazy = globalThis.__solarLazy;
   for (const name of Object.getOwnPropertyNames(globalThis)) {
     if (!name.endsWith("Event")) continue;
-    const C = Object.getOwnPropertyDescriptor(globalThis, name).value;
-    if (typeof C === "function" && C.prototype && !Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    const tag = () => {
+      const C = Object.getOwnPropertyDescriptor(globalThis, name)?.value;
+      if (typeof C === "function" && C.prototype && !Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    };
+    if (lazy && typeof lazy.waiting === "function" && lazy.waiting(name)) lazy.whenThere(name, tag);
+    else tag();
   }
 
   // Selection's older names, and getComposedRanges.

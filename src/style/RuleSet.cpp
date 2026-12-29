@@ -148,6 +148,7 @@ bool RuleSet::Append(const std::vector<css::CssStyleSheet*>& more, const css::Me
 void RuleSet::Truncate(uint32_t rules) {
   const auto selectors = static_cast<uint32_t>(std::partition_point(selectors_.begin(), selectors_.end(), [&](const Selector& s) { return s.rule < rules; }) - selectors_.begin());
   selectors_.erase(selectors_.begin() + selectors, selectors_.end());
+  contentSelectors_ = static_cast<uint32_t>(std::count_if(selectors_.begin(), selectors_.end(), [](const Selector& s) { return s.content; }));
   // (The numbers in each list go up.)
   const auto cut = [](std::vector<uint32_t>& list, uint32_t end) {
     while (!list.empty() && list.back() >= end) list.pop_back();
@@ -199,6 +200,7 @@ void RuleSet::Read(const std::vector<css::CssStyleSheet*>& sheets, const css::Me
   if (!keep_) {
     rules_.clear();
     selectors_.clear();
+    contentSelectors_ = 0;
     bare_.clear();
     slotted_.clear();
     parts_.clear();
@@ -379,6 +381,7 @@ void RuleSet::Add(const css::CssRule& rule, const css::CssRule& selectors, const
       // but all, which is never left as text, has content in it.)
       if (rule.style->items.Pending()) selectors_.back().content = rule.style->items.PendingFlags() & css::DeclarationItems::kContent;
       else selectors_.back().content = std::any_of(rule.style->items.begin(), rule.style->items.end(), [](const css::DeclarationEntry& e) { return e.name == "content" || e.name == "all"; });
+      if (selectors_.back().content) ++contentSelectors_;
     }
     if (!PutByKey(index, selector.compounds.back(), at)) index.any.push_back(at);
   }
@@ -473,6 +476,7 @@ RuleSet::Roots RuleSet::ScopeRoots(int group, const dom::Element* element, const
 }
 
 bool RuleSet::MayGiveContent(const dom::Element* element) const {
+  if (contentSelectors_ == 0) return false;  // (no rule gives a pseudo-element content: most sheets)
   const Index& index = index_[1];
   const auto any = [&](const std::vector<uint32_t>& list) { return std::any_of(list.begin(), list.end(), [&](uint32_t at) { return selectors_[at].content; }); };
   const auto at = [&](const std::unordered_map<std::string_view, std::vector<uint32_t>>& map, std::string_view key) {

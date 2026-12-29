@@ -118,9 +118,9 @@ void DocumentFragment::Visit(Quanta::Visitor& visitor) {
   visitor.Mark(styleSheetList);
 }
 
-void Attr::Visit(Quanta::Visitor& visitor) {
+void AttrNode::Visit(Quanta::Visitor& visitor) {
   Node::Visit(visitor);
-  visitor.Mark(ownerElement);
+  if (attr) visitor.Mark(attr->ownerElement);
 }
 
 void Element::Visit(Quanta::Visitor& visitor) {
@@ -135,10 +135,10 @@ void Element::Visit(Quanta::Visitor& visitor) {
     visitor.Mark(extras->dataset);
     visitor.Mark(extras->templateContents);
   }
-  for (Attr* attribute : attributes) visitor.Mark(attribute);
+  for (Attr* attribute : attributes) visitor.Mark(attribute->node);
   if (lists) {
     if (lists->committedAttributes && *lists->committedAttributes != attributes) {
-      for (Attr* attribute : *lists->committedAttributes) visitor.Mark(attribute);
+      for (Attr* attribute : *lists->committedAttributes) visitor.Mark(attribute->node);
     }
     visitor.Mark(lists->committedShadowRoot);
     visitor.Mark(lists->shadowRoot);
@@ -173,11 +173,54 @@ void CharacterData::KeepCommitted() {
 void Attr::KeepCommitted() {
   if (!committedValue_ && ownerElement && ownerElement->committedOnce) committedValue_ = std::make_unique<std::string>(value);
 }
+namespace {
+
+// An attribute taken off its element: its node, if it has one, keeps a copy of it, as an Attr node on no element does; the attribute goes at once, or at the
+// commit if style and layout still see it there.
+void LetGoOfAttr(Element* element, Attr* attribute) {
+  if (AttrNode* node = attribute->node) {
+    auto copy = std::make_unique<Attr>();
+    copy->namespaceUri = attribute->namespaceUri;
+    copy->prefix = attribute->prefix;
+    copy->localName = attribute->localName;
+    copy->value = attribute->value;
+    copy->node = node;
+    node->own = std::move(copy);
+    node->attr = node->own.get();
+    node->NoteWrite();
+    attribute->node = nullptr;
+  }
+  attribute->ownerElement = nullptr;
+  if (const std::vector<Attr*>* committed = element->CommittedAttributes(); committed && std::find(committed->begin(), committed->end(), attribute) != committed->end()) {
+    element->lists->attributesGone.push_back(attribute);
+    return;
+  }
+  delete attribute;
+}
+
+void LetGoOfGoneAttributes(Element* element) {
+  if (!element->lists || element->lists->attributesGone.empty()) return;
+  for (Attr* attribute : element->lists->attributesGone) delete attribute;
+  element->lists->attributesGone.clear();
+}
+
+}  // namespace
+
+void (*g_elementGoneHook)(Element*) = nullptr;
+
+Element::~Element() {
+  if (layoutHiddenKept && g_elementGoneHook) g_elementGoneHook(this);
+  for (Attr* attribute : attributes) delete attribute;
+  if (lists) {
+    for (Attr* attribute : lists->attributesGone) delete attribute;
+  }
+}
+
 void Element::KeepCommittedAttributes() {
   if (!CommittedAttributes() && committedOnce) MakeLists().committedAttributes = std::make_unique<std::vector<Attr*>>(attributes);
 }
 
-void MarkPending(Node* node, uint8_t kinds) {
+void MarkPendingSlow(Node* node, uint8_t kinds) {
   if (!node) return;
   if (!node->pendingMask) {
     std::vector<Node*>& list = DirtyLinks();
@@ -238,7 +281,7 @@ void DropFromId(IdIndex& index, Element* element) {
   }
   index.idOf.erase(at);
 }
-void SyncIds(IdIndex& index) {
+void SyncIds(IdIndex& index, const Document* document) {
   if (index.dirty.empty()) return;
   // What a bucket had is in the order of the tree. What comes into it is held apart, sorted, and merged in at the end: a page whose templates repeat ids has buckets
   // of hundreds, and sorting the whole of each again for every few elements added was most of what appending to such a page cost.
@@ -257,6 +300,22 @@ void SyncIds(IdIndex& index) {
     index.idOf[element] = now;
   }
   index.dirty.clear();
+  // (Many at once are put in order by one walk of the tree, the buckets they go into with them: see SortInTreeOrder.)
+  size_t comparisons = 0;
+  for (auto& [id, elements] : added) {
+    if (elements.size() > 1 || index.byId.count(id)) comparisons += elements.size() * 8;
+  }
+  static const bool comparing = std::getenv("SOLAR_TREE_ORDER_COMPARE") != nullptr;
+  if (document && !comparing && comparisons * 64 >= LiveNodes() && !InCommittedView()) {
+    std::vector<std::vector<Element*>*> buckets;
+    for (auto& [id, elements] : added) {
+      std::vector<Element*>* bucket = &index.byId[id];
+      bucket->insert(bucket->end(), elements.begin(), elements.end());
+      if (bucket->size() > 1) buckets.push_back(bucket);
+    }
+    SortInTreeOrder(document, buckets);
+    return;
+  }
   for (auto& [id, elements] : added) {
     std::vector<Element*>* bucket = &index.byId[id];
     if (elements.size() > 1) std::sort(elements.begin(), elements.end(), TreeOrderLess);
@@ -300,14 +359,14 @@ void NoteNamedSubtree(Node* root, Document* document, bool add) {
 Element* ElementById(Document* document, const std::string& id) {
   const auto found = IdIndexes().find(document);
   if (found == IdIndexes().end()) return nullptr;
-  SyncIds(found->second);
+  SyncIds(found->second, document);
   const auto bucket = found->second.byId.find(id);
   return bucket == found->second.byId.end() || bucket->second.empty() ? nullptr : bucket->second.front();
 }
 const std::vector<Element*>* ElementsById(Document* document, const std::string& id) {
   const auto found = IdIndexes().find(document);
   if (found == IdIndexes().end()) return nullptr;
-  SyncIds(found->second);
+  SyncIds(found->second, document);
   const auto bucket = found->second.byId.find(id);
   return bucket == found->second.byId.end() ? nullptr : &bucket->second;
 }
@@ -405,6 +464,7 @@ void CommitPending() {
         for (Attr* attribute : *committed) attribute->committedValue_.reset();
         element->lists->committedAttributes.reset();
       }
+      LetGoOfGoneAttributes(element);
       for (Attr* attribute : element->attributes) attribute->committedValue_.reset();
     }
     if (mask & (kPendingLinks | kPendingShadow)) {
@@ -458,21 +518,52 @@ void MarkControlDirty(Element* control) {
   DirtyControls().push_back(control);
 }
 
+// (One that is taken is left as a gap, and the gaps are closed now and then: taken out one at a time from the front, the list of a page of thousands of buttons was
+// moved along for each, most of the time of the page's first frame.)
+namespace {
+size_t g_dirtyControlsFirst = 0;  // the gaps before it are all there is before it
+size_t g_dirtyControlsGaps = 0;
+}  // namespace
+
 Element* TakeDirtyControl(const Document* document) {
+  static const bool erasing = std::getenv("SOLAR_CONTROLS_ERASE") != nullptr;
   std::vector<Element*>& controls = DirtyControls();
-  for (size_t i = 0; i < controls.size();) {
-    Element* control = controls[i];
-    if (control->nodeDocument && control->nodeDocument != document) {
-      ++i;
-      continue;
+  if (erasing) {
+    for (size_t i = 0; i < controls.size();) {
+      Element* control = controls[i];
+      if (control->nodeDocument && control->nodeDocument != document) {
+        ++i;
+        continue;
+      }
+      controls.erase(controls.begin() + static_cast<ptrdiff_t>(i));
+      control->controlDirty = false;
+      if (control->nodeDocument) return control;
     }
-    controls.erase(controls.begin() + static_cast<ptrdiff_t>(i));
-    control->controlDirty = false;
-    if (control->nodeDocument) return control;
+    return nullptr;
   }
-  return nullptr;
+  Element* found = nullptr;
+  for (size_t i = g_dirtyControlsFirst; i < controls.size(); ++i) {
+    Element* control = controls[i];
+    if (!control || (control->nodeDocument && control->nodeDocument != document)) continue;
+    controls[i] = nullptr;
+    ++g_dirtyControlsGaps;
+    control->controlDirty = false;
+    if (control->nodeDocument) {
+      found = control;
+      break;
+    }
+  }
+  while (g_dirtyControlsFirst < controls.size() && !controls[g_dirtyControlsFirst]) ++g_dirtyControlsFirst;
+  if (g_dirtyControlsFirst == controls.size()) {
+    controls.clear();
+    g_dirtyControlsFirst = g_dirtyControlsGaps = 0;
+  } else if (g_dirtyControlsGaps > 64 && g_dirtyControlsGaps * 2 > controls.size()) {
+    std::erase(controls, nullptr);
+    g_dirtyControlsFirst = g_dirtyControlsGaps = 0;
+  }
+  return found;
 }
-size_t DirtyControlCount() { return DirtyControls().size(); }
+size_t DirtyControlCount() { return DirtyControls().size() - g_dirtyControlsGaps; }
 
 CommittedViewScope::CommittedViewScope() {
   if (g_committedViewDepth == 0) CommitPending();
@@ -524,24 +615,31 @@ void DisposeDocument(Document* document) {
       // (What style and layout see of it stays until the commit: its shadow root and attributes as they were.)
       ShadowRoot* const committedShadow = n->lists->committedShadowRoot;
       std::unique_ptr<std::vector<Attr*>> committedAttributes = std::move(n->lists->committedAttributes);
+      std::vector<Attr*> attributesGone = std::move(n->lists->attributesGone);
       n->lists.reset();
-      if (committedShadow || committedAttributes) {
+      if (committedShadow || committedAttributes || !attributesGone.empty()) {
         Node::Lists& kept = n->MakeLists();
         kept.committedShadowRoot = committedShadow;
         kept.committedAttributes = std::move(committedAttributes);
+        kept.attributesGone = std::move(attributesGone);
       }
     }
     n->ClearEvents();
     if (n != document) n->nodeDocument = nullptr;
     if (n->IsElement()) {
       Element* e = static_cast<Element*>(n);
-      e->attributes.clear();
+      {
+        std::vector<Attr*> attributes = std::move(e->attributes);
+        e->attributes.clear();
+        for (Attr* attribute : attributes) LetGoOfAttr(e, attribute);
+      }
       if (e->X().styleSheet) NoteSheetOwnersChanged();
       if (e->extras) e->extras->attributeMap = e->extras->tokenList = e->extras->styleSheet = e->extras->inlineStyle = e->extras->dataset = nullptr;
       if (e->extras) e->extras->templateContents = nullptr;
       e->rare.reset();
       if (e->extras) e->extras->contentDocument = nullptr;
       if (e->extras) e->extras->contentWindow = nullptr;
+      if (e->extras) e->extras->frameBlankPending = false;
       e->layoutStyle.reset();
     } else if (n->IsCharacterData()) {
       static_cast<CharacterData*>(n)->data.clear();
@@ -811,13 +909,33 @@ DocumentFragment* NewDocumentFragment(Context& ctx, Document* document) {
   return Make<DocumentFragment>(ctx, Interface::DocumentFragment, NodeType::DocumentFragment, document);
 }
 
-Attr* NewAttr(Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value) {
-  Attr* attribute = Make<Attr>(ctx, Interface::Attr, NodeType::Attribute, document);
+Attr* NewAttr(Context&, Document*, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value) {
+  Attr* attribute = new Attr();
   attribute->namespaceUri = namespaceUri;
   attribute->prefix = prefix;
   attribute->localName = localName;
   attribute->value = std::move(value);
   return attribute;
+}
+
+AttrNode* NewAttrNode(Context& ctx, Document* document, std::string_view namespaceUri, std::string_view prefix, std::string_view localName, std::string value) {
+  AttrNode* node = Make<AttrNode>(ctx, Interface::Attr, NodeType::Attribute, document);
+  node->own.reset(NewAttr(ctx, document, namespaceUri, prefix, localName, std::move(value)));
+  node->attr = node->own.get();
+  node->attr->node = node;
+  return node;
+}
+
+AttrNode* NodeOfAttr(Context& ctx, Attr* attribute) {
+  if (!attribute) return nullptr;
+  if (attribute->node) return attribute->node;
+  Element* owner = attribute->ownerElement;
+  AttrNode* node = Make<AttrNode>(ctx, Interface::Attr, NodeType::Attribute, owner ? owner->nodeDocument : nullptr);
+  node->attr = attribute;
+  attribute->node = node;
+  node->NoteWrite();
+  if (owner) owner->NoteWrite();
+  return node;
 }
 
 // ---- Queries ----
@@ -1040,8 +1158,10 @@ void SetDocumentOfTree(Node* node, Document* document) {
     }
     if (Element* element = AsElement(n)) {
       for (Attr* attribute : element->attributes) {
-        attribute->nodeDocument = document;
-        attribute->NoteWrite();
+        if (AttrNode* attributeNode = attribute->node) {
+          attributeNode->nodeDocument = document;
+          attributeNode->NoteWrite();
+        }
       }
     }
   }
@@ -1445,11 +1565,13 @@ void SetAttrValue(Attr* attribute, std::string value) {
 void AppendAttr(Element* element, Attr* attribute) {
   NoteAttributeName(attribute, element);
   attribute->ownerElement = element;
-  attribute->nodeDocument = element->nodeDocument;
+  if (AttrNode* node = attribute->node) {
+    node->nodeDocument = element->nodeDocument;
+    node->NoteWrite();
+  }
   element->KeepCommittedAttributes();
   element->attributes.push_back(attribute);
   element->NoteWrite();
-  attribute->NoteWrite();
   const bool inert = AttributeIsInert(*attribute);
   if (!inert) NoteTreeChangeAt(element);
   if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, std::nullopt);
@@ -1531,8 +1653,8 @@ Node* CloneNode(Context& ctx, Node* node, bool deep, Document* into) {
       copy = NewDocumentFragment(ctx, document);
       break;
     case NodeType::Attribute: {
-      Attr* original = static_cast<Attr*>(node);
-      copy = NewAttr(ctx, document, original->namespaceUri, original->prefix, original->localName, original->value);
+      const Attr* original = static_cast<AttrNode*>(node)->attr;
+      copy = NewAttrNode(ctx, document, original->namespaceUri, original->prefix, original->localName, original->value);
       break;
     }
   }
@@ -1564,8 +1686,8 @@ bool IsEqualNode(const Node* a, const Node* b) {
       break;
     }
     case NodeType::Attribute: {
-      const auto* x = static_cast<const Attr*>(a);
-      const auto* y = static_cast<const Attr*>(b);
+      const Attr* x = static_cast<const AttrNode*>(a)->attr;
+      const Attr* y = static_cast<const AttrNode*>(b)->attr;
       if (x->namespaceUri != y->namespaceUri || x->localName != y->localName || x->value != y->value) return false;
       break;
     }
@@ -1648,6 +1770,48 @@ bool TreeOrderLess(const Node* a, const Node* b) {
   return false;
 }
 
+void SortInTreeOrder(const Node* root, const std::vector<std::vector<Element*>*>& lists) {
+  static const bool comparing = std::getenv("SOLAR_TREE_ORDER_COMPARE") != nullptr;
+  size_t work = 0, total = 0;
+  for (const std::vector<Element*>* list : lists) {
+    const size_t n = list->size();
+    if (n < 2) continue;
+    total += n;
+    size_t log = 1;
+    while ((size_t(1) << log) < n) ++log;
+    work += n * log;
+  }
+  if (!total) return;
+  const auto byComparing = [&] {
+    for (std::vector<Element*>* list : lists) {
+      if (list->size() > 1) std::sort(list->begin(), list->end(), TreeOrderLess);
+    }
+  };
+  // (A comparison walks up from both nodes and along their siblings, a few hundred steps on a deep page; the walk of the tree is a step for each node.)
+  if (comparing || !root || InCommittedView() || work * 64 < LiveNodes()) return byComparing();
+  std::unordered_map<const Node*, uint32_t> number;
+  number.reserve(total);
+  for (const std::vector<Element*>* list : lists) {
+    if (list->size() > 1) {
+      for (const Element* element : *list) number.emplace(element, UINT32_MAX);
+    }
+  }
+  uint32_t next = 0;
+  size_t found = 0;
+  for (const Node* n = root; n && found < number.size(); n = const_cast<Node*>(n)->NextInTree(root)) {
+    if (!n->IsElement()) continue;
+    const auto at = number.find(n);
+    if (at != number.end() && at->second == UINT32_MAX) {
+      at->second = next++;
+      ++found;
+    }
+  }
+  if (found < number.size()) return byComparing();
+  for (std::vector<Element*>* list : lists) {
+    if (list->size() > 1) std::sort(list->begin(), list->end(), [&](const Element* a, const Element* b) { return number.at(a) < number.at(b); });
+  }
+}
+
 uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
   if (thisNode == other) return 0;
   Node* node1 = other;
@@ -1655,11 +1819,11 @@ uint16_t CompareDocumentPosition(Node* thisNode, Node* other) {
   Attr* attr1 = nullptr;
   Attr* attr2 = nullptr;
   if (node1->nodeType == NodeType::Attribute) {
-    attr1 = static_cast<Attr*>(node1);
+    attr1 = static_cast<AttrNode*>(node1)->attr;
     node1 = attr1->ownerElement;
   }
   if (node2->nodeType == NodeType::Attribute) {
-    attr2 = static_cast<Attr*>(node2);
+    attr2 = static_cast<AttrNode*>(node2)->attr;
     node2 = attr2->ownerElement;
     if (attr1 && node1 && node1 == node2) {
       for (const Attr* attribute : static_cast<Element*>(node2)->attributes) {
@@ -1832,35 +1996,39 @@ std::optional<DomError> SetAttribute(Context& ctx, Element* element, std::string
   return std::nullopt;
 }
 
-std::optional<DomError> SetAttributeNode(Element* element, Attr* attribute, Attr*& replaced) {
+std::optional<DomError> SetAttributeNode(Context& ctx, Element* element, AttrNode* attributeNode, AttrNode*& replaced) {
   replaced = nullptr;
+  Attr* attribute = attributeNode->attr;
   if (attribute->ownerElement && attribute->ownerElement != element) return DomError{"InUseAttributeError", "The attribute is in use by another element"};
   NoteAttributeName(attribute, element);
   Attr* old = element->FindAttribute(attribute->namespaceUri, attribute->localName);
   if (old == attribute) {
-    replaced = attribute;
+    replaced = attributeNode;
     return std::nullopt;
   }
+  // (The node's own attribute goes to the element.)
+  attributeNode->own.release();
   if (old) {
+    AttrNode* oldNode = NodeOfAttr(ctx, old);
     if (HasMutationObservers()) QueueAttributeRecord(element, old->localName, old->namespaceUri, old->value);
     *std::find(element->attributes.begin(), element->attributes.end(), old) = attribute;
-    old->ownerElement = nullptr;
-    old->NoteWrite();
     attribute->ownerElement = element;
-    attribute->nodeDocument = element->nodeDocument;
-    attribute->NoteWrite();
+    attributeNode->nodeDocument = element->nodeDocument;
+    attributeNode->NoteWrite();
     element->NoteWrite();
     NoteTreeChangeAt(element);
-    if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, old->value);
-    if (HasShadowTrees()) ShadowAttributeChanged(element, attribute->localName, attribute->namespaceUri, old->value, attribute->value);
-    CustomAttributeChanged(element, attribute->localName, attribute->namespaceUri, old->value, attribute->value);
-    RecordAttrChange(element, *attribute, old->value, attribute->value);
+    const std::string oldValue = old->value;
+    LetGoOfAttr(element, old);
+    if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, oldValue);
+    if (HasShadowTrees()) ShadowAttributeChanged(element, attribute->localName, attribute->namespaceUri, oldValue, attribute->value);
+    CustomAttributeChanged(element, attribute->localName, attribute->namespaceUri, oldValue, attribute->value);
+    RecordAttrChange(element, *attribute, oldValue, attribute->value);
     NoteDamage(element, kDamageAttributes);
     if (g_hooks.attributeChanged) g_hooks.attributeChanged(element, attribute->localName);
+    replaced = oldNode;
   } else {
     AppendAttr(element, attribute);
   }
-  replaced = old;
   return std::nullopt;
 }
 
@@ -1869,8 +2037,7 @@ void RemoveAttributeNode(Element* element, Attr* attribute) {
   if (HasMutationObservers()) QueueAttributeRecord(element, attribute->localName, attribute->namespaceUri, attribute->value);
   element->KeepCommittedAttributes();
   element->attributes.erase(std::find(element->attributes.begin(), element->attributes.end(), attribute));
-  attribute->ownerElement = nullptr;
-  attribute->NoteWrite();
+  element->NoteWrite();
   const bool inert = AttributeIsInert(*attribute);
   if (!inert) NoteTreeChangeAt(element);
   if (HasShadowTrees()) ShadowAttributeChanged(element, attribute->localName, attribute->namespaceUri, attribute->value, std::nullopt);
@@ -1881,7 +2048,9 @@ void RemoveAttributeNode(Element* element, Attr* attribute) {
     RecordAttrChange(element, *attribute, attribute->value, "");
     NoteDamage(element, kDamageAttributes);
   }
-  if (g_hooks.attributeChanged) g_hooks.attributeChanged(element, attribute->localName);
+  const Name localName = attribute->localName;
+  LetGoOfAttr(element, attribute);
+  if (g_hooks.attributeChanged) g_hooks.attributeChanged(element, localName);
 }
 
 bool RemoveAttribute(Element* element, std::string_view name) {

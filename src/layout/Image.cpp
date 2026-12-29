@@ -154,9 +154,28 @@ bool ReadImageMetrics(const std::string& d, double& w, double& h, double& ratio)
 
 // The picture at an address of the document, if it can be had: the loader the style sheets use brings it.
 std::string AbsoluteAddress(const std::string& address, const std::string& base) {
+  // What an address comes to against a base is the same each time it is asked: a box tree made again asks it for each image of the page (the parse of a data: address is
+  // the length of the picture). The answers are kept for the base last asked of, a thousand of them at most and none longer than a kilobyte. SOLAR_ADDRESS_EACH=1 works each
+  // out.
+  static const bool each = std::getenv("SOLAR_ADDRESS_EACH") != nullptr;
+  thread_local std::string keptBase;
+  thread_local std::unordered_map<std::string, std::string> kept;
+  if (!each) {
+    if (base != keptBase) {
+      kept.clear();
+      keptBase = base;
+    } else if (auto found = kept.find(address); found != kept.end()) {
+      return found->second;
+    }
+  }
   const std::optional<url::Url> baseUrl = url::Parse(base);
   const std::optional<url::Url> parsed = url::Parse(address, baseUrl ? &*baseUrl : nullptr);
-  return parsed ? url::Serialize(*parsed) : std::string();
+  std::string absolute = parsed ? url::Serialize(*parsed) : std::string();
+  if (!each && address.size() + absolute.size() <= 1024) {
+    if (kept.size() >= 1024) kept.clear();
+    kept.emplace(address, absolute);
+  }
+  return absolute;
 }
 
 // The bytes of an image: those of a data: address, decoded, or what the loader gives for another; kept, so that a page loads a picture once.

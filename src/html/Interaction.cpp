@@ -161,6 +161,31 @@ void RefreshControls(dom::Document* document) {
   for (size_t left = dom::DirtyControlCount(); left > 0; --left) {
     dom::Element* element = dom::TakeDirtyControl(document);
     if (!element) break;
+    // A button's state is its type and whether it is disabled: worked out here as formMeta does it (a page of thousands of buttons called script for each, the
+    // most of the time of its first frame after its layout).
+    static const bool buttonsInScript = std::getenv("SOLAR_BUTTON_META_JS") != nullptr;
+    if (!buttonsInScript && !dom::InCommittedView() && element->IsHtml("button")) {
+      auto state = std::make_shared<dom::ControlState>();
+      state->kind = "button";
+      const dom::Attr* type = element->FindAttribute("", "type");
+      std::string t = type ? type->Value() : std::string();
+      for (char& c : t) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+      state->type = t == "button" || t == "reset" ? t : "submit";
+      // (Disabled: by its attribute, or by a disabled fieldset it is in, but not in that fieldset's first legend.)
+      bool disabled = element->FindAttribute("", "disabled") != nullptr;
+      for (dom::Node* up = element->parentNode; up && !disabled; up = up->parentNode) {
+        if (!up->IsElement() || !static_cast<dom::Element*>(up)->IsHtml("fieldset") || !static_cast<dom::Element*>(up)->FindAttribute("", "disabled")) continue;
+        dom::Node* legend = up->firstChild;
+        while (legend && !(legend->IsElement() && static_cast<dom::Element*>(legend)->IsHtml("legend"))) legend = legend->nextSibling;
+        bool inLegend = false;
+        for (dom::Node* n = element->parentNode; legend && n && n != up; n = n->parentNode) inLegend = inLegend || n == legend;
+        disabled = !inLegend;
+      }
+      state->disabled = disabled;
+      element->MakeRare().control = SharedControlState(std::move(state));
+      dom::MarkPending(element, dom::kPendingControl);
+      continue;
+    }
     Value arguments[] = {qe::FromObject(element)};
     const Value meta = CallHelper(document, "formMeta", arguments, 1);
     if (!qe::IsObject(meta)) {

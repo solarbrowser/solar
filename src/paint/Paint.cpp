@@ -21,6 +21,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "quanta/Embed.h"
@@ -521,6 +522,7 @@ struct Bounds {
 };
 
 struct PropsCache {
+  uint64_t treeSerial = 0;
   std::unordered_map<const Box*, Bounds> bounds;  // of the boxes that have something in them, worked out as they are first asked for
   PropsMap props;
   std::unordered_map<const Box*, KeptProps> kept;
@@ -561,6 +563,7 @@ class Painter {
   Painter(Quanta::Context& ctx, Tree& tree, double overscan) : ctx_(ctx), tree_(tree), overscan_(overscan) {
     if (!tree.paintCache || tree.paintCacheFor != tree.builtFor) {
       auto fresh = std::make_shared<PropsCache>();
+      fresh->treeSerial = tree.serial;
       std::shared_ptr<PropsCache>& last = LastPropsCache();
       before_ = std::move(last);
       last = fresh;
@@ -592,7 +595,12 @@ class Painter {
     // (The canvas is filled well past the document: a window made larger is drawn with this list until the page is laid out for it, and what the larger
     // window shows then has the page's own background, not a white the page never had.)
     const RectF canvasRect{0, 0, out.width + kCanvasRoom, out.height + kCanvasRoom};
-    if (!g_transparentCanvas.load()) Fill(canvasRect, css::UsedColorScheme(ctx_, html->element()) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
+    // (The scheme is the root element's: where it has no box of its own, display: contents, the first box is another's or no element's.)
+    dom::Element* schemeOf = html->element();
+    if (const dom::Node* top = tree_.root->node; top && top->IsDocument()) {
+      if (dom::Element* root = static_cast<const dom::Document*>(top)->DocumentElement()) schemeOf = root;
+    }
+    if (!g_transparentCanvas.load()) Fill(canvasRect, schemeOf && css::UsedColorScheme(ctx_, schemeOf) == "dark" ? Color{18, 18, 18, 255} : Color{255, 255, 255, 255});
     Color canvas = BackgroundOf(*html);
     const Box* body = nullptr;
     for (const auto& child : html->children) {
@@ -669,7 +677,7 @@ class Painter {
         JoinChildren(into, c, x, y, bx, by);
         continue;
       }
-      const Bounds under = BoundsOf(c);
+      const Bounds under = BoundsOf(c, false);
       Join(into, x + under.left, y + under.top, under.right - under.left, under.bottom - under.top);
       // (A block in an inline box is collected from the inline box's corner: either way of placing it is allowed for.)
       if (parent.kind == Box::Kind::Inline) Join(into, bx + c.x + under.left, by + c.y + under.top, under.right - under.left, under.bottom - under.top);
@@ -678,7 +686,9 @@ class Painter {
     }
   }
 
-  Bounds BoundsOf(const Box& box) {
+  // within: asked for as a part of the bounds of a box above it, which keeps them (a part is kept only where it is one of many, a card of a feed: the parts of each card were
+  // kept as well, and only those that are painted are asked for again, as boxes of their own).
+  Bounds BoundsOf(const Box& box, bool asked = true) {
     Bounds out{0, 0, F(box.width), F(box.height), false, false};
     NoteStyle(out, box);
     if (box.children.empty() && box.lines.empty()) return out;
@@ -686,19 +696,37 @@ class Painter {
       const auto found = cache_->bounds.find(&box);
       if (found != cache_->bounds.end()) return found->second;
     }
+    // (A box that layout left as it was, with nothing under it restyled or placed anew, is where it was painted the time before, and so is what is under it.)
+    if (const Bounds* kept = box.children.size() + box.lines.size() > 1 ? KeptBounds(box) : nullptr) {
+      cache_->bounds.emplace(&box, *kept);
+      return *kept;
+    }
     const size_t before = boundsWork_++;
     for (const Line& line : box.lines) {
       for (const LineItem& item : line.items) Join(out, item.rect.x, item.rect.y, item.rect.width, item.rect.height);
     }
     JoinChildren(out, box, 0, 0, 0, 0);
     // (Kept where working it out again is more than a few boxes' work: a page of thousands of cards keeps one for each card, not one for each box.)
-    if (box.children.size() + box.lines.size() > 1 && boundsWork_ - before > 4) cache_->bounds.emplace(&box, out);
+    if (box.children.size() + box.lines.size() > 1 && boundsWork_ - before > 4 && (asked || (box.parent && box.parent->children.size() >= 8))) cache_->bounds.emplace(&box, out);
     return out;
+  }
+
+  const Bounds* KeptBounds(const Box& box) {
+    static const bool off = std::getenv("SOLAR_NO_KEPT_BOUNDS") != nullptr;
+    if (off || !before_ || !tree_.paintFrom || before_->treeSerial != tree_.paintFrom) return nullptr;
+    // (The bounds are of the places and sizes of the boxes, and of what of their styles is not a color: a box only given other colors, a theme's, is where it was.)
+    static const bool strict = std::getenv("SOLAR_BOUNDS_STRICT") != nullptr;
+    if (!(strict ? tree_.KeptFromBefore(box) : tree_.GeometryKeptFromBefore(box))) return nullptr;
+    const auto found = before_->bounds.find(&box);
+    return found == before_->bounds.end() ? nullptr : &found->second;
   }
 
   // Whether nothing of a box whose border box's corner is at (x, y), or of anything under it, can be seen.
   bool Offscreen(const Box& box, double x, double y) {
     if (transformDepth_ != 1 || NoCull()) return false;
+    // (The bounds hold the border box: where that is in the window, so are they, and what is under the box need not be looked at for them.)
+    static const bool always = std::getenv("SOLAR_BOUNDS_ALWAYS") != nullptr;
+    if (!always && !Culled(x, y, box.width, box.height)) return false;
     const Bounds b = BoundsOf(box);
     return !b.unbounded && Culled(x + b.left, y + b.top, b.right - b.left, b.bottom - b.top);
   }
@@ -1432,9 +1460,11 @@ class Painter {
   void PaintFrameOf(const Box& box, const RectF& borderBox, const PaintProps& props) {
     if (!box.replaced || box.kind != Box::Kind::Block) return;
     dom::Element* element = box.element();
-    if (!element || !element->IsHtml("iframe") || !element->X().contentDocument) return;
+    if (!element || !element->IsHtml("iframe")) return;
+    const bool blank = !element->X().contentDocument && element->X().frameBlankPending;
+    if (!element->X().contentDocument && !blank) return;
     dom::Document* inner = element->X().contentDocument;
-    if (!inner->context || inner->frameElement != element) return;
+    if (inner && (!inner->context || inner->frameElement != element)) return;
     static int depth = 0;
     if (depth >= 4) return;
     layout::Edges insets;
@@ -1444,6 +1474,22 @@ class Painter {
     insets.left = box.border.left + box.padding.left;
     const RectF content{borderBox.x + F(insets.left), borderBox.y + F(insets.top), std::max(0.0f, borderBox.width - F(insets.Horizontal())), std::max(0.0f, borderBox.height - F(insets.Vertical()))};
     if (content.width <= 0 || content.height <= 0) return;
+    if (blank) {
+      // The initial about:blank document of a frame that is not made yet (see html::EnsureFrameDocument): what it would draw, its canvas, light (it has no style that
+      // could ask for dark), as far past its viewport as any canvas is filled.
+      if (g_transparentCanvas.load()) return;
+      PushClip clip;
+      clip.rect = Rounded(box, content, props, 1, &insets);
+      list_->items.push_back(clip);
+      PushTransform move;
+      move.matrix.m[12] = content.x;
+      move.matrix.m[13] = content.y;
+      list_->items.push_back(move);
+      Fill(RectF{0, 0, content.width + kCanvasRoom, content.height + kCanvasRoom}, Color{255, 255, 255, 255});
+      list_->items.push_back(PopTransform{});
+      list_->items.push_back(PopClip{});
+      return;
+    }
     ++depth;
     layout::Tree* frameTree = layout::UpdateLayout(*inner->context, inner);
     DisplayList frame;
@@ -1881,9 +1927,9 @@ class Painter {
     // The pen position of a processed byte: the advances of the glyphs before it.
     const auto penAt = [&](size_t processed) {
       double pen = 0;
-      for (const font::Glyph& g : piece.glyphs) {
-        if (piece.begin + g.cluster >= processed) break;
-        pen += g.advance * size;
+      for (size_t i = 0; i < piece.glyphs.size(); ++i) {
+        if (piece.begin + piece.ClusterAt(i) >= processed) break;
+        pen += piece.glyphs[i].advance * size;
       }
       return pen;
     };
@@ -1923,10 +1969,11 @@ class Painter {
         run.y = F(baseline);
         run.shadows = shadows;
         for (size_t i = stretch.begin; i < stretch.end; ++i) {
-          const font::Glyph& g = piece.glyphs[i];
-          run.glyphs.push_back(g.id);
-          run.offsets.push_back(F(pen + g.xOffset * size));
-          run.offsets.push_back(F(-g.yOffset * size));
+          const layout::PieceGlyph& g = piece.glyphs[i];
+          const layout::GlyphOffset offset = piece.OffsetAt(i);
+          run.glyphs.push_back(piece.IdAt(i));
+          run.offsets.push_back(F(pen + offset.x * size));
+          run.offsets.push_back(F(-offset.y * size));
           pen += g.advance * size;
         }
         list_->items.push_back(std::move(run));
@@ -1935,7 +1982,7 @@ class Painter {
     const Decoration decoration = DecorationOf(*box);
     if (decoration.underline || decoration.overline || decoration.lineThrough) {
       double width = 0;
-      for (const font::Glyph& g : piece.glyphs) width += g.advance * size;
+      for (const layout::PieceGlyph& g : piece.glyphs) width += g.advance * size;
       const double thickness = std::max(1.0, std::round(metrics.underlineThickness * size));
       const auto line = [&](double center) { Fill(RectF{F(x), F(center - thickness / 2), F(width), F(thickness)}, decoration.color); };
       if (decoration.underline) line(baseline - metrics.underlinePosition * size);
@@ -2550,14 +2597,14 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
   // The boundary between the glyphs nearest to the point (the end of the piece included).
   size_t at = piece.begin;
   double pen = 0, bestDistance = std::fabs(want);
-  for (const font::Glyph& g : piece.glyphs) {
+  for (const layout::PieceGlyph& g : piece.glyphs) {
     pen += g.advance * size;
     if (std::fabs(want - pen) < bestDistance) {
       bestDistance = std::fabs(want - pen);
       at = piece.end;
       // (The boundary after this glyph is where the next one's cluster begins.)
       const size_t index = static_cast<size_t>(&g - piece.glyphs.data());
-      if (index + 1 < piece.glyphs.size()) at = piece.begin + piece.glyphs[index + 1].cluster;
+      if (index + 1 < piece.glyphs.size()) at = piece.begin + piece.ClusterAt(index + 1);
     }
   }
   // The processed byte back to the node's data, and that to UTF-16 units.

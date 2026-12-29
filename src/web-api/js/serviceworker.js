@@ -14,9 +14,18 @@
   const tellControlled = globalThis.__solarSwControlled, resourceDone = globalThis.__solarSwResourceDone;
   const isNested = globalThis.__solarNested;
   const mark = globalThis.__solarSwMark, adopt = globalThis.__solarSwAdopt, attach = globalThis.__solarWorkerAttach;
-  const pushManager = globalThis.__solarPushManager;
+  // (push.js, which a window runs when it is first used, leaves what makes a registration's pushManager at __solarPushManager: asked for when one is first wanted.)
+  let pushManager;
+  const pushManagerOf = () => {
+    if (pushManager === undefined) {
+      void globalThis.PushManager;
+      pushManager = globalThis.__solarPushManager || null;
+      delete globalThis.__solarPushManager;
+    }
+    return pushManager;
+  };
   delete globalThis.__solarKvRead; delete globalThis.__solarKvWrite; delete globalThis.__solarSwControlled; delete globalThis.__solarSwResourceDone;
-  delete globalThis.__solarNested; delete globalThis.__solarSwMark; delete globalThis.__solarSwAdopt; delete globalThis.__solarWorkerAttach; delete globalThis.__solarPushManager;
+  delete globalThis.__solarNested; delete globalThis.__solarSwMark; delete globalThis.__solarSwAdopt; delete globalThis.__solarWorkerAttach;
   if (typeof create !== "function" || typeof MessageChannel !== "function" || typeof document === "undefined" || typeof fetch !== "function") return;
   const nativeFetch = globalThis.fetch;
   const secure = typeof isSecureContext === "boolean" ? isSecureContext : true;
@@ -311,7 +320,7 @@
         unregister: (tag) => rpc(this.#r, "periodicSync.unregister", [String(tag)]), getTags: () => rpc(this.#r, "periodicSync.getTags", []),
       });
     }
-    get pushManager() { return this.#r.push || (this.#r.push = pushManager ? pushManager(this.#r.scope, () => !!this.#r.active) : undefined); }
+    get pushManager() { return this.#r.push || (this.#r.push = pushManagerOf() ? pushManagerOf()(this.#r.scope, () => !!this.#r.active) : undefined); }
     update() { return updateRecord(this.#r).then(() => this); }
     unregister() { return Promise.resolve(unregisterRecord(this.#r)); }
     showNotification(title, options) { return rpc(this.#r, "notifications.show", [String(title), options ? JSON.parse(JSON.stringify(options)) : {}]).then(() => undefined); }

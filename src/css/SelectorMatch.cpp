@@ -10,6 +10,7 @@
 
 #include "solar/css/Selectors.h"
 #include "solar/dom/MediaHook.h"
+#include "solar/style/Selector.h"
 
 namespace solar::css {
 
@@ -93,6 +94,15 @@ const Element* NextElement(const Element* element) {
 bool IsSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'; }
 
 bool HasClass(const Element* element, const std::string& name, bool quirks) {
+  if (!quirks) {
+    // (The element's classes, as style keeps them for it, split once: the attribute was split again for each class asked of it, inside :is(), :where() and :not().)
+    const style::ElementAtoms& atoms = style::AtomsOf(element);
+    const std::string_view classes = atoms.Classes();
+    for (const style::ElementAtoms::Class& c : atoms.List()) {
+      if (c.length == name.size() && classes.compare(c.start, c.length, name) == 0) return true;
+    }
+    return false;
+  }
   const dom::Attr* attribute = element->FindAttributeNamed(NoNamespace(), ClassName());
   if (!attribute) return false;
   const std::string& value = attribute->Value();
