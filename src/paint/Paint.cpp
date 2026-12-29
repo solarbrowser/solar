@@ -724,6 +724,9 @@ class Painter {
   // Whether nothing of a box whose border box's corner is at (x, y), or of anything under it, can be seen.
   bool Offscreen(const Box& box, double x, double y) {
     if (transformDepth_ != 1 || NoCull()) return false;
+    // (The bounds hold the border box: where that is in the window, so are they, and what is under the box need not be looked at for them.)
+    static const bool always = std::getenv("SOLAR_BOUNDS_ALWAYS") != nullptr;
+    if (!always && !Culled(x, y, box.width, box.height)) return false;
     const Bounds b = BoundsOf(box);
     return !b.unbounded && Culled(x + b.left, y + b.top, b.right - b.left, b.bottom - b.top);
   }

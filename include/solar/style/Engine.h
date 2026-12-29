@@ -137,6 +137,7 @@ class Engine {
 
  private:
   uint64_t Ensure(dom::Element* element);
+  [[gnu::noinline]] uint64_t EnsureAgain(dom::Element* element);
   // The element's style came out another: it and those above it say so.
   void Changed(dom::Element* element, ElementStyleSlot& slot);
   // What comes from outside the document, asked for once after each change.

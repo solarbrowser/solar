@@ -731,8 +731,13 @@ const std::vector<uint32_t>& Engine::KeysOf(const dom::Element* element, std::ve
 
 // Brings the element's slot up to date, those above it first; the latest of the stamps that reach what is under it.
 uint64_t Engine::Ensure(dom::Element* element) {
-  // (What was found good since the last change of anything is good, and so are those above it.)
+  // (What was found good since the last change of anything is good, and so are those above it. Most calls end here: the rest is a function of its own, whose
+  // large frame they then do not set up.)
   if (const ElementStyleSlot* known = SlotOf(element); known && known->checked == clock_) return known->reaches;
+  return EnsureAgain(element);
+}
+
+uint64_t Engine::EnsureAgain(dom::Element* element) {
   dom::Element* up = Above(element);
   const uint64_t reached = std::max(all_, up ? Ensure(up) : 0);
   AtomsOf(element);
