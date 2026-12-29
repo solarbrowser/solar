@@ -24,6 +24,7 @@
 import json, re, sys, os
 
 EAGER = {
+    "canvas.js": "it puts getContext on HTMLCanvasElement where the program can draw, which the audit (in the test runner, with no drawing) does not see",
     "storage.js": "zz-element-extras.js adds to TaskPriorityChangeEvent, which it defines",
     "texttrack.js": "it wraps appendChild, insertBefore and replaceChild of every node, so the first of them would run it",
     "cookies.js": "it only changes document.cookie, which most pages read",
