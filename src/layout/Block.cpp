@@ -930,12 +930,19 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   const bool eligible = !disabled && MemoEligible(box);
   const bool establishes = eligible && Establishes(box);
   const bool floatsEmpty = !lc.bfc || lc.bfc->floats.empty();
+  // Floats that all end above where the box begins are nothing to its layout (no line of it is beside one, nothing in it is cleared past one): it is laid out as if
+  // there were none, and kept or given back as such. A page with a float at its top (a sidebar, the picture at the head of an article) laid out every block after it
+  // again at each change of the page: an article of 300 000 px, 53 ms for a class on its body. (Where it really goes is checked against where it was thought to go by
+  // the box it is in: that it was laid out so counts as looking at the floats, and a box that goes higher is laid out again there.)
+  static const bool noFloatsAbove = std::getenv("SOLAR_NO_FLOATS_ABOVE") != nullptr;
+  const bool floatsAbove = !floatsEmpty && !noFloatsAbove && eligible && !establishes && !box.inlineLevel && !box.style->IsFloating() && lc.bfc->lowest <= lc.boxY - 0.01;
+  const size_t floatsAtStart = lc.bfc ? lc.bfc->floats.size() : 0;
   int hit = -1;
   if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) {
     box.memoStrict = true;
     if (dom::Document* document = box.node->nodeDocument) document->layoutStrictRecent |= 1;  // (let go of at the next layout: see UpdateLayout)
   }  // (it was left unsettled before, as another box of the element)
-  if (eligible && (floatsEmpty || establishes)) {
+  if (eligible && (floatsEmpty || establishes || floatsAbove)) {
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
     else if (box.memoDesc >= 0 && !box.memoStrict && !lc.tree.strictMemo && CbWidthFree(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) {
       hit = box.memoDesc;
@@ -958,6 +965,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     }
     box.SetSticky(0, 0);
     box.hitSerial = static_cast<uint32_t>(lc.tree.serial);
+    if (floatsAbove) ++lc.floatEvents;
     // (What a layout takes from the context for the box laid out is used up.)
     lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
     lc.keepOwnFrame = false;
@@ -973,7 +981,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     key.viewportWidth = lc.viewportWidth; key.viewportHeight = lc.viewportHeight; key.shrinkToFit = shrinkToFit; key.keepOwnFrame = lc.keepOwnFrame; key.keepScrollbars = lc.tree.keepScrollbars && SubtreeHasAutoOverflow(box);
     LayoutBlockLevelDetecting(lc, box, cbWidth, cbHeight, shrinkToFit);
     box.memoInconsistent = false;  // (laid out as asked: what is under it is as it is now)
-    if (eligible && ((floatsEmpty && lc.floatEvents == events) || establishes)) {
+    if (eligible && ((floatsEmpty && lc.floatEvents == events) || establishes || (floatsAbove && lc.bfc->floats.size() == floatsAtStart))) {
       // The way it was laid out before this one stays, in the other slot; the one the contents were left in is the one that is not written over.
       int slot = 0;
       if (box.memoDesc >= 0) slot = (box.memoDesc + 1) % Box::kMemoSlots;
