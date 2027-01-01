@@ -1917,7 +1917,10 @@ class Builder {
     if ((style->IsOutOfFlow() || style->IsFloating()) && !style->IsBlockLevel()) {
       box->style = Derived(style, kOutOfFlow, OutOfFlowDisplay);
     }
-    if (listValue != 0) box->W().listValue = listValue;  // (most boxes have no counter: no rare block for them)
+    // (Only a list item's marker reads it. The counter is in scope for whatever comes after an item, and all that a page had after its first list had a rare block of 264 bytes for it:
+    // 23,000 boxes of a page like an encyclopedia's article, 6 MB.)
+    static const bool everyBox = std::getenv("SOLAR_LIST_VALUE_EVERY_BOX") != nullptr;
+    if (listValue != 0 && (everyBox || box->style->display == Display::ListItem)) box->W().listValue = listValue;
     const BoxStyle& s = *box->style;
     box->inlineLevel = !s.IsBlockLevel() && !s.IsOutOfFlow() && !s.IsFloating() &&
                        (s.display == Display::Inline || s.display == Display::InlineBlock || s.display == Display::InlineFlex || s.display == Display::InlineGrid ||
