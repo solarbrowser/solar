@@ -2350,6 +2350,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   Clock::time_point lastFrameEnd = Clock::now();
   double lastFrameMs = 0;  // what the last frame cost, to pace the ones that animations alone ask for
   bool collectedIdle = false;  // what the allocator had free was given back since the last frame
+  uint64_t trimmedHidden = 0;  // the last time the tab was not shown that what can be made again was let go of for (Shared::hiddenSerial)
   const bool timing = std::getenv("SOLAR_GUI_TIMES") != nullptr;
 
   // A link: the address it has, against the page's (the nearest one at or above `from`).
@@ -3175,6 +3176,21 @@ int PageMain(Shared& shared, int argc, char** argv) {
     if (!dirty && !collectedIdle && Clock::now() - lastFrameEnd > std::chrono::seconds(1)) {
       collectedIdle = true;
       mi_collect(true);
+    }
+    // (A tab that has not been shown for half a minute gives back what it can make again when it is: the pictures decoded and drawn into, on the GPU and here, what
+    // was fetched and compiled for pages to come, and what the collector and the allocator can free. What the page is (its document, its scripts, what was typed
+    // in it, where it is scrolled to, what it plays) is not touched. SOLAR_KEEP_HIDDEN_MEMORY=1: nothing is.)
+    if (static const bool keepHidden = std::getenv("SOLAR_KEEP_HIDDEN_MEMORY") != nullptr; !keepHidden && shared.hidden.load() && trimmedHidden != shared.hiddenSerial.load()) {
+      const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      static const int64_t afterMs = std::getenv("SOLAR_HIDDEN_TRIM_MS") ? std::atoll(std::getenv("SOLAR_HIDDEN_TRIM_MS")) : 30'000;
+      if (nowMs - shared.hiddenSinceMs.load() >= afterMs) {
+        trimmedHidden = shared.hiddenSerial.load();
+        shared.Post({UiCommand::Kind::Trim});
+        browser.TrimResources(0);
+        isolate->CollectGarbage();
+        mi_collect(true);
+        if (std::getenv("SOLAR_GUI_TIMES")) std::fprintf(stderr, "page: not shown for %lld ms: what can be made again was let go of\n", static_cast<long long>(nowMs - shared.hiddenSinceMs.load()));
+      }
     }
     bool any = shared.WaitEvent(incoming, std::chrono::milliseconds(dirty ? 0 : 8));
     while (any) {

@@ -248,6 +248,18 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
         ReportMemory(raster);
         break;
       }
+      case gpu::ToGpu::Trim: {
+        if (descriptor >= 0) ::close(descriptor);
+        // (A tab that is not shown: its pictures, decoded at the sizes they were drawn at, and their textures go; they are made again when it is drawn.)
+        paint::gl::RunOnGlThread([&] {
+          {
+            GpuRaster::Scope scope(raster);
+            painter->Forget();
+          }
+          raster.DropReleased();
+        });
+        break;
+      }
       default:
         if (descriptor >= 0) ::close(descriptor);
         break;
