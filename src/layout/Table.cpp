@@ -355,10 +355,13 @@ void LayoutTable(LayoutContext& lc, Box& table, double contentWidth, double heig
   double minSum = 0, maxSum = 0;
   {
     double mn, mx;
-    // (the cells' content sizes are cached on their boxes)
+    // (the cells' content sizes are cached on their boxes, and kept from one layout to the next as a block's are (see LayoutBlockLevelOnce): a cell under which
+    // nothing changed has the sizes it had. Measuring every cell again was most of the layout of a table of 5000 rows after one of them changed its background: 100 ms.)
+    static const bool noKeptCellSizes = std::getenv("SOLAR_NO_KEPT_CELL_SIZES") != nullptr || std::getenv("SOLAR_NO_KEPT_SIZES") != nullptr;
     for (Cell& cell : model.cells) {
       Box& b = *cell.box;
-      b.minContent = b.maxContent = -1;
+      if (noKeptCellSizes || (b.FeaturesBelow() & (Box::kScroller | Box::kVertical | Box::kIframe)) || b.replaced || b.formControl || b.style->containSizeInline || b.R().firstLineStyle)
+        b.minContent = b.maxContent = -1;
       ComputeContentSizes(lc, b);
       const double extras = PaddingBorderH(b);
       cell.minWidth = b.minContent + extras;
