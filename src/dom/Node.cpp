@@ -107,6 +107,7 @@ void Document::Visit(Quanta::Visitor& visitor) {
   visitor.Mark(styleFlush);
   visitor.Mark(animationWake);
   for (const DrawAnimated& entry : drawAnimated) visitor.Mark(entry.element);
+  for (Element* element : styleWatchedChanged) visitor.Mark(element);
   visitor.Mark(contentVisibilityWake);
   visitor.Mark(frameElement);
 }
@@ -1175,12 +1176,14 @@ namespace {
 
 bool g_moving = false;
 uint64_t g_moveCount = 0;
+uint64_t g_removals = 0;
 TreeHooks g_hooks;
 
 // "remove" of the standard: the observers of a subtree are left with the node, and (unless suppressed) told.
 void RemoveImpl(Node* node, bool suppress) {
   Node* parent = node->parentNode;
   if (!parent) return;
+  ++g_removals;
   Node* oldPrevious = node->previousSibling;
   Node* oldNext = node->nextSibling;
   const bool observed = HasMutationObservers();
@@ -1247,6 +1250,8 @@ void InsertImpl(Node* node, Node* parent, Node* child, bool suppress) {
 }
 
 }  // namespace
+
+uint64_t RemovalCount() { return g_removals; }
 
 void SetTreeHooks(const TreeHooks& hooks) { g_hooks = hooks; }
 

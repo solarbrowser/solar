@@ -43,6 +43,8 @@ StyleReuse StyleReuseFor(dom::Document* document);
 uint64_t StyleEpochOf(dom::Element* element);
 // The same, for an element known to be in a document's tree (shadow trees included): a walk down from the document does not ask each element to look up to the top.
 uint64_t StyleEpochOfConnected(dom::Element* element);
+// The style of the element is watched by the animation engine from now on (style::Engine::Watch), where it is the engine's.
+void WatchStyle(dom::Element* element);
 // Whether its computed display is none, for such an element, where that is the engine's style as it is (nullopt: ask ComputedValue).
 std::optional<bool> DisplayNoneOfConnected(dom::Element* element);
 // The computed values of these longhands of such an element itself (no pseudo-element), as ComputedValue gives them, read from one look at the engine's style where that is

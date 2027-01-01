@@ -44,6 +44,9 @@ struct ElementStyleSlot {
   bool uncommitted = false;  // stamped since the last commit, and on the engine's list of those
   bool inSizeContainer = false;  // it, or one above it in the flat tree, is a size container
   bool always = false;   // a rule asked something that changes without a word (a container's size)
+  // The animation engine keeps what the element's transitions change from: a change of its style is put on the document's list of them (Document::styleWatchedChanged),
+  // once until the list is taken (see Engine::Watch).
+  bool watched = false, watchQueued = false;
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
   uint64_t epoch = 0;  // another number each time the element was matched or its style made again: what was made from the style is good while it is the same
@@ -112,6 +115,10 @@ class Engine {
     if (--batch_ == 0) batchChecked_ = false;
   }
   uint64_t EpochOf(dom::Element* element);
+  // The element's style is watched from now on: each time it is made again, the element is put on its document's list (Document::styleWatchedChanged), which
+  // TakeWatched empties. (The transitions of script looked at the epoch of every element they had seen at each flush: eight thousand cells of a page of code, at every hover.)
+  void Watch(dom::Element* element);
+  static void TakeWatched(dom::Document* document, std::vector<dom::Element*>& out);
   // The number the style of the element has without what animations give: another only when the declared style, what it comes from outside, or what it inherits is.
   uint64_t StillEpochOf(dom::Element* element);
   // Told, for each element (and its pseudo-element, named; "" for the element itself) whose style without animations came out another: the first style counts. Null: nobody is told.

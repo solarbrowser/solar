@@ -949,6 +949,11 @@ const std::shared_ptr<const ComputedStyle>& Engine::StyleOf(dom::Element* elemen
 
 void Engine::Changed(dom::Element* element, ElementStyleSlot& slot) {
   slot.epoch = ++epochs_;
+  if (slot.watched && !slot.watchQueued && element->nodeDocument) {
+    slot.watchQueued = true;
+    element->nodeDocument->styleWatchedChanged.push_back(element);
+    element->nodeDocument->NoteWrite();
+  }
   // (What the root and the body say of their scrollbars is part of what comes from outside: the room they take is not for lengths in viewport units.)
   if (!Above(element) || element->IsHtml("body")) outsideStale_ = true;
   // (As a change of the tree under them tells those above: layout goes down to it without making them again. It may be asking from a committed view, which is told too.)
@@ -1001,6 +1006,20 @@ uint64_t Engine::StillEpochOf(dom::Element* element) {
 }
 
 // The number layout keeps what it made of the element by: another when its style is.
+void Engine::Watch(dom::Element* element) {
+  StyleOf(element);
+  if (ElementStyleSlot* slot = SlotOf(element)) slot->watched = true;
+}
+
+void Engine::TakeWatched(dom::Document* document, std::vector<dom::Element*>& out) {
+  if (!document) return;
+  out.swap(document->styleWatchedChanged);
+  document->styleWatchedChanged.clear();
+  for (dom::Element* element : out) {
+    if (element->styleAtoms && element->styleAtoms->style) element->styleAtoms->style->watchQueued = false;
+  }
+}
+
 uint64_t Engine::EpochOf(dom::Element* element) {
   if (element->nodeDocument) {
     if (dom::Element* root = element->nodeDocument->DocumentElement()) Recalc(root);

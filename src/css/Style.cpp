@@ -5557,6 +5557,10 @@ uint64_t StyleEpochOf(dom::Element* element) {
   return EntryOf(element).epoch;
 }
 
+void WatchStyle(dom::Element* element) {
+  if (NewEngine() && InDocumentTree(element)) DocumentEngine(element).Watch(element);
+}
+
 uint64_t StyleEpochOfConnected(dom::Element* element) {
   if (NewEngine()) return DocumentEngine(element).EpochOf(element);
   return StyleEpochOf(element);

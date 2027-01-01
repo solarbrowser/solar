@@ -19,6 +19,7 @@
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/style/Computed.h"
+#include "solar/style/Engine.h"
 #include "solar/style/RuleSet.h"
 
 namespace solar::css {
@@ -1008,6 +1009,8 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
         bool kept = false;
         if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
           FirstSeenList().push_back({element, fullEpoch, kept});
+          // (Script notes it as seen: a change of its style is told from now on, and script does not look at every element it has seen at each flush.)
+          WatchStyle(element);
         } else {
           qe::ArrayPush(ctx, out, qe::FromObject(element));
           qe::ArrayPush(ctx, out, qe::FromInt32(mask));
@@ -1059,6 +1062,25 @@ Value Epoch(Context&, Value, qe::Args args, Value) {
   NoStyleFlush noFlush;
   return qe::FromNumber(element ? static_cast<double>(StyleEpochOf(element)) : 0);
 }
+
+// __solarAnimWatch(element): the style of the element is watched (see style::Engine::Watch); __solarAnimWatched(): the elements watched whose style was made again since
+// the last time it was asked, and __solarAnimRemovals(): the count of nodes taken out of their parents, which is another when an element may have gone.
+Value WatchNative(Context&, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) {
+    NoStyleFlush noFlush;
+    WatchStyle(element);
+  }
+  return qe::Undefined();
+}
+Value WatchedNative(Context& ctx, Value, qe::Args, Value) {
+  Value out = qe::NewArray(ctx);
+  std::vector<dom::Element*> changed;
+  style::Engine::TakeWatched(dom::AssociatedDocument(ctx), changed);
+  for (dom::Element* element : changed) qe::ArrayPush(ctx, out, qe::FromObject(element));
+  return out;
+}
+Value RemovalsNative(Context&, Value, qe::Args, Value) { return qe::FromNumber(static_cast<double>(dom::RemovalCount())); }
 
 // __solarAnimPseudoPossible(): whether the style sheets have a rule for ::before, ::after or ::marker.
 Value PseudoPossible(Context& ctx, Value, qe::Args, Value) { return qe::FromBool(AuthorSheetsHavePseudoElements(dom::AssociatedDocument(ctx))); }
@@ -1130,6 +1152,12 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimCandidates", Candidates, 1);
   qe::DefineGlobalFunction(ctx, "__solarAnimFirstSeen", FirstSeenNative, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimEpoch", Epoch, 1);
+  static const bool noWatch = std::getenv("SOLAR_ANIM_NO_WATCH") != nullptr;
+  if (!noWatch) {
+    qe::DefineGlobalFunction(ctx, "__solarAnimWatch", WatchNative, 1);
+    qe::DefineGlobalFunction(ctx, "__solarAnimWatched", WatchedNative, 0);
+    qe::DefineGlobalFunction(ctx, "__solarAnimRemovals", RemovalsNative, 0);
+  }
   qe::DefineGlobalFunction(ctx, "__solarAnimPseudoPossible", PseudoPossible, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimLastRead", LastRead, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimStarting", Starting, 3);

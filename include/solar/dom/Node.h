@@ -691,6 +691,7 @@ struct Document : Node {
     std::string pseudo;  // empty: the element's own boxes; "before", "after": those of the pseudo-element
   };
   std::vector<DrawAnimated> drawAnimated;  // elements (and pseudo-elements) whose animation only changed how they are drawn since layout last looked (see css::SetAnimatedValues)
+  std::vector<Element*> styleWatchedChanged;  // the elements whose style the animation engine watches that had it made again since it last looked (see style::Engine::Watch)
   // The function that asks for a frame to send the contentvisibilityautostatechange events in.
   Quanta::Object* contentVisibilityWake = nullptr;
   // For an about: document whose iframe is gone: the address it was resolving against, which is the origin it keeps.
@@ -803,6 +804,8 @@ size_t LiveNodes();
 size_t LiveDocuments();
 // The same, but for the changes of what is in a document: what happens to a node that is not in one does not change it.
 uint64_t DocumentVersion();
+// How many times a node was taken out of its parent: what the animation engine looks for elements gone by, only when it is another.
+uint64_t RemovalCount();
 // The same, but not for a change of the text of a node that stays text: what style and animations look at (the elements, their attributes) is as it was.
 uint64_t StructureVersion();
 // Which elements have a style sheet (a style or link element that has one made): a number that changes when an element gets one or loses one.
