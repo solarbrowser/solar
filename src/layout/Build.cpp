@@ -1783,6 +1783,15 @@ class Builder {
     ApplyCounters(*style, style->display == Display::ListItem, nullptr);
     std::string text;
     if (!ContentText(*style, element, text)) return;
+    // (What the content said is in the text made of it, which is all that reads it: the box keeps a style that says the same of everything else and nothing of the
+    // content, one for all such boxes. The line numbers of a code view, `::before { content: attr(data-line-number) }`, were a style of 1.4 KB for each line, and
+    // another for the text in it: 14 MB for 5000 lines.)
+    static const bool keepContent = std::getenv("SOLAR_KEEP_PSEUDO_CONTENT") != nullptr;
+    if (!keepContent && style->content != "\"\"") {
+      auto plain = std::make_shared<BoxStyle>(*style);
+      plain->content = "\"\"";
+      style = Interned(std::move(plain));
+    }
     auto box = std::make_unique<Box>();
     box->kind = style->display == Display::Inline ? Box::Kind::Inline : Box::Kind::Block;
     box->inlineLevel = style->display == Display::Inline || style->display == Display::InlineBlock;
