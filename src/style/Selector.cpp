@@ -108,14 +108,14 @@ const ElementAtoms& AtomsOf(const dom::Element* element) {
   return atoms;
 }
 
-bool PureSelector(const css::ComplexSelector& selector) {
+bool PureSelector(const css::ComplexSelector& selector, bool pointerAndFocus) {
   for (const css::Combinator combinator : selector.combinators) {
     if (combinator != css::Combinator::Descendant && combinator != css::Combinator::Child) return false;
   }
-  const auto pureList = [](const std::shared_ptr<std::vector<css::ComplexSelector>>& list) {
+  const auto pureList = [pointerAndFocus](const std::shared_ptr<std::vector<css::ComplexSelector>>& list) {
     if (!list) return false;
     for (const css::ComplexSelector& each : *list) {
-      if (each.relative || !PureSelector(each)) return false;
+      if (each.relative || !PureSelector(each, pointerAndFocus)) return false;
     }
     return true;
   };
@@ -135,6 +135,11 @@ bool PureSelector(const css::ComplexSelector& selector) {
         case SimpleSelector::Kind::Nesting:
           if (!pureList(simple.list)) return false;
           break;
+        case SimpleSelector::Kind::Pseudo:
+          if (pointerAndFocus && (simple.pseudo == css::PseudoClass::Hover || simple.pseudo == css::PseudoClass::Active || simple.pseudo == css::PseudoClass::Focus ||
+                                  simple.pseudo == css::PseudoClass::FocusVisible || simple.pseudo == css::PseudoClass::FocusWithin))
+            break;
+          return false;
         default:
           return false;
       }
@@ -143,7 +148,7 @@ bool PureSelector(const css::ComplexSelector& selector) {
   return true;
 }
 
-CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector), pure_(PureSelector(selector)) {
+CompiledSelector::CompiledSelector(const css::ComplexSelector& selector) : source_(&selector), pure_(PureSelector(selector)), pointerPure_(pure_ || PureSelector(selector, true)) {
   for (const css::CompoundSelector& compound : selector.compounds) {
     const auto begin = static_cast<uint16_t>(tests_.size());
     for (const SimpleSelector& simple : compound.simples) {

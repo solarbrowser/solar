@@ -450,6 +450,45 @@ const Engine::Identity* Engine::IdentityIn(const dom::Element* element, const Ru
   return found;
 }
 
+const dom::Element* Engine::PointerAnchor(const dom::Element* element, bool& self) {
+  const dom::Document* document = element->nodeDocument;
+  PointerPaths& paths = pointerPaths_;
+  const void* hover = document ? document->HoverInView() : nullptr;
+  const void* pressed = document ? document->PressedInView() : nullptr;
+  const void* focused = document ? document->FocusedInView() : nullptr;
+  const uint64_t structure = dom::StructureVersion(), removals = dom::RemovalCount();
+  const bool view = dom::InCommittedView();
+  if (paths.serial == 0 || paths.hover != hover || paths.pressed != pressed || paths.focused != focused || paths.structure != structure || paths.removals != removals || paths.view != view) {
+    paths.hover = hover;
+    paths.pressed = pressed;
+    paths.focused = focused;
+    paths.structure = structure;
+    paths.removals = removals;
+    paths.view = view;
+    ++paths.serial;
+    paths.nodes.clear();
+    // (As :hover and :active go up from what is pointed at, and :focus-within from what has the focus: out of a shadow tree to its host.)
+    for (const void* start : {hover, pressed, focused}) {
+      for (const dom::Node* node = static_cast<const dom::Node*>(start); node;) {
+        paths.nodes.push_back(node);
+        const dom::Node* up = dom::ParentOf(node);
+        if (up && up->IsFragment() && static_cast<const dom::DocumentFragment*>(up)->isShadowRoot) up = static_cast<const dom::DocumentFragment*>(up)->host;
+        node = up;
+      }
+    }
+    std::sort(paths.nodes.begin(), paths.nodes.end());
+  }
+  self = false;
+  if (paths.nodes.empty()) return nullptr;
+  for (const dom::Node* node = element; node && node->IsElement(); node = dom::ParentOf(node)) {
+    if (std::binary_search(paths.nodes.begin(), paths.nodes.end(), static_cast<const void*>(node))) {
+      self = node == element;
+      return static_cast<const dom::Element*>(node);
+    }
+  }
+  return nullptr;
+}
+
 void Engine::SharingFresh() {
   Outside();
   const bool view = dom::InCommittedView();
@@ -498,7 +537,19 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
       const SharedMatch& kept = it->second;
       if (kept.identity != identity || kept.parent != parent || kept.rules != documentSet) continue;
       bool same = true;
+      // (Those pure but for the pointer and the focus answer as they did when the same of the elements above is the first on their paths: on a code view of
+      // 4000 lines, a dozen :hover and :focus-within selectors asked again of each of 30,000 elements alike were half of the time of its style.)
+      static const bool askAll = std::getenv("SOLAR_SHARE_ASK_POINTER") != nullptr;
+      int anchored = -1;  // (not worked out yet)
       for (const auto& [selector, yes] : kept.impure) {
+        if (!askAll && !kept.anchorSelf && documentSet->SelectorPointerPure(selector)) {
+          if (anchored < 0) {
+            bool self = false;
+            const dom::Element* anchor = PointerAnchor(element, self);
+            anchored = !self && anchor == kept.anchor && pointerPaths_.serial == kept.anchorSerial;
+          }
+          if (anchored) continue;
+        }
         if (documentSet->SelectorMatches(selector, element, matching) != yes) {
           same = false;
           break;
@@ -622,6 +673,8 @@ std::shared_ptr<const ComputedStyle> Engine::Match(dom::Element* element, const 
       documentSet == Rules(element->nodeDocument, false)) {
     notes.impure.shrink_to_fit();
     SharedMatch kept{identity, std::move(parent), made, documentSet, std::move(notes.impure), {}};
+    kept.anchor = PointerAnchor(element, kept.anchorSelf);
+    kept.anchorSerial = pointerPaths_.serial;
     sources_.agentState(element, kept.agent);
     size_t same = 0;
     const auto range = sharing_.equal_range(sharingKey);

@@ -75,7 +75,7 @@ struct Test {
 };
 
 // See CompiledSelector::Pure.
-bool PureSelector(const css::ComplexSelector& selector);
+bool PureSelector(const css::ComplexSelector& selector, bool pointerAndFocus = false);
 
 class CompiledSelector {
  public:
@@ -86,6 +86,9 @@ class CompiledSelector {
   // Whether what it answers for an element is settled by the names and attributes of the element and of those above it alone (no state, no siblings, no
   // pseudo-class): two elements that are alike in those get the same answer from it.
   bool Pure() const { return pure_; }
+  // Pure but for :hover, :active, :focus, :focus-visible and :focus-within: settled too by which of the element and those above it the pointer is over or pressed on,
+  // or the focus is in or on.
+  bool PointerPure() const { return pointerPure_; }
   bool CanMatch(const AncestorFilter& above) const {
     for (const uint32_t hash : needed_) {
       if (!hash) return true;
@@ -104,6 +107,7 @@ class CompiledSelector {
   std::vector<Compound> compounds_;
   bool endsInPseudoElement_ = false;
   bool pure_ = false;
+  bool pointerPure_ = false;
   uint32_t needed_[4] = {};  // of the elements above, the first that are 0 ends them
 };
 

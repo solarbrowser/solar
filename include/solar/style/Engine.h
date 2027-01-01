@@ -259,7 +259,24 @@ class Engine {
     const RuleSet* rules;
     std::vector<std::pair<uint32_t, bool>> impure;
     std::vector<uint8_t> agent;
+    // Of the element and those above it, the first the pointer is over or pressed on or the focus is in (null for none), when the paths of the pointer and
+    // the focus were those numbered `anchorSerial`: an element alike with the same one gets the same answers from the selectors that are pure but for those.
+    const dom::Element* anchor = nullptr;
+    uint64_t anchorSerial = 0;
+    bool anchorSelf = true;  // the element itself was on one of the paths (nothing is taken from it)
   };
+  // The elements on the paths of the pointer (hovered, pressed) and of the focus, worked out again when those or the tree change, numbered.
+  struct PointerPaths {
+    const void* hover = nullptr;
+    const void* pressed = nullptr;
+    const void* focused = nullptr;
+    uint64_t structure = 0, removals = 0;
+    bool view = false;
+    uint64_t serial = 0;
+    std::vector<const void*> nodes;  // sorted
+  } pointerPaths_;
+  // The anchor of `element` (see SharedMatch::anchor), and whether it is the element itself.
+  const dom::Element* PointerAnchor(const dom::Element* element, bool& self);
   const Identity* IdentityOf(const dom::Element* element);
   const Identity* IdentityIn(const dom::Element* element, const RuleSet* rules, bool byClock);
   void SharingFresh();
