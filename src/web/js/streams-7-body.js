@@ -18,7 +18,7 @@ const bodyFilled = global.__solarBodyFilled;
 const bodyFailed = global.__solarBodyFailed;
 const blobChunk = global.__solarBlobChunk;
 const registerBody = global.__solarRegisterBody;
-for (const name of ['__solarBodyState', '__solarBodyTake', '__solarBodyError', '__solarBodyWatch', '__solarBodyFilled', '__solarBodyFailed', '__solarBlobChunk', '__solarRegisterBody']) {
+for (const name of ['__solarBodyState', '__solarBodyTake', '__solarBodyError', '__solarBodyWatch', '__solarBodyFilled', '__solarBodyFailed', '__solarBlobChunk', '__solarRegisterBody', '__solarSetStreamsLoader']) {
   delete global[name];
 }
 

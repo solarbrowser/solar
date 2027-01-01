@@ -12,6 +12,7 @@
 #include "solar/url/Parser.h"
 #include "solar/dom/CustomElements.h"
 #include "solar/net/UserAgent.h"
+#include "solar/web/FetchBindings.h"
 #include "solar/web/FetchBindingsInternal.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/web/BuiltinScripts.h"
@@ -2155,6 +2156,7 @@ const char* const kLazyScript = R"JS(
         if (target === globalThis) waiting.set(name, then);
       }
     }
+    return ensure;
   };
   // What a script reads of the window as it starts, as the window has it now (the program's helpers, which are taken off it after, and what a page may put its own in place of:
   // URL, setTimeout): given to it for the time it runs, and what is there then is put back after.
@@ -2182,6 +2184,22 @@ const char* const kXhrLazySpec = R"JS(
   const specs = [[globalThis, "XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest", false]];
   if (typeof globalThis.ProgressEvent !== "function") specs.push([globalThis, "ProgressEvent", false]);
   globalThis.__solarLazy("xhr", specs, globalThis.__solarLazy.around([...helpers, "__solarMarkTrusted", "URL"]));
+  for (const n of helpers) delete globalThis[n];
+})();
+)JS";
+
+// The streams (src/web/js/streams-*.js: ReadableStream, WritableStream, TransformStream and the rest), likewise: a page that never makes one (most: fetch's
+// bodies are read without them) does not run them. They are run by the program, with the helpers they read given back, when the page first touches one of
+// their names, or when the program is asked for a stream (a body's, a Blob's): see web::InstallFetchApisStreamsLater.
+const char* const kStreamsLazySpec = R"JS(
+(() => {
+  const helpers = ["__solarBodyState", "__solarBodyTake", "__solarBodyError", "__solarBodyWatch", "__solarBodyFilled", "__solarBodyFailed", "__solarBlobChunk", "__solarRegisterBody"];
+  const names = "ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest " +
+                "WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController TextDecoderStream TextEncoderStream " +
+                "CountQueuingStrategy ByteLengthQueuingStrategy";
+  const ensure = globalThis.__solarLazy("streams", [[globalThis, names, false]], globalThis.__solarLazy.around(helpers));
+  globalThis.__solarSetStreamsLoader(ensure);
+  delete globalThis.__solarSetStreamsLoader;
   for (const n of helpers) delete globalThis[n];
 })();
 )JS";
@@ -2360,7 +2378,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
                              // (and the pieces the bindings of the lower layers run in each realm, which are kept compiled as these are)
                              "custom-elements.js", "node-constants.js", "dom-constants.js", "fetch-iterators.js", "encoding.js", "url-iterators.js", "css-namespace.js",
                              "css-iterators.js", "css-functions.js", "css-adopted-sheets.js", "css-escape.js", "xhr-lazy.js", "fontloading-lazy.js", "web-api-natives.js", "web-api-end.js",
-                             "web-api-helpers.js", "hide-globals.js"}) {
+                             "web-api-helpers.js", "hide-globals.js", "streams-lazy.js"}) {
       qe::HideFromStackTraces(name);
     }
     return true;
@@ -2428,6 +2446,20 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     qe::DefineGlobalFunction(ctx, "__solarLazyDone", LazyDone, 0);
     qe::DefineGlobalFunction(ctx, "__solarMarkLazyStub", MarkLazyStub, 1);
     EvaluateBuiltin(host, kLazyScript, "lazy.js");
+  }
+  // The streams, where web::InstallFetchApisStreamsLater left them to wait (the helpers they read are on the window, and they are not): run as a function of the
+  // program's own script (see kLazyScript's runners) the first time they are asked for.
+  if constexpr (std::is_same_v<Host, qe::Realm>) {
+    Context& c = host.GetContext();
+    const Value global = qe::FromObject(c.get_global_object());
+    if (qe::IsCallable(qe::Get(c, global, "__solarRegisterBody")) && !qe::HasProperty(c, global, "ReadableStream")) {
+      std::string script = "globalThis.__solarLazy.runner(\"streams\", function () {\n";
+      script += web::StreamsSource();
+      script += "\n});\n";
+      script += kStreamsLazySpec;
+      const auto streamsResult = EvaluateBuiltin(host, script, "streams-lazy.js");
+      if (!streamsResult.ok) std::fprintf(stderr, "streams-lazy.js: %s\n", streamsResult.error.c_str());
+    }
   }
   // XMLHttpRequest, which a page of today seldom uses (it has fetch): run when the page first touches one of what it defines (it was two milliseconds of every
   // window, and what it compiled was kept by each).

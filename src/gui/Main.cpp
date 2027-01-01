@@ -302,7 +302,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::dom::InstallNodeApis(realm);
       solar::html::InstallHtmlApis(realm);
       solar::css::InstallSelectorApis(realm);
-      solar::web::InstallFetchApis(realm);
+      solar::web::InstallFetchApisStreamsLater(realm);
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallIndexedDbNatives(realm);
       solar::webapi::InstallCookieNatives(realm);
