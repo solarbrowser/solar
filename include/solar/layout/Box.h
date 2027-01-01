@@ -120,6 +120,20 @@ struct TextPiece {
   std::shared_ptr<font::Face> face;
   ThinVector<PieceGlyph> glyphs;   // advances in em, clusters relative to `begin`
   ThinVector<GlyphExtra> extras;    // one for each glyph where any glyph of the piece has an offset, or an id or a cluster too large for a PieceGlyph; empty otherwise (nearly always)
+  // The box's processed text (its characters shared, not copied), when the piece is plain: each of its characters is one glyph, in order, and is below
+  // font::Face::kPlainLimit (one or two bytes). The glyph is the face's own for the character with its own advance (font::Face::PlainAt), but for those in
+  // `glyphs`, which are then only those (in order of their clusters: another glyph, or another advance, as kerning makes). The glyphs are made from the text
+  // as they are read, with a GlyphReader (most of the text of a page is so: a million glyphs of 8 bytes on a long article).
+  ThinString plain;
+  // How many glyphs it has.
+  size_t GlyphCount() const {
+    if (plain.empty()) return glyphs.size();
+    size_t count = 0;
+    const char* text = plain.data();
+    for (uint32_t i = begin; i < end; ++i) count += (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80;
+    return count;
+  }
+  // The glyph at an index, of a piece that is not plain (a plain one is read with a GlyphReader).
   uint32_t IdAt(size_t i) const { return extras.empty() ? glyphs[i].id : extras[i].id; }
   uint32_t ClusterAt(size_t i) const { return extras.empty() ? glyphs[i].cluster : extras[i].cluster; }
   GlyphOffset OffsetAt(size_t i) const { return extras.empty() ? GlyphOffset{} : extras[i].offset; }
@@ -129,6 +143,63 @@ struct TextPiece {
     size_t begin = 0, end = 0;  // in `glyphs`
   };
   ThinVector<FaceRun> faceRuns;
+};
+
+// A glyph of a piece, as it is read.
+struct GlyphRead {
+  uint32_t id = 0;
+  uint32_t cluster = 0;  // relative to the piece's begin
+  float advance = 0;     // in em
+  GlyphOffset offset;
+};
+// The glyphs of a piece, one after the other: `for (GlyphReader g(piece); g.More(); g.Next()) ... g->advance ...`. (A plain piece keeps none: each is made from
+// the character it is.)
+class GlyphReader {
+ public:
+  explicit GlyphReader(const TextPiece& piece) : piece_(piece) { Load(); }
+  bool More() const { return more_; }
+  const GlyphRead& operator*() const { return glyph_; }
+  const GlyphRead* operator->() const { return &glyph_; }
+  size_t Index() const { return index_; }
+  void Next() {
+    ++index_;
+    byte_ += length_;
+    Load();
+  }
+
+ private:
+  void Load() {
+    if (piece_.plain.empty()) {
+      more_ = index_ < piece_.glyphs.size();
+      if (more_) glyph_ = {piece_.IdAt(index_), piece_.ClusterAt(index_), piece_.glyphs[index_].advance, piece_.OffsetAt(index_)};
+      return;
+    }
+    const size_t at = piece_.begin + byte_;
+    more_ = at < piece_.end;
+    if (!more_) return;
+    const char* text = piece_.plain.data();
+    const unsigned char first = static_cast<unsigned char>(text[at]);
+    char32_t c = first;
+    length_ = 1;
+    if (first >= 0x80 && at + 1 < piece_.end) {  // (two bytes at most: a plain piece has nothing above kPlainLimit)
+      c = (static_cast<char32_t>(first & 0x1F) << 6) | (static_cast<unsigned char>(text[at + 1]) & 0x3F);
+      length_ = 2;
+    }
+    if (exception_ < piece_.glyphs.size() && piece_.glyphs[exception_].cluster == byte_) {
+      const PieceGlyph& kept = piece_.glyphs[exception_++];
+      glyph_ = {kept.id, byte_, kept.advance, {}};
+      return;
+    }
+    const font::Face::PlainGlyph& own = piece_.face->PlainAt(c);
+    glyph_ = {own.id, byte_, own.advance, {}};
+  }
+  const TextPiece& piece_;
+  size_t index_ = 0;
+  uint32_t byte_ = 0;
+  uint8_t length_ = 0;
+  bool more_ = false;
+  uint32_t exception_ = 0;  // (of a plain piece: the next of its glyphs that is kept)
+  GlyphRead glyph_;
 };
 
 // Something placed on a line: text, or the edge of an inline box, or an atomic inline.

@@ -93,6 +93,15 @@ class Face : public std::enable_shared_from_this<Face> {
   static constexpr size_t kCoverageBlockSize = 256, kCoverageBlocks = 1024;
   std::vector<uint64_t> CoveredBlocks() const;
   uint32_t GlyphFor(char32_t codePoint) const;
+  // The glyph a character below kPlainLimit (ASCII, and the Latin letters of Latin-1 and Latin Extended-A and -B: those of English, Turkish and the
+  // other languages of Europe that are written in Latin) is by itself, and its advance in em as a float: what shaping gives such a character where nothing
+  // (a ligature, kerning, a mark, spacing) changed it. A piece of a line that is only that keeps no glyphs of its own (see layout::TextPiece::plain).
+  static constexpr char32_t kPlainLimit = 0x250;
+  struct PlainGlyph {
+    uint32_t id = 0;
+    float advance = 0;
+  };
+  const PlainGlyph& PlainAt(char32_t c) const;
   // The advance of the glyph a character is, in em.
   double Advance(char32_t codePoint) const;
   // The text, a UTF-8 string, as the glyphs it comes to.
