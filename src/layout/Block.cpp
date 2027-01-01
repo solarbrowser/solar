@@ -759,6 +759,14 @@ bool MemoEligible(const Box& box) {
   switch (box.parent->style->display) {
     case Display::Block: case Display::FlowRoot: case Display::ListItem: break;
     case Display::Flex: case Display::InlineFlex: case Display::Grid: case Display::InlineGrid: if (NoItemMemo()) return false; break;
+    // A table's cells: what one holds is laid out in the width its columns give it (forceWidth), with the borders and the paddings the table gave it, which it is asked
+    // with; the table sizes and places it after, and moves what it holds for vertical-align (see LayoutTable, which takes that back where a cell is given back). A page of
+    // code in a table laid out every one of its cells again for each change anywhere in it: a line that was hovered was 80 million instructions.
+    case Display::TableRow: {
+      static const bool off = std::getenv("SOLAR_NO_CELL_MEMO") != nullptr;
+      if (off || box.style->display != Display::TableCell) return false;
+      break;
+    }
     default: return false;
   }
   for (const Box* p = box.parent; p; p = p->parent) {

@@ -2399,7 +2399,8 @@ class Builder {
           c->forceBfc = true;
           Normalize(*c);
         } else if (IsRowGroup(d) || d == Display::TableRow || d == Display::TableColumnGroup || d == Display::TableColumn) {
-          walk(*c);
+          // (A row or a group taken over from the tree before, with all that is in it, was normalized then: a table of four thousand rows went through every cell of them.)
+          if (!Reused(*c)) walk(*c);
         } else if (c->kind == Box::Kind::Block) {
           Normalize(*c);
         }

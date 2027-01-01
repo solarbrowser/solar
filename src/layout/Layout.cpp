@@ -49,7 +49,8 @@ void DropMemos(Box& box) {
     if (keep && box.memoDesc == 1) store.first = *store.Second();
     if (store.extra) {
       store.extra->second.reset();
-      if (!store.extra->placed) store.extra.reset();
+      // (A table cell's contents stay where its table moved them: that is kept with the way they were laid out in, as long as it is.)
+      if (!store.extra->placed && !(keep && store.extra->cellShift != 0)) store.extra.reset();
     }
     if (keep) {
       box.memoDesc = 0;

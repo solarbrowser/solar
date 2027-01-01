@@ -293,6 +293,9 @@ struct Box {
     std::unique_ptr<LayoutMemo> second;
     std::unique_ptr<PlacedMemo> placed;  // a box taken out of the flow: how it was placed last
     uint32_t placedSerial = 0;           // the tree in which it was last placed (see PlacedMemo)
+    // A table cell whose table moved what it holds down after it was laid out (vertical-align): by how much, and how high what it holds was before (a cell given back as it
+    // was holds it where it was moved to). Exact: the same layout again comes to the same place to the last bit.
+    double cellShift = 0, cellContent = 0;
   };
   struct MemoStore {
     LayoutMemo first;
