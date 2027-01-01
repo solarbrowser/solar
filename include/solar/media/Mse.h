@@ -66,6 +66,8 @@ class MseSource {
 class MseBuffer {
  public:
   ~MseBuffer();
+  // Stops the parsing of what was appended, and waits for its thread (which tells the source of what it parsed: it is done before the source goes).
+  void Close();
   // False when it would be over the quota (the page is to remove what it does not need and try again). The parsing is done on a thread of its own: updating() is true until
   // it has taken all that was appended.
   bool Append(const uint8_t* data, size_t size);
