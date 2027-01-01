@@ -17,6 +17,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <malloc.h>
+
 #include "mimalloc.h"
 #include "mimalloc-stats.h"
 #include "quanta/core/gc/BlockAllocator.h"
@@ -29,6 +31,9 @@
 #include "solar/layout/Style.h"
 
 namespace solar::gui::memory {
+
+// (MemorySampler.cpp, in a program built with MEMORY_SAMPLER=1: who holds what the allocators hold.)
+bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions) __attribute__((weak));
 
 namespace {
 
@@ -101,6 +106,9 @@ void Write() {
   double inUse = g_inUse.load();
   const double pagesFree = g_pagesFree.load();
   if (inUse < 0) inUse = haveStats ? static_cast<double>(std::max<int64_t>(0, stats.malloc_normal.current) + std::max<int64_t>(0, stats.malloc_huge.current)) : 0;
+  // Who holds it, by the stacks of sampled allocations (in a program built with MEMORY_SAMPLER=1).
+  std::vector<std::pair<std::string, double>> sampledParts, sampledFunctions;
+  const bool sampled = SamplerReport && SamplerReport(sampledParts, sampledFunctions);
   std::map<std::string, Part> parts;
   std::string role;
   {
@@ -127,6 +135,14 @@ void Write() {
   if (inUse > 0 && pagesFree >= 0) add("allocator %.1f MB taken from the system: %.1f in use, %.1f free in its pages, %.1f more not in pages (some of it given back and not resident)", committed / kMB, inUse / kMB, pagesFree / kMB, std::max(0.0, committed - inUse - pagesFree) / kMB);
   else if (inUse > 0) add("allocator %.1f MB taken from the system, %.1f in use", committed / kMB, inUse / kMB);
   else add("allocator %.1f MB taken from the system (what is in use was not counted yet)", committed / kMB);
+#if defined(__GLIBC__)
+  // (What is allocated with malloc, not new, goes to the C library's allocator: the libraries', and some of the program's.)
+  const struct mallinfo2 c = mallinfo2();
+  const double cInUse = static_cast<double>(c.uordblks + c.hblkhd);
+  add("C allocator %.1f MB in use (%.1f of it mapped for large blocks), %.1f free in its heap", cInUse / kMB, static_cast<double>(c.hblkhd) / kMB, static_cast<double>(c.fordblks) / kMB);
+#else
+  const double cInUse = 0;
+#endif
   double named[5] = {0, 0, 0, 0, 0};
   for (const auto& [name, part] : parts) {
     named[static_cast<int>(part.pool)] += part.bytes;
@@ -135,14 +151,21 @@ void Write() {
     else if (part.count) add("%s %.1f MB%s, %zu %s", name.c_str(), part.bytes / kMB, where[static_cast<int>(part.pool)], part.count, part.unit.empty() ? "" : part.unit.c_str());
     else add("%s %.1f MB%s", name.c_str(), part.bytes / kMB, where[static_cast<int>(part.pool)]);
   }
-  if (inUse > 0) add("not named, in the allocator %.1f MB (of %.1f in use)", std::max(0.0, inUse - named[static_cast<int>(Pool::Malloc)]) / kMB, inUse / kMB);
+  if (inUse > 0) add("not named above, in the allocators %.1f MB (of %.1f in use)", std::max(0.0, inUse + cInUse - named[static_cast<int>(Pool::Malloc)]) / kMB, (inUse + cInUse) / kMB);
+  if (sampled) {
+    double total = 0;
+    for (const auto& [name, bytes] : sampledParts) total += bytes;
+    add("held, by who made it (sampled, about): %.1f MB of the allocators' %.1f in use", total / kMB, (inUse + cInUse) / kMB);
+    for (const auto& [name, bytes] : sampledParts) if (bytes >= 0.05 * kMB) add("  by %s %.1f MB", name.c_str(), bytes / kMB);
+    for (const auto& [name, bytes] : sampledFunctions) if (bytes >= 0.2 * kMB) add("    in %s %.1f MB", name.c_str(), bytes / kMB);
+  }
   if (r.known) {
     // (Of what is the process's own: what the allocator took, the collector's heap and the maps that were named; the rest is the stacks, the libraries' own memory, the
     // graphics drivers' and what else maps memory for itself.)
     // (The allocator's part is what it has in use and free in its pages, which are touched; what it took and has not in pages may not be resident.)
-    const double allocator = inUse > 0 ? inUse + std::max(0.0, pagesFree) : committed;
+    const double allocator = (inUse > 0 ? inUse + std::max(0.0, pagesFree) : committed) + cInUse;
     const double accounted = allocator + named[static_cast<int>(Pool::CollectorHeap)] + named[static_cast<int>(Pool::OwnMaps)];
-    add("not named, of its own memory %.1f MB (own %.1f less the allocator's pages %.1f, the collector's %.1f and the named maps' %.1f)", std::max(0.0, r.anonymous - accounted) / kMB, r.anonymous / kMB, allocator / kMB,
+    add("not named, of its own memory %.1f MB (own %.1f less the allocators' %.1f, the collector's %.1f and the named maps' %.1f)", std::max(0.0, r.anonymous - accounted) / kMB, r.anonymous / kMB, allocator / kMB,
         named[static_cast<int>(Pool::CollectorHeap)] / kMB, named[static_cast<int>(Pool::OwnMaps)] / kMB);
   }
   std::fputs(out.c_str(), stderr);
