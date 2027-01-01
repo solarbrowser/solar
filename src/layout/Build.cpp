@@ -1159,6 +1159,7 @@ class Builder {
     std::vector<Box*> shownAgain;  // of those, the boxes kept from before they had none (see HiddenStash): every box of them is told to the painter as another
     const dom::Element* countFor = nullptr;  // the element whose children with boxes are being counted, and where
     size_t* counted = nullptr;
+    std::unordered_set<const Box*> samePseudo;  // the boxes of a ::before or ::after found to be what they would be made now: kept as they are
   };
 
   static bool SameInputs(const dom::Element::LayoutStamp& a, const dom::Element::LayoutStamp& b) {
@@ -1268,8 +1269,60 @@ class Builder {
       default: break;
     }
     if (!LayoutSameStyle(now, before) && !BoxesSameStyle(now, before)) return false;
-    return !solar::css::HasBeforeOrAfterStyle(element);
+    return !solar::css::HasBeforeOrAfterStyle(element) || pseudoChecked_;
   }
+
+  // Whether the boxes of the ::before and the ::after of the element, children of `box`, are what they would be made now (see BuildGenerated): the same style and
+  // the same text, or none where none would be made. Their boxes are then kept as they are (RestylePlan::samePseudo). Not for a content with counters or quotes, nor a
+  // style with counters, which are of where the box is in the document.
+  bool GeneratedSame(RestylePlan& plan, const Box& box, dom::Element* element) {
+    static const bool off = std::getenv("SOLAR_NO_PSEUDO_RESTYLE") != nullptr;
+    if (off || box.kind != Box::Kind::Block) return false;
+    for (const char* pseudo : {"before", "after"}) {
+      const bool before = pseudo[0] == 'b';
+      const Box* had = nullptr;
+      for (const auto& child : box.children) {
+        if (child && child->pseudo == pseudo) {
+          if (had) return false;
+          had = child.get();
+        }
+      }
+      if (had && (had->children.size() > 1 || (!had->children.empty() && had->children[0]->kind != Box::Kind::Text))) return false;
+      if (had && (before ? box.children.front().get() : box.children.back().get()) != had) return false;
+      std::shared_ptr<const BoxStyle> style;
+      std::string text;
+      bool made = solar::css::HasPseudoStyle(element, pseudo);
+      if (made) {
+        style = SharedBoxStyle(element, pseudo);
+        made = style->display != Display::None;
+      }
+      if (made) {
+        const auto none = [](const ThinString& t) { return t.empty() || t == "none"; };
+        if (style->content.find("counter") != std::string::npos || style->content.find("quote") != std::string::npos || !none(style->counterReset) ||
+            !none(style->counterIncrement) || !none(style->counterSet) || style->display == Display::ListItem)
+          return false;
+        if ((style->IsOutOfFlow() || style->IsFloating()) && (style->display == Display::Inline || style->display == Display::InlineBlock)) return false;
+        made = ContentText(*style, element, text);
+      }
+      if (!made) {
+        if (had) return false;
+        continue;
+      }
+      if (!had) return false;
+      static const bool keepContent = std::getenv("SOLAR_KEEP_PSEUDO_CONTENT") != nullptr;
+      if (!keepContent && style->content != "\"\"") {
+        auto plain = std::make_shared<BoxStyle>(*style);
+        plain->content = "\"\"";
+        style = Interned(std::move(plain));
+      }
+      if (style.get() != had->style.get() && !SameBoxStyle(*style, *had->style)) return false;
+      if (style->display == Display::Inline ? had->kind != Box::Kind::Inline : had->kind != Box::Kind::Block) return false;
+      if (text.empty() ? !had->children.empty() : (had->children.empty() || had->children[0]->text != text)) return false;
+      plan.samePseudo.insert(had);
+    }
+    return true;
+  }
+  bool pseudoChecked_ = false;
 
   // Whether a box of a block or flex container may be taken out of it, or one put in it, with the boxes around it as they are: every child of the container is a box
   // of an element in the flow, not one that wraps text or inline boxes (which would be joined, or split, by a box taken out or put among them).
@@ -1365,6 +1418,7 @@ class Builder {
       size_t* counter;
       ~Counting() { plan.countFor = parent, plan.counted = counter; }
     } counting{plan, plan.countFor, plan.counted};
+    if (!box.pseudo.empty() && plan.samePseudo.count(&box)) return true;  // (what it would be made now: see GeneratedSame)
     if (!box.pseudo.empty() || box.outsideMarker || box.formControl || box.volatileSubtree || !box.style) return Refused(1, box);
     const BoxRare& rare = box.R();
     if (rare.firstLineStyle || !rare.firstLineEdits.empty() || rare.anchoredStyle) return Refused(2, box);
@@ -1393,7 +1447,10 @@ class Builder {
         plan.removed.push_back(&box);
         return true;
       }
-      if (!before || !RestyleKeepsBoxes(*before, *elementNow, element)) return Refused(4, box);
+      pseudoChecked_ = before && solar::css::HasBeforeOrAfterStyle(element) && GeneratedSame(plan, box, element);
+      const bool keeps = before && RestyleKeepsBoxes(*before, *elementNow, element);
+      pseudoChecked_ = false;
+      if (!keeps) return Refused(4, box);
       now = Rederived(box.style.get(), before, elementNow);
       if (now) plan.chain.push_back({before.get(), elementNow});
       plan.boxed.push_back(element);
