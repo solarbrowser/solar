@@ -2284,6 +2284,13 @@ Value LazyAuditPrint(Context& ctx, Value, qe::Args args, Value) {
 const LazyWebApi kGeneratedLazyWebApis[] = {
 #include "LazyWebApis.inc"
 };
+// And the files that wait only where the program's native is there (the browser's own window): what they define there was seen by the audit with its natives stood in for
+// (SOLAR_LAZY_AUDIT=1 SOLAR_AUDIT_FAKE_NATIVES=1, then tools/lazy-web-apis.py). The window ran them whole for every page and every frame, a page that plays no sound
+// and makes no MediaSource included: 60 KB of script and the objects of some thirty interfaces. SOLAR_EAGER_NATIVE_WEB_APIS=1 runs them as before.
+const LazyWebApi kNativeLazyWebApis[] = {
+  {"mediasource.js", R"([[globalThis, "MediaSource SourceBuffer SourceBufferList __solarMediaSourceOf", false, false], [URL, "createObjectURL revokeObjectURL", true, true]])", "__solarMarkTrusted __solarMediaCanPlay __solarMediaSourceOf __solarMse __solarMseAddBuffer __solarMseAppend __solarMseBuffer __solarMseCreate __solarMseSource", "__solarMediaCanPlay __solarMseAddBuffer __solarMseAppend __solarMseBuffer __solarMseCreate __solarMseSource"},
+  {"webaudio.js", R"([[globalThis, "AudioContext OfflineAudioContext BaseAudioContext AudioBuffer AudioParam AudioNode AudioDestinationNode GainNode AudioScheduledSourceNode OscillatorNode ConstantSourceNode AudioBufferSourceNode StereoPannerNode BiquadFilterNode DelayNode DynamicsCompressorNode ChannelSplitterNode ChannelMergerNode AnalyserNode ScriptProcessorNode AudioProcessingEvent PannerNode WaveShaperNode ConvolverNode AudioListener MediaElementAudioSourceNode MediaStreamAudioSourceNode webkitAudioContext webkitOfflineAudioContext", false, false]])", "__solarAudio __solarAudioDecode __solarMarkTrusted", "__solarAudio __solarAudioDecode"},
+};
 const char* const kLazyAtScript = R"JS(Object.defineProperty(globalThis, "__solarLazyAt", { configurable: true, value: (id, specs, helpers, own) => {
   const has = (n) => Object.prototype.hasOwnProperty.call(globalThis, n);
   const kept = helpers ? helpers.split(" ").filter(has).map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]) : [];
@@ -2521,7 +2528,13 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
         }
         const bool lazy = std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
         const LazyWebApi* generated = std::find_if(std::begin(kGeneratedLazyWebApis), std::end(kGeneratedLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
-        if (!lazy && generated != std::end(kGeneratedLazyWebApis) && !audit) {
+        if (generated == std::end(kGeneratedLazyWebApis)) generated = nullptr;
+        static const bool eagerNative = std::getenv("SOLAR_EAGER_NATIVE_WEB_APIS") != nullptr;
+        if (!generated && !eagerNative) {
+          const LazyWebApi* native = std::find_if(std::begin(kNativeLazyWebApis), std::end(kNativeLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
+          if (native != std::end(kNativeLazyWebApis)) generated = native;
+        }
+        if (!lazy && generated && !audit) {
           if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) kept = source;
           eager += "__solarLazyAt(\"webapi:" + std::string(file) + "\", " + generated->specs + ", \"" + generated->helpers + "\", \"" + generated->own + "\");\n";
         } else if (!lazy) {
@@ -2533,6 +2546,27 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
       });
       if (audit) {
         qe::DefineGlobalFunction(ctx, "__solarAuditPrint", LazyAuditPrint, 1);
+        // (SOLAR_AUDIT_FAKE_NATIVES=1: the natives of the browser's own window (src/gui), which the test runner has not, are stood in for by functions that answer
+        // with themselves, so that the files that start by reading them are seen to define what they define there.)
+        if (std::getenv("SOLAR_AUDIT_FAKE_NATIVES")) {
+          std::string names;
+          for (const NeedsNative& needs : kNeedsNative) {
+            webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
+              if (file != needs.file) return;
+              for (size_t at = source.find("__solar"); at != std::string_view::npos; at = source.find("__solar", at + 1)) {
+                size_t end = at + 7;
+                while (end < source.size() && (std::isalnum(static_cast<unsigned char>(source[end])) || source[end] == '_')) ++end;
+                if (end > at + 7) names += "\"" + std::string(source.substr(at, end - at)) + "\",";
+              }
+            });
+          }
+          for (const char* dynamic : {"__solarGlOps", "__solarGlCreate", "__solarGlInfo", "__solarGlResize", "__solarGlDestroy", "__solarGl", "__solarGlPresent", "__solarMseCreate", "__solarMseAddBuffer",
+                                      "__solarMseAppend", "__solarMseBuffer", "__solarMseSource"})
+            names += "\"" + std::string(dynamic) + "\",";
+          host.Evaluate("(() => { const stub = new Proxy(function () {}, { get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : stub, apply: () => stub, construct: () => stub });"
+                        " for (const n of [" + names + "]) if (!Object.prototype.hasOwnProperty.call(globalThis, n) && !['__solarMarkTrusted', '__solarPermissions', '__solarMediaSourceOf'].includes(n)) Object.defineProperty(globalThis, n, { value: stub, configurable: true, writable: true }); })();",
+                        "audit-natives.js");
+        }
         host.Evaluate(kLazyAuditBefore, "audit.js");
         webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
           if (std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; })) return;
