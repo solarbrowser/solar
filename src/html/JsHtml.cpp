@@ -1247,7 +1247,13 @@ const char* const kWindowScript = R"JS(
         timingObject = instance;
       },
     }, configurable: true, enumerable: false });
-    let documentBytes = 0;
+    // (The size of the document is what its markup comes to once it is complete, counted when a page first asks for it: serializing the whole document as every page
+    // loads cost as much as a tenth of the load of a large one, for a number few pages read.)
+    let documentBytes = 0, measurePending = false;
+    const bytes = () => {
+      if (measurePending) { measurePending = false; try { documentBytes = getDocument().documentElement.outerHTML.length; } catch (e) {} }
+      return documentBytes;
+    };
     const navigationEntry = Object.assign(new PerformanceEntry(getDocument().URL, "navigation", 0, 0), { initiatorType: "navigation", type: "navigate", redirectCount: 0, nextHopProtocol: getDocument().URL.startsWith("https:") ? "h2" : "http/1.1",
       renderBlockingStatus: "non-blocking", responseStatus: 200, deliveryType: "", contentType: "text/html", workerStart: 0, activationStart: 0, criticalCHRestart: 0, serverTiming: [], notRestoredReasons: null });
     for (const [field, source] of [["redirectStart", "redirectStart"], ["redirectEnd", "redirectEnd"], ["fetchStart", "fetchStart"], ["domainLookupStart", "domainLookupStart"], ["domainLookupEnd", "domainLookupEnd"], ["connectStart", "connectStart"],
@@ -1256,14 +1262,14 @@ const char* const kWindowScript = R"JS(
                                    ["domComplete", "domComplete"], ["loadEventStart", "loadEventStart"], ["loadEventEnd", "loadEventEnd"]]) {
       Object.defineProperty(navigationEntry, field, { get() { return relative(source); }, enumerable: true, configurable: true });
     }
-    for (const [field, get] of [["duration", () => relative("loadEventEnd")], ["transferSize", () => (documentBytes ? documentBytes + 300 : 0)], ["encodedBodySize", () => documentBytes], ["decodedBodySize", () => documentBytes]]) {
+    for (const [field, get] of [["duration", () => relative("loadEventEnd")], ["transferSize", () => (bytes() ? documentBytes + 300 : 0)], ["encodedBodySize", bytes], ["decodedBodySize", bytes]]) {
       Object.defineProperty(navigationEntry, field, { get, enumerable: true, configurable: true });
     }
     {
       // The document's own times, stamped as its events happen.
       const doc = getDocument();
       const stamp = (name) => { if (!timing[name]) timing[name] = Date.now(); };
-      const measured = () => { try { documentBytes = doc.documentElement.outerHTML.length; } catch (e) {} };
+      const measured = () => { if (!documentBytes) measurePending = true; };
       const complete = () => { measured(); stamp("domComplete"); };
       if (doc.readyState === "loading") {
         doc.addEventListener("readystatechange", () => { if (doc.readyState === "interactive") stamp("domInteractive"); else if (doc.readyState === "complete") complete(); }, true);
