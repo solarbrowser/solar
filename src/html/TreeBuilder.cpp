@@ -944,8 +944,9 @@ void TreeBuilder::InBody(Token& token) {
       if (IsNullCharacter(token)) return;
       ReconstructFormatting();
       bool whitespace = IsWhitespaceCharacter(token);
-      // (The text that follows in the body is taken with it, as in TextMode: each character would come here again and do the same.)
-      if (mode_ == Mode::InBody && !dom::WantsOldCharacterData(CurrentNode())) {
+      // (The text that follows in the body is taken with it, as in TextMode: each character would come here again and do the same. So in a cell, a caption and a template,
+      // whose text is the body's: a table's text came a character at a time, each added to the text before it, and the 4000 lines of a page of code were 130000 of them.)
+      if ((mode_ == Mode::InBody || mode_ == Mode::InCell || mode_ == Mode::InCaption || mode_ == Mode::InTemplate) && !dom::WantsOldCharacterData(CurrentNode())) {
         const size_t first = token.data.size();
         if (tokenizer_.TakeText(token.data)) {
           for (size_t i = first; i < token.data.size() && whitespace; ++i) {
