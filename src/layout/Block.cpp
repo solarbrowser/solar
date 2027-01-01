@@ -1704,7 +1704,8 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   // is a walk up to the root, and they were three for every positioned box of the page at every layout.)
   const Box* blockParent = a.parent;
   while (blockParent && blockParent->kind != Box::Kind::Block) blockParent = blockParent->parent;
-  const Rect blockParentBox = blockParent ? AbsoluteBorderBox(*blockParent) : Rect{0, 0, 0, 0};
+  // (PlacePositioned knows where it is, from its way down: a walk up to the root less for each box.)
+  const Rect blockParentBox = blockParent && blockParent == lc.placingParent ? lc.placingParentBox : blockParent ? AbsoluteBorderBox(*blockParent) : Rect{0, 0, 0, 0};
   CbRect cbPhys = ContainingBlockOf(lc, a, blockParent, &blockParentBox);
   // The area a position-area makes of the containing block.
   if (lc.areaKnown) cbPhys = {lc.areaX, lc.areaY, lc.areaWidth, lc.areaHeight, cbPhys.box};
@@ -1982,11 +1983,24 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   }
 }
 
-void Walk(LayoutContext& lc, Box& box) {
+// `at`: where `box`'s border box is in the document; `block`: the block it is in (or it), at `blockAt` (as AbsoluteBorderBox finds them, from the coordinates of each box
+// in the one it is placed in: a box at the inline level is placed in its block).
+void Walk(LayoutContext& lc, Box& box, const Rect& at, const Box* block, const Rect& blockAt) {
+  static const bool noHint = std::getenv("SOLAR_NO_PLACE_HINT") != nullptr;
   for (auto& c : box.children) {
-    if (IsPositionedOutOfFlow(*c)) PlaceOne(lc, *c);
+    if (IsPositionedOutOfFlow(*c)) {
+      lc.placingParent = noHint ? nullptr : block;
+      lc.placingParentBox = blockAt;
+      PlaceOne(lc, *c);
+      lc.placingParent = nullptr;
+    }
     // (Only where something is taken out of the flow: the boxes under one that has nothing of the kind are not looked at.)
-    if (c->FeaturesBelow() & Box::kOutOfFlow) Walk(lc, *c);
+    if (c->FeaturesBelow() & Box::kOutOfFlow) {
+      const Rect& from = c->inlineLevel ? blockAt : at;
+      const Rect cAt{from.x + c->x, from.y + c->y, c->width, c->height};
+      if (c->kind == Box::Kind::Block) Walk(lc, *c, cAt, c.get(), cAt);
+      else Walk(lc, *c, cAt, block, blockAt);
+    }
   }
 }
 
@@ -1994,7 +2008,10 @@ void Walk(LayoutContext& lc, Box& box) {
 
 void PlacePositioned(LayoutContext& lc) {
   lc.bfc = nullptr;
-  Walk(lc, *lc.tree.root);
+  Box& root = *lc.tree.root;
+  const Rect at{root.x, root.y, root.width, root.height};
+  Walk(lc, root, at, root.kind == Box::Kind::Block ? &root : nullptr, at);
+  lc.placingParent = nullptr;
 }
 
 void LayoutRoot(LayoutContext& lc) {

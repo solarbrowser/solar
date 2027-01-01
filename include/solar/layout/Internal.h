@@ -50,6 +50,9 @@ struct LayoutContext {
   bool keepOwnFrame = false;  // positioned boxes: left in their own frame, placed by PlaceOne
   // A positioned box with an anchor: where the anchor is, and where its position-area is (both in the page), for the box being placed.
   bool anchorKnown = false, areaKnown = false;
+  // While the boxes taken out of the flow are placed (PlacePositioned): the block the one being placed is in, and its border box in the document, found on the way down.
+  const Box* placingParent = nullptr;
+  Rect placingParentBox;
   double anchorX = 0, anchorY = 0, anchorWidth = 0, anchorHeight = 0, areaX = 0, areaY = 0, areaWidth = 0, areaHeight = 0;
   // The width an auto-width box has to fit in when it is not the containing block's (beside floats).
   double availOverride = std::numeric_limits<double>::quiet_NaN();
