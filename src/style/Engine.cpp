@@ -1011,6 +1011,23 @@ void Engine::Watch(dom::Element* element) {
   if (ElementStyleSlot* slot = SlotOf(element)) slot->watched = true;
 }
 
+void Engine::NoteEngineKept(dom::Element* element) {
+  ElementStyleSlot* slot = SlotOf(element);
+  if (!slot || slot->engineKept || !element->nodeDocument) return;
+  slot->engineKept = true;
+  element->nodeDocument->animationKept.push_back(element);
+  element->nodeDocument->NoteWrite();
+}
+
+bool Engine::EngineKept(const dom::Element* element) {
+  const ElementStyleSlot* slot = SlotOf(element);
+  return slot && slot->engineKept;
+}
+
+void Engine::ClearEngineKept(dom::Element* element) {
+  if (ElementStyleSlot* slot = SlotOf(element)) slot->engineKept = false;
+}
+
 void Engine::TakeWatched(dom::Document* document, std::vector<dom::Element*>& out) {
   if (!document) return;
   out.swap(document->styleWatchedChanged);

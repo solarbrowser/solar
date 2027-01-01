@@ -108,6 +108,7 @@ void Document::Visit(Quanta::Visitor& visitor) {
   visitor.Mark(animationWake);
   for (const DrawAnimated& entry : drawAnimated) visitor.Mark(entry.element);
   for (Element* element : styleWatchedChanged) visitor.Mark(element);
+  for (Element* element : animationKept) visitor.Mark(element);
   visitor.Mark(contentVisibilityWake);
   visitor.Mark(frameElement);
 }

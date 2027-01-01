@@ -692,6 +692,7 @@ struct Document : Node {
   };
   std::vector<DrawAnimated> drawAnimated;  // elements (and pseudo-elements) whose animation only changed how they are drawn since layout last looked (see css::SetAnimatedValues)
   std::vector<Element*> styleWatchedChanged;  // the elements whose style the animation engine watches that had it made again since it last looked (see style::Engine::Watch)
+  std::vector<Element*> animationKept;  // the elements the animation engine saw to alone, not yet among those script has seen (see style::ElementStyleSlot::engineKept)
   // The function that asks for a frame to send the contentvisibilityautostatechange events in.
   Quanta::Object* contentVisibilityWake = nullptr;
   // For an about: document whose iframe is gone: the address it was resolving against, which is the origin it keeps.

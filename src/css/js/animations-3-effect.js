@@ -36,6 +36,7 @@
     watch: globalThis.__solarAnimWatch,
     watched: globalThis.__solarAnimWatched,
     removals: globalThis.__solarAnimRemovals,
+    forgetGone: globalThis.__solarAnimForgetGone,
     pseudoPossible: globalThis.__solarAnimPseudoPossible,
     onWake: globalThis.__solarAnimOnWake,
     interpolable: globalThis.__solarAnimInterpolable,
@@ -49,7 +50,7 @@
     seenKeep: globalThis.__solarAnimSeenKeep,
   };
   S.natives = natives;
-  for (const name of ['__solarAnimInterpolate', '__solarAnimAdd', '__solarAnimScale', '__solarAnimSet', '__solarAnimComputed', '__solarAnimChanged', '__solarAnimCompute', '__solarAnimExpand', '__solarAnimPropertyKind', '__solarAuthorVersion', '__solarSheetsVersion', '__solarAnimOnFlush', '__solarAnimRead', '__solarAnimMentions', '__solarAnimLastRead', '__solarAnimStarting', '__solarAnimForget', '__solarAnimCandidates', '__solarAnimFirstSeen', '__solarAnimEpoch', '__solarAnimWatch', '__solarAnimWatched', '__solarAnimRemovals', '__solarAnimPseudoPossible', '__solarAnimOnWake', '__solarAnimInterpolable', '__solarAnimRegisterExpansion', '__solarAnimTransitionsIdle', '__solarAnimAnimationsIdle', '__solarAnimAnimationsCommit', '__solarAnimKeyframes', '__solarAnimSeen', '__solarAnimSeenSet', '__solarAnimSeenKeep']) delete globalThis[name];
+  for (const name of ['__solarAnimInterpolate', '__solarAnimAdd', '__solarAnimScale', '__solarAnimSet', '__solarAnimComputed', '__solarAnimChanged', '__solarAnimCompute', '__solarAnimExpand', '__solarAnimPropertyKind', '__solarAuthorVersion', '__solarSheetsVersion', '__solarAnimOnFlush', '__solarAnimRead', '__solarAnimMentions', '__solarAnimLastRead', '__solarAnimStarting', '__solarAnimForget', '__solarAnimCandidates', '__solarAnimFirstSeen', '__solarAnimEpoch', '__solarAnimWatch', '__solarAnimWatched', '__solarAnimRemovals', '__solarAnimForgetGone', '__solarAnimPseudoPossible', '__solarAnimOnWake', '__solarAnimInterpolable', '__solarAnimRegisterExpansion', '__solarAnimTransitionsIdle', '__solarAnimAnimationsIdle', '__solarAnimAnimationsCommit', '__solarAnimKeyframes', '__solarAnimSeen', '__solarAnimSeenSet', '__solarAnimSeenKeep']) delete globalThis[name];
 
   // ---- Property names ----
 

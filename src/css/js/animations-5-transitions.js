@@ -132,7 +132,7 @@
   // Where the engine tells which of them had their style made again (N.watched), a flush looks at those and at the ones with a transition running (active), not at every one
   // it has seen: a page of code with a transition on each of its eight thousand cells went through all of them, and asked each its epoch, at every hover. The ones seen
   // since the last flush are looked at once (newlySeen), as the walk over all of them did.
-  const watching = !!(N.watch && N.watched && N.removals);
+  const watching = !!(N.watch && N.watched && N.removals && N.forgetGone);
   const active = new Set();
   const newlySeen = new Set();
   let removalsSeen = -1;
@@ -326,7 +326,18 @@
         if (any) out.add(el);
         else active.delete(el);
       }
-      for (const el of N.watched()) if (running.has(el) || seenElements.has(el)) idle(el);
+      const watched = N.watched();
+      for (let i = 0; i < watched.length; i += 2) {
+        const el = watched[i];
+        if (running.has(el) || seenElements.has(el)) idle(el);
+        else if (watched[i + 1]) {
+          // (One the engine saw to alone on its first look, whose style has been made again since: it is among those seen from now on, as if script had seen to it then.)
+          mapIn(running, el, '');
+          seenElements.add(el);
+          N.watch(el);
+          out.add(el);
+        }
+      }
       for (const el of newlySeen) if (running.has(el) || seenElements.has(el)) idle(el);
       newlySeen.clear();
     } else {
@@ -344,6 +355,7 @@
 
   // An element the engine saw to on its first look, as transitionsUpdate would have left it.
   S.transitionsSeenByEngine = (el, pseudo, epoch) => {
+    if (watching) return;  // (the engine keeps it, and tells when its style is made again)
     mapIn(running, el, pseudo);
     seenElements.add(el);
     processedEpoch.set(el, epoch);
@@ -356,6 +368,7 @@
       const removals = N.removals();
       if (removals === removalsSeen) return;
       removalsSeen = removals;
+      N.forgetGone();
     }
     for (const [el, byPseudo] of [...running]) {
       // (An element that is in the document and was not looked at this time had nothing to look at: it is not gone.)

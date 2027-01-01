@@ -843,8 +843,13 @@ Value Starting(Context& ctx, Value, qe::Args args, Value) {
 }
 
 // __solarAnimForget(element): what script read of the element is not what it changes from any more (it has left the document).
+void ForgetElement(dom::Element* element);
 Value Forget(Context&, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) ForgetElement(element);
+  return qe::Undefined();
+}
+void ForgetElement(dom::Element* element) {
   if (element) PendingLooks().erase(element);
   if (element && element->rare) {
     element->rare->lastRead.clear();
@@ -853,7 +858,6 @@ Value Forget(Context&, Value, qe::Args args, Value) {
     element->rare->animationPending.clear();
   }
   if (element) ComparedValues().erase(element);
-  return qe::Undefined();
 }
 
 // __solarAnimLastRead(element, pseudo, property): the computed value that script last read, or null.
@@ -914,6 +918,12 @@ struct FirstSeen {
   uint64_t epoch;
   bool kept;
 };
+// Whether the style engine tells the transitions which of the elements they watch had their style made again (see style::Engine::Watch). SOLAR_ANIM_NO_WATCH=1: no.
+bool WatchOn() {
+  static const bool off = std::getenv("SOLAR_ANIM_NO_WATCH") != nullptr;
+  return !off;
+}
+
 std::vector<FirstSeen>& FirstSeenList() {
   static std::vector<FirstSeen> list;
   return list;
@@ -1009,8 +1019,11 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
         bool kept = false;
         if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
           FirstSeenList().push_back({element, fullEpoch, kept});
-          // (Script notes it as seen: a change of its style is told from now on, and script does not look at every element it has seen at each flush.)
+          // (A change of its style is told from now on, and script does not look at every element it has seen at each flush. Where the engine kept what its
+          // transitions change from, script takes it among those it has seen only then: eight thousand cells of a page of code were a pass of script each, on the
+          // first style of the page.)
           WatchStyle(element);
+          if (kept && WatchOn()) style::Engine::NoteEngineKept(element);
         } else {
           qe::ArrayPush(ctx, out, qe::FromObject(element));
           qe::ArrayPush(ctx, out, qe::FromInt32(mask));
@@ -1065,11 +1078,14 @@ Value Epoch(Context&, Value, qe::Args args, Value) {
 
 // __solarAnimWatch(element): the style of the element is watched (see style::Engine::Watch); __solarAnimWatched(): the elements watched whose style was made again since
 // the last time it was asked, and __solarAnimRemovals(): the count of nodes taken out of their parents, which is another when an element may have gone.
+// (__solarAnimWatched gives [element, kept, ...]: kept where the engine saw to the element alone, which script then takes among those it has seen. And
+// __solarAnimForgetGone() forgets what was kept of such elements that are no longer in the document, as script does of those it has seen.)
 Value WatchNative(Context&, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
   if (element) {
     NoStyleFlush noFlush;
     WatchStyle(element);
+    style::Engine::ClearEngineKept(element);
   }
   return qe::Undefined();
 }
@@ -1077,8 +1093,29 @@ Value WatchedNative(Context& ctx, Value, qe::Args, Value) {
   Value out = qe::NewArray(ctx);
   std::vector<dom::Element*> changed;
   style::Engine::TakeWatched(dom::AssociatedDocument(ctx), changed);
-  for (dom::Element* element : changed) qe::ArrayPush(ctx, out, qe::FromObject(element));
+  for (dom::Element* element : changed) {
+    qe::ArrayPush(ctx, out, qe::FromObject(element));
+    qe::ArrayPush(ctx, out, qe::FromBool(style::Engine::EngineKept(element)));
+  }
   return out;
+}
+Value ForgetGoneNative(Context& ctx, Value, qe::Args, Value) {
+  dom::Document* document = dom::AssociatedDocument(ctx);
+  if (!document) return qe::Undefined();
+  std::vector<dom::Element*>& kept = document->animationKept;
+  size_t to = 0;
+  for (dom::Element* element : kept) {
+    if (!style::Engine::EngineKept(element)) continue;  // (script has it among those it has seen)
+    if (dom::ShadowIncludingRoot(element)->IsDocument()) {
+      kept[to++] = element;
+      continue;
+    }
+    style::Engine::ClearEngineKept(element);
+    ForgetElement(element);
+  }
+  kept.resize(to);
+  document->NoteWrite();
+  return qe::Undefined();
 }
 Value RemovalsNative(Context&, Value, qe::Args, Value) { return qe::FromNumber(static_cast<double>(dom::RemovalCount())); }
 
@@ -1152,11 +1189,11 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimCandidates", Candidates, 1);
   qe::DefineGlobalFunction(ctx, "__solarAnimFirstSeen", FirstSeenNative, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimEpoch", Epoch, 1);
-  static const bool noWatch = std::getenv("SOLAR_ANIM_NO_WATCH") != nullptr;
-  if (!noWatch) {
+  if (WatchOn()) {
     qe::DefineGlobalFunction(ctx, "__solarAnimWatch", WatchNative, 1);
     qe::DefineGlobalFunction(ctx, "__solarAnimWatched", WatchedNative, 0);
     qe::DefineGlobalFunction(ctx, "__solarAnimRemovals", RemovalsNative, 0);
+    qe::DefineGlobalFunction(ctx, "__solarAnimForgetGone", ForgetGoneNative, 0);
   }
   qe::DefineGlobalFunction(ctx, "__solarAnimPseudoPossible", PseudoPossible, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimLastRead", LastRead, 3);
