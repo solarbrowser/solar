@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -63,6 +64,10 @@ class GpuRaster {
   size_t ResourceBytes() const;
   // Lets go of what a page left behind (its pictures as textures).
   void Trim();
+  // Gives back the textures no picture has any more (of pictures a page let go of, or of a page that is gone); the others are kept.
+  void DropReleased();
+  // Gives back what no drawing has used for `idle` (while nothing is drawn, nothing else does).
+  void TrimIdle(std::chrono::milliseconds idle);
 
   struct Impl;
 

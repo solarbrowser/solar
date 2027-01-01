@@ -27,6 +27,8 @@ class SkiaPainter {
   void Draw(const DisplayList& list, SkCanvas& canvas, double scrollX, double scrollY);
   // What was kept of a page that is left (decoded pictures, typefaces) is let go.
   void Forget();
+  // True once after a drawing that let go of pictures the page no longer has (so that whoever holds the GPU's cache can give back their textures).
+  bool TakeLetGo();
 
  private:
   struct Impl;
