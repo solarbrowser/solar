@@ -3275,8 +3275,8 @@ style::Engine& DocumentEngine(dom::Element* element) {
         if (node->nodeDocument == document || node == document) engine->Changed(node, flags);
       }
     };
-    dom::g_commitHook = [] {
-      for (auto& [document, engine] : DocumentEngines()) engine->Committed();
+    dom::g_commitHook = [](bool viewChanged) {
+      for (auto& [document, engine] : DocumentEngines()) engine->Committed(viewChanged);
     };
     dom::g_insertHook = [](dom::Node* node) {
       for (auto& [document, engine] : DocumentEngines()) {
@@ -5949,6 +5949,20 @@ bool HasPseudoStyle(dom::Element* element, const std::string& pseudo) {
   return true;
 }
 
+int PseudoStylesPossible(dom::Element* element) {
+  // (HasPseudoStyle's first looks, which are cheap: where one says no, it says no.)
+  static const std::string names[] = {"before", "after", "marker"};
+  const bool typed = NewEngine() && InDocumentTree(element);
+  int mask = 0;
+  for (int i = 0; i < 3; ++i) {
+    bool possible;
+    if (typed && i < 2) possible = DocumentEngine(element).MayGiveContent(element, true);
+    else possible = PseudoNameMayHaveRules(element, names[i]);
+    if (possible) mask |= 2 << i;
+  }
+  return mask;
+}
+
 bool HasBeforeOrAfterStyle(dom::Element* element) {
   static const std::string before = "before", after = "after";
   if (NewEngine() && InDocumentTree(element) && !DocumentEngine(element).MayGiveContent(element, true)) return false;
@@ -6056,7 +6070,7 @@ bool AuthorSheetsHavePseudoElements(dom::Document* document) {
 }
 
 namespace {
-bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, const ElementKeys* given) {
+bool MayDeclareAnimationWith(dom::Element* element, const std::string& pseudo, const ElementKeys* given, std::optional<ElementKeys>* lazy = nullptr) {
   dom::Document* document = element->nodeDocument;
   if (!document || dom::HasShadowTrees()) return true;
   struct Kept {
@@ -6136,9 +6150,6 @@ if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
   context.quirks = document->mode == dom::Document::Mode::Quirks;
   context.pseudoElement = pseudo.empty() ? nullptr : &pseudo;
   // (A rule is looked at only when the element has what its selector asks of the subject: its tag, a class, an id.)
-  std::optional<ElementKeys> own;
-  if (!given) own.emplace(element);
-  const ElementKeys& keys = given ? *given : *own;
   const uint64_t marker = PseudoMarker(context.pseudoElement);
   if (!kept.indexed) {
     kept.indexed = true;
@@ -6157,6 +6168,18 @@ if (base == 0) kept.anyKey.push_back({rule, rule->quickMarkers()[j]});
       }
     }
   }
+  // (An element asked for a pseudo-element that no rule with animations is for has nothing to look at: its keys are not made. Keys are usable wherever the
+  // document is not in quirks mode.)
+  static const bool noMarkerSkipEarly = std::getenv("SOLAR_ANIM_NO_MARKER_SKIP") != nullptr;
+  if (!noMarkerSkipEarly && element->nodeDocument && element->nodeDocument->mode != dom::Document::Mode::Quirks && !kept.everyMarker &&
+      std::find(kept.markers.begin(), kept.markers.end(), marker) == kept.markers.end()) return false;
+  std::optional<ElementKeys> own;
+  if (!given && lazy) {
+    if (!*lazy) lazy->emplace(element);
+    given = &**lazy;
+  }
+  if (!given) own.emplace(element);
+  const ElementKeys& keys = given ? *given : *own;
   if (keys.usable) {
     static const bool noMarkerSkip = std::getenv("SOLAR_ANIM_NO_MARKER_SKIP") != nullptr;
     if (!noMarkerSkip && !kept.everyMarker && std::find(kept.markers.begin(), kept.markers.end(), marker) == kept.markers.end()) return false;
@@ -6197,11 +6220,12 @@ bool MayDeclareAnimation(dom::Element* element, const std::string& pseudo) { ret
 // (The keys of the element made once for its three pseudo-elements: they were made again for each, most of the cost of asking.)
 int MayDeclarePseudoAnimations(dom::Element* element) {
   static const std::string names[] = {"before", "after", "marker"};
+  // (Made when the first of them needs them: most elements are asked for pseudo-elements no rule with animations is for.)
   std::optional<ElementKeys> keys;
-  if (element->nodeDocument && !dom::HasShadowTrees()) keys.emplace(element);
+  const bool keyed = element->nodeDocument && !dom::HasShadowTrees();
   int mask = 0;
   for (int i = 0; i < 3; ++i) {
-    if (MayDeclareAnimationWith(element, names[i], keys ? &*keys : nullptr)) mask |= 2 << i;
+    if (MayDeclareAnimationWith(element, names[i], nullptr, keyed ? &keys : nullptr)) mask |= 2 << i;
   }
   return mask;
 }

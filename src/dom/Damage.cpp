@@ -87,7 +87,7 @@ Element* ControlOfChange(Node* node) {
 void (*g_changeHook)(Node*, uint8_t) = nullptr;
 void (*g_insertHook)(Node*) = nullptr;
 void (*g_frameDocumentHook)(Element*) = nullptr;
-void (*g_commitHook)() = nullptr;
+void (*g_commitHook)(bool viewChanged) = nullptr;
 bool g_appending = false;
 
 void NoteDamage(Node* node, uint8_t flags) {

@@ -1284,7 +1284,10 @@ void Engine::ApplyHas(dom::Element* element, bool inside) {
   }
 }
 
-void Engine::Committed() {
+void Engine::Committed(bool viewChanged) {
+  // (In a walk that only reads styles (QuietCommits), where nothing the view shows changed and nothing was matched from it that waits, what was found good is good:
+  // the commit is only of what the styles made before marked. See dom::CommitPending.)
+  if (!viewChanged && quietCommits_ > 0 && uncommitted_.empty() && !allUncommitted_) return;
   documentRulesAt_ = 0;
   // (What animations give is read from the view too.)
   const uint64_t now = ++clock_;

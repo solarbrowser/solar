@@ -888,7 +888,13 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
     const std::string pseudo = names[i];
     // (For the element itself DeclaresAnimation reads the style that is made already, or asks this itself.)
     static const bool eachAlone = std::getenv("SOLAR_PSEUDO_MAY_EACH") != nullptr;
-    if (i == 1) pseudoMay = eachAlone ? 14 : MayDeclarePseudoAnimations(element);
+    if (i == 1) {
+      // (The pseudo-elements the element can have a style of, asked first: most elements can have none, and what rules with animations there are is not looked
+      // for then.)
+      static const bool noQuick = std::getenv("SOLAR_PSEUDO_MAY_NO_QUICK") != nullptr;
+      const int possible = noQuick ? 14 : PseudoStylesPossible(element);
+      pseudoMay = !possible ? 0 : eachAlone ? possible : (MayDeclarePseudoAnimations(element) & possible);
+    }
     if (i > 0 && !(pseudoMay & (1 << i))) continue;
     if (i > 0 && eachAlone && !MayDeclareAnimation(element, pseudo)) continue;
     if (i > 0 && !HasPseudoStyle(element, pseudo)) continue;
@@ -897,6 +903,20 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
     // went through the computed-value path three times each.)
     if (i == 0) {
       static const uint16_t ids[3] = {style::PropertyIdOf("animation-name"), style::PropertyIdOf("transition-duration"), style::PropertyIdOf("transition-delay")};
+      static const bool each = std::getenv("SOLAR_ANIM_MASK_EACH") != nullptr || std::getenv("SOLAR_ANIM_MASK_UNMEMO") != nullptr;
+      // (What the texts come to is of the style the element has, which it shares with others: found once for each style.)
+      if (!each) {
+        if (const std::shared_ptr<const style::ComputedStyle> mine = ReadableStyleOfConnected(element, "")) {
+          if (mine->asksForAnimation < 0) {
+            std::string texts[3];
+            if (LonghandTextsOfStyle(*mine, ids, 3, texts)) mine->asksForAnimation = (!texts[0].empty() && texts[0] != "none") || NonZeroTime(texts[1]) || NonZeroTime(texts[2]);
+          }
+          if (mine->asksForAnimation >= 0) {
+            if (mine->asksForAnimation) mask |= 1;
+            continue;
+          }
+        }
+      }
       std::string texts[3];
       if (LonghandTextsOfConnected(element, ids, 3, texts)) {
         if ((!texts[0].empty() && texts[0] != "none") || NonZeroTime(texts[1]) || NonZeroTime(texts[2])) mask |= 1;
@@ -932,7 +952,7 @@ std::vector<FirstSeen>& FirstSeenList() {
 // The first look at an element (not its pseudo-elements) that asks for transitions and has no animations, where script would start nothing: what it would keep is kept here, and
 // script is told of the element in a list of its own, without going through it. (Most of the elements of a page with transitions are such, and each was a pass of script on the
 // first style of the page.) False where script is to look at it as it did.
-bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
+bool FirstSight(Context& ctx, dom::Element* element, bool& kept, std::optional<bool> knownBox) {
   static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
   if (off || !dom::ShadowIncludingRoot(element)->IsDocument()) return false;
   const std::shared_ptr<const style::ComputedStyle> style = StillStyleOf(element, "");
@@ -949,7 +969,7 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
   kept = false;
   if (params->names.empty()) return true;
   if (!params->hasDisplay) {
-    const std::optional<bool> box = HasBox(element);
+    const std::optional<bool> box = knownBox ? knownBox : HasBox(element);
     if (!box) return false;
     if (!*box) return true;
   }
@@ -967,7 +987,9 @@ struct Walked {
   uint32_t stamp = 0, epoch = 0;
 };
 
-void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level) {
+// `shown`: nothing above the children of `node` has display none (what the walk went down through it had not), so that whether one has a box is a matter of its
+// own display.
+void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level, bool shown) {
   const bool forced = all || level;
   static const bool everything = std::getenv("SOLAR_ALL_ANIM_CANDIDATES") != nullptr;
   // What is kept of each element, in one table: the walk, its styles' ask and what was given (three tables were three looks for each element of a page at every flush).
@@ -1017,7 +1039,13 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
         const bool first = last == 0;
         last = epoch;
         bool kept = false;
-        if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
+        static const bool walkUp = std::getenv("SOLAR_ANIM_HASBOX_WALK") != nullptr;
+        std::optional<bool> box;
+        if (shown && !walkUp) {
+          const std::optional<bool> none = DisplayNoneOfConnected(element);
+          if (none) box = !*none;
+        }
+        if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept, box)) {
           FirstSeenList().push_back({element, fullEpoch, kept});
           // (A change of its style is told from now on, and script does not look at every element it has seen at each flush. Where the engine kept what its
           // transitions change from, script takes it among those it has seen only then: eight thousand cells of a page of code were a pass of script each, on the
@@ -1036,12 +1064,16 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     const bool childrenBelow = everythingBelow || record.children != versions.children || record.childAttr != versions.childAttr;
     record = {versions.subtree, versions.children, versions.childAttr, stampHere, epoch};
     // (Nothing under an element that has no box runs an animation or a transition, and its styles are not made for the sake of this: they are when it has a box again, and its own style is another then.)
+    bool below = false;
     if (!everything) {
       const std::optional<bool> none = DisplayNoneOfConnected(element);
-      if ((none ? *none : ComputedValue(ctx, element, "display") == "none") && !element->Shadow()) continue;
+      const bool isNone = none ? *none : ComputedValue(ctx, element, "display") == "none";
+      if (isNone && !element->Shadow()) continue;
+      below = shown && none && !*none;  // (where the engine told it: HasBox goes by the engine's styles)
     }
-    if (element->Shadow()) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true);
-    CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow);
+    // (What is in a shadow tree is below its host in the flat tree, but its walk is of another tree: its boxes are asked of in full.)
+    if (element->Shadow()) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true, false);
+    CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow, below && !element->Shadow());
   }
 }
 
@@ -1051,8 +1083,13 @@ Value Candidates(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
   if (!document) return out;
   NoStyleFlush noFlush;
+  // (The walk reads the style of every element and changes nothing: what the styles it makes mark is not a change of the view to it. Each was, to the styles asked for
+  // after it, which were all looked at again up to the root.)
+  static const bool loudCommits = std::getenv("SOLAR_ANIM_LOUD_COMMITS") != nullptr;
+  std::optional<style::Engine::QuietCommits> quiet;
+  if (!loudCommits) quiet.emplace();
   FirstSeenList().clear();
-  CollectCandidates(ctx, document, args.size() > 0 && qe::ToBoolean(args[0]), out, StyleEnvironmentStamp(document), false, false);
+  CollectCandidates(ctx, document, args.size() > 0 && qe::ToBoolean(args[0]), out, StyleEnvironmentStamp(document), false, false, true);
   return out;
 }
 

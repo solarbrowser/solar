@@ -451,14 +451,23 @@ void CommitPending() {
   std::vector<Node*>& list = DirtyLinks();
   // (Nothing waits to be committed, and no version has moved since the last time: the view is as it was, and no one is told it is another.)
   const bool anything = !list.empty() || g_committedDocumentVersion != g_documentVersion || g_committedStructureVersion != g_structureVersion || g_committedStateVersion != g_stateVersion;
+  // (Whether what the view shows changed: not when the nodes' only marks are of their versions and their committed versions are what they are already. The style engine
+  // marks those above an element whose style it made so, and told their committed versions itself. Taken for a change, each element a walk over the page asked the style
+  // of made the next ask look at all of its styles again.)
+  static const bool everyCommit = std::getenv("SOLAR_COMMIT_EVERY_MARK") != nullptr;
+  bool viewChanged = g_committedDocumentVersion != g_documentVersion || g_committedStructureVersion != g_structureVersion || g_committedStateVersion != g_stateVersion;
   g_committedDocumentVersion = g_documentVersion;
   g_committedStructureVersion = g_structureVersion;
   g_committedStateVersion = g_stateVersion;
   for (Node* node : list) {
-    if (!node) continue;  // (it died before this: see ~Node)
+    if (!node) {  // (it died before this: see ~Node)
+      viewChanged = true;
+      continue;
+    }
     const uint8_t mask = node->pendingMask;
     node->pendingMask = 0;
     node->committedOnce = true;
+    if (everyCommit || (mask & ~kPendingVersions) || !node->IsElement()) viewChanged = true;
     if ((mask & kPendingAttributes) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
       // (What the element kept of its attributes and of their values is what they are from here.)
@@ -482,7 +491,11 @@ void CommitPending() {
     }
     if ((mask & kPendingVersions) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
-      element->committedVersions = {element->attrVersion, element->stateVersion, element->childrenVersion, element->childAttrVersion, element->animVersion, element->animInheritVersion, element->subtreeVersion, element->subtreeSelectorVersion};
+      const Element::Versions now{element->attrVersion, element->stateVersion, element->childrenVersion, element->childAttrVersion, element->animVersion, element->animInheritVersion, element->subtreeVersion, element->subtreeSelectorVersion};
+      const Element::Versions& was = element->committedVersions;
+      if (was.attr != now.attr || was.state != now.state || was.children != now.children || was.childAttr != now.childAttr || was.anim != now.anim || was.animInherit != now.animInherit ||
+          was.subtree != now.subtree || was.selectorSubtree != now.selectorSubtree) viewChanged = true;
+      element->committedVersions = now;
     }
     if ((mask & kPendingAnimated) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
@@ -504,7 +517,7 @@ void CommitPending() {
     }
   }
   list.clear();
-  if (anything && g_commitHook) g_commitHook();
+  if (anything && g_commitHook) g_commitHook(viewChanged);
 }
 
 namespace {

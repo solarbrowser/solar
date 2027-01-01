@@ -90,6 +90,8 @@ void NoteDrawAnimated();
 // The program shows pages while they load (the window): a page that takes long to lay out is not laid out for the sizes of containers at every step of loading.
 void SetLoadThrottle(bool on);
 // Whether any rule gives the pseudo-element of the element a style.
+// Which of ::before, ::after and ::marker (2, 4, 8) HasPseudoStyle may say yes of: where a bit is not set, it says no.
+int PseudoStylesPossible(dom::Element* element);
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo);
 // Whether the element has a ::before or an ::after (as HasPseudoStyle says of each): the rules that could give either content are looked at once for both.
 bool HasBeforeOrAfterStyle(dom::Element* element);

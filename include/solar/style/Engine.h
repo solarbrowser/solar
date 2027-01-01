@@ -145,7 +145,14 @@ class Engine {
   // The node was put in a tree.
   void Inserted(dom::Node* node);
   // What changed is now what a committed view reads too: what was made from the view since the change is stale.
-  void Committed();
+  void Committed(bool viewChanged = true);
+  // While one is held, a commit that changed nothing of the view (what the styles made marked) is not taken for a change (see Committed): for a walk that reads
+  // the styles of a whole page and changes nothing.
+  struct QuietCommits {
+    QuietCommits() { ++quietCommits_; }
+    ~QuietCommits() { --quietCommits_; }
+  };
+  static inline int quietCommits_ = 0;
   // How many times an element was matched, and how many times everything was made stale: how much the changes cost, for the compare mode to say.
   uint64_t matches = 0, everything = 0;
 
