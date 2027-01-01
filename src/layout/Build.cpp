@@ -198,6 +198,20 @@ std::shared_ptr<const BoxStyle> Interned(std::shared_ptr<const BoxStyle> style) 
   for (int i = 0; i < 4; ++i) mix(std::hash<double>()(s.margin[i].value) ^ std::hash<double>()(s.padding[i].value) * 3 ^ std::hash<double>()(s.border[i]) * 7);
   mix(std::hash<std::string>()(s.color.str()));
   mix(std::hash<std::string>()(s.backgroundColor.str()));
+  // (And what a pseudo-element's content, a counter or a font tells apart: 5000 line numbers of a code view (::before { content: attr(data-line-number) }) were one
+  // bucket, and each new style was compared with every one before it, 3.5 s of a first layout.)
+  mix(std::hash<std::string_view>()(std::string_view(s.content.str())));
+  mix(std::hash<std::string_view>()(std::string_view(s.counterIncrement.str())) * 5 ^ std::hash<std::string_view>()(std::string_view(s.counterReset.str())) * 11);
+  mix(std::hash<std::string_view>()(std::string_view(s.fontFamily.str())) ^ std::hash<std::string_view>()(std::string_view(s.lang.str())) * 13);
+  // (And what a long list tells its rows apart by, each row a style of its own: where it is (top, a translate), its place in a stack, a flex order or a grid line. A
+  // list of 5000 rows placed each by its own transform took 1.5 s to build, by `top` 0.5, by a grid line 1.7.)
+  for (int i = 0; i < 4; ++i) mix(std::hash<double>()(s.inset[i].value) + static_cast<size_t>(s.inset[i].kind) * 17 + static_cast<size_t>(i));
+  const auto text = [](const ThinString& t) { return std::hash<std::string_view>()(std::string_view(t.str())); };
+  mix(text(s.transform) ^ text(s.translate) * 3 ^ text(s.rotate) * 5 ^ text(s.scale) * 7 ^ text(s.zIndex) * 11);
+  mix(text(s.gridColumnStart) ^ text(s.gridColumnEnd) * 3 ^ text(s.gridRowStart) * 5 ^ text(s.gridRowEnd) * 7 ^ text(s.transformOrigin) * 11);
+  mix(static_cast<size_t>(s.order) * 0x9e3779b97f4a7c15ull ^ std::hash<double>()(s.opacity) ^ std::hash<double>()(s.flexBasis.value) * 3 ^ std::hash<double>()(s.minWidth.value) * 5 ^
+      std::hash<double>()(s.minHeight.value) * 7 ^ std::hash<double>()(s.maxWidth.value) * 11 ^ std::hash<double>()(s.maxHeight.value) * 13 ^ std::hash<double>()(s.textIndent.value) * 19 ^
+      static_cast<size_t>(s.fontWeight) * 23 ^ std::hash<double>()(s.flexGrow) * 29);
   using Handles = std::unordered_map<const BoxStyle*, std::weak_ptr<const BoxStyle>>;
   static Handles& handles = *new Handles();
   std::vector<const BoxStyle*>& list = table[h];

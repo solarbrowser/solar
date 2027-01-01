@@ -15,6 +15,7 @@
 #include "solar/css/Shorthands.h"
 #include "solar/css/Syntax.h"
 #include "solar/css/Values.h"
+#include "solar/dom/Node.h"
 
 namespace solar::style {
 
@@ -460,6 +461,15 @@ std::optional<css::ComponentValues> ComputedStyle::Typed(const css::RegisteredPr
   return css::ParseComponentValues(css::SerializeValue(match.normalized));
 }
 
+namespace {
+// The element attr() reads (AttrElementScope), and how many values were read from one or could not be for want of one: a value that was is not kept in the style.
+thread_local const dom::Element* t_attrElement = nullptr;
+thread_local uint64_t t_attrTouched = 0;
+}  // namespace
+
+AttrElementScope::AttrElementScope(const dom::Element* element) : previous(t_attrElement) { t_attrElement = element; }
+AttrElementScope::~AttrElementScope() { t_attrElement = previous; }
+
 std::optional<css::ComponentValues> ComputedStyle::Substitute(const css::ComponentValues& tokens, std::vector<std::string>& visiting, bool& unknown) const {
   using Kind = css::ComponentValue::Kind;
   css::ComponentValues out;
@@ -488,7 +498,84 @@ std::optional<css::ComponentValues> ComputedStyle::Substitute(const css::Compone
       out.insert(out.end(), fallback->begin(), fallback->end());
       continue;
     }
-    if (function == "attr" || function == "if" || function.starts_with("--")) {
+    if (function == "attr") {
+      // (As the cascade of the old engine reads it: see Resolver::SubstituteValues. What is not read here, a type given by a syntax, is left to it.)
+      ++t_attrTouched;
+      if (!t_attrElement) {
+        unknown = true;
+        return std::nullopt;
+      }
+      css::ComponentValue head = value;
+      if (css::ContainsSubstitution(value.children)) {
+        size_t comma = value.children.size();
+        for (size_t i = 0; i < value.children.size(); ++i) {
+          if (value.children[i].IsToken(css::Token::Type::Comma)) {
+            comma = i;
+            break;
+          }
+        }
+        std::optional<css::ComponentValues> before = Substitute(css::ComponentValues(value.children.begin(), value.children.begin() + static_cast<std::ptrdiff_t>(comma)), visiting, unknown);
+        if (!before) return std::nullopt;
+        head.children = std::move(*before);
+        head.children.insert(head.children.end(), value.children.begin() + static_cast<std::ptrdiff_t>(comma), value.children.end());
+      }
+      css::AttrCall call;
+      if (!css::ParseAttrCall(head, call)) return std::nullopt;
+      if (call.type == css::AttrCall::Type::Syntax) {
+        unknown = true;
+        return std::nullopt;
+      }
+      const dom::Attr* attribute = nullptr;
+      if (!call.hasNamespace) {
+        attribute = call.anyNamespace ? t_attrElement->FindAttribute(call.name) : t_attrElement->FindAttribute("", call.name);
+        if (!attribute && t_attrElement->namespaceUri == "http://www.w3.org/1999/xhtml") {
+          std::string lower = call.name;
+          for (char& c : lower) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+          }
+          attribute = call.anyNamespace ? t_attrElement->FindAttribute(lower) : t_attrElement->FindAttribute("", lower);
+        }
+      }
+      bool ok = false;
+      if (attribute) {
+        const std::string& text = attribute->Value();
+        if (call.type == css::AttrCall::Type::Raw) {
+          css::ComponentValue string;
+          string.token.type = css::Token::Type::String;
+          string.token.value = text;
+          out.push_back(std::move(string));
+          ok = true;
+        } else {
+          css::ComponentValues parsed = css::ParseComponentValues(text);
+          while (!parsed.empty() && parsed.front().IsWhitespace()) parsed.erase(parsed.begin());
+          while (!parsed.empty() && parsed.back().IsWhitespace()) parsed.pop_back();
+          if (parsed.size() == 1 && parsed[0].IsToken(css::Token::Type::Number)) {
+            css::ComponentValue number = parsed[0];
+            if (call.type == css::AttrCall::Type::Unit) {
+              number.token.type = call.unit == "%" ? css::Token::Type::Percentage : css::Token::Type::Dimension;
+              if (call.unit != "%") number.token.value = call.unit;
+            }
+            out.push_back(std::move(number));
+            ok = true;
+          }
+        }
+      }
+      if (ok) continue;
+      if (call.hasFallback) {
+        std::optional<css::ComponentValues> fallback = Substitute(call.fallback, visiting, unknown);
+        if (!fallback) return std::nullopt;
+        out.insert(out.end(), fallback->begin(), fallback->end());
+        continue;
+      }
+      if (!call.explicitType || call.type == css::AttrCall::Type::Raw) {
+        css::ComponentValue empty;
+        empty.token.type = css::Token::Type::String;
+        out.push_back(std::move(empty));
+        continue;
+      }
+      return std::nullopt;
+    }
+    if (function == "if" || function.starts_with("--")) {
       unknown = true;
       return std::nullopt;
     }
@@ -662,9 +749,12 @@ std::optional<Value> ComputedStyle::Get(PropertyId property) const {
   const bool outer = sizing_, outerColor = coloring_;
   sizing_ = sizing_ || property == FontSizeProperty();
   coloring_ = coloring_ || property == color;
+  const uint64_t attrBefore = t_attrTouched;
   const std::optional<Value> value = Work(property);
   sizing_ = outer;
   coloring_ = outerColor;
+  // (What came from an element's attributes, or could not for want of the element, is that element's, or the next one's to work out: not the style's to keep.)
+  if (t_attrTouched != attrBefore) return value;
   // (Working it out may have asked for others, and put them in.)
   computed_.insert(std::lower_bound(computed_.begin(), computed_.end(), property, below), {property, value});
   return value;

@@ -4437,6 +4437,8 @@ bool EngineValue(dom::Element* element, const std::string& property, const std::
   }
   g_engineAsking = true;
   style::Engine& engine = DocumentEngine(element);
+  // (attr() is read from the element, the one a pseudo-element is of: a value that has one is worked out here, and not left to the old engine's cascade.)
+  const style::AttrElementScope attrScope(element);
   std::shared_ptr<const style::ComputedStyle> mine;
   if (StartingStyleFor(element, pseudo)) {
     css::MatchContext context;
