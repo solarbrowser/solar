@@ -81,6 +81,7 @@
 #include "solar/paint/GlRuntime.h"
 #include "solar/gui/Services.h"
 #include "solar/gui/Chrome.h"
+#include "solar/gui/MemoryReport.h"
 #include "solar/gui/Platform.h"
 #include "solar/gui/Sandbox.h"
 #include "solar/gui/Library.h"
@@ -103,7 +104,9 @@
 #include "solar/web-api/WebStorage.h"
 #include "solar/web-api/CacheStore.h"
 #include "solar/gui/SdlAudio.h"
+#include "solar/media/Mse.h"
 #include "solar/media/Player.h"
+#include "solar/font/Face.h"
 #include "solar/web-api/Compression.h"
 #include "solar/web-api/Crypto.h"
 #include "solar/web-api/IndexedDb.h"
@@ -813,6 +816,7 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
     scripts_.clear();
   }
   size_t ScriptCount() const { return scripts_.size(); }
+  size_t ResourceCount() const { return resources_.size(); }
   bool Loading() const {
     for (const auto& entry : resources_) {
       if (!entry.second->done) return true;
@@ -1481,6 +1485,12 @@ int main(int argc, char** argv) {
   ::signal(SIGTERM, [](int) { __llvm_profile_write_file(); ::_exit(0); });
 #endif
   if (argc >= 2 && std::strcmp(argv[1], "--renderer") == 0) {
+    // (SOLAR_MEMORY: where this process's memory is, every few seconds. The browser's own bar and panels are pages of their own: "ui".)
+    {
+      const std::string first = argc >= 3 ? argv[2] : "";
+      const bool ui = first.rfind(solar::gui::kChromeAddress, 0) == 0 || first.rfind(solar::gui::kSideTabsAddress, 0) == 0 || first.rfind(solar::gui::kSidebarAddress, 0) == 0;
+      solar::gui::memory::Start(ui ? "ui" : "page");
+    }
     // The renderer process: it ends if the browser does, and a connection that is shut is not a signal.
 #if defined(__linux__)
     ::prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -1602,6 +1612,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> before;
     size_t front = 0;
     if (argc <= 1 && solar::gui::Settings::Instance().Get("restore") == "on") before = solar::gui::Library::Instance().SavedTabs(front);
+    solar::gui::memory::Start("browser");
     result = solar::gui::RunWindow(window, renderer, services, std::move(launcher), address.starts_with("file://"), address, before, front);
   }
   SDL_DestroyRenderer(renderer);
@@ -3176,6 +3187,25 @@ int PageMain(Shared& shared, int argc, char** argv) {
     if (!dirty && !collectedIdle && Clock::now() - lastFrameEnd > std::chrono::seconds(1)) {
       collectedIdle = true;
       mi_collect(true);
+    }
+    // (SOLAR_MEMORY: what the page's parts hold, counted on its own thread for the report.)
+    if (static std::chrono::steady_clock::time_point memoryCounted; solar::gui::memory::Due(memoryCounted) && realm && document) {
+      solar::html::RunInRealm(*realm, [&] {
+        solar::gui::memory::FillDocument(document);
+        solar::gui::memory::FillCollector();
+      });
+      solar::gui::memory::FillAllocator();
+      solar::gui::memory::Set("network: what was fetched, kept", static_cast<double>(browser.CachedBytes()), solar::gui::memory::Pool::Malloc, browser.ResourceCount(), "fetched (scripts' text is held by the engine too)");
+      size_t players = 0, pictures = 0, pictureBytes = 0, onCard = 0;
+      solar::media::HeldPictures(players, pictures, pictureBytes, onCard);
+      solar::gui::memory::Set("video: decoded pictures", static_cast<double>(pictureBytes), solar::gui::memory::Pool::Malloc, pictures, "pictures of " + std::to_string(players) + " players, " + std::to_string(onCard) + " on the card");
+      size_t buffers = 0, bufferBytes = 0;
+      solar::media::MseBuffer::HeldBytes(buffers, bufferBytes);
+      solar::gui::memory::Set("video: media source buffers", static_cast<double>(bufferBytes), solar::gui::memory::Pool::Malloc, buffers, "buffers");
+      size_t faces = 0, fontBytes = 0, shapedBytes = 0;
+      solar::font::Face::Held(faces, fontBytes, shapedBytes);
+      solar::gui::memory::Set("fonts: files kept in memory", static_cast<double>(fontBytes), solar::gui::memory::Pool::Malloc, faces, "faces");
+      solar::gui::memory::Set("fonts: shaped text kept", static_cast<double>(shapedBytes), solar::gui::memory::Pool::Malloc);
     }
     // (A tab that has not been shown for half a minute gives back what it can make again when it is: the pictures decoded and drawn into, on the GPU and here, what
     // was fetched and compiled for pages to come, and what the collector and the allocator can free. What the page is (its document, its scripts, what was typed

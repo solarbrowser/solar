@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "solar/gui/Chrome.h"
+#include "solar/gui/MemoryReport.h"
 #include "solar/gui/FrameBuffer.h"
 #include "solar/gui/Library.h"
 #include "solar/gui/Settings.h"
@@ -1212,6 +1213,8 @@ int RunWindow(SDL_Window* window, SDL_Renderer* renderer, BrowserServices& servi
     }
     SDL_Event event;
     if (!SDL_WaitEvent(&event)) break;
+    // (SOLAR_MEMORY: what of the allocator is in use, walked here, where this process allocates most.)
+    if (static std::chrono::steady_clock::time_point counted; memory::Due(counted)) memory::FillAllocator();
     do {
       wire::Input input;
       input.mod = static_cast<uint16_t>(SDL_GetModState());

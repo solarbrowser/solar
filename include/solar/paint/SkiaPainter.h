@@ -29,6 +29,8 @@ class SkiaPainter {
   void Forget();
   // True once after a drawing that let go of pictures the page no longer has (so that whoever holds the GPU's cache can give back their textures).
   bool TakeLetGo();
+  // What it keeps of pictures (for SOLAR_MEMORY): how many, the bytes of their decodes (whole and smaller) and of the files they were decoded from.
+  void Held(size_t& pictures, size_t& decodedBytes, size_t& encodedBytes) const;
 
  private:
   struct Impl;

@@ -170,7 +170,24 @@ uint64_t WordHash(uint32_t prefix, std::string_view word) {
 }
 }  // namespace
 
+namespace {
+// The faces there are, for what they hold (SOLAR_MEMORY): added when one is finished, taken off when it goes.
+std::mutex& FacesLock() {
+  static std::mutex lock;
+  return lock;
+}
+std::vector<const Face*>& Faces() {
+  static std::vector<const Face*> faces;
+  return faces;
+}
+const bool g_countFaces = std::getenv("SOLAR_MEMORY") != nullptr;
+}  // namespace
+
 Face::~Face() {
+  if (g_countFaces) {
+    std::lock_guard registry(FacesLock());
+    std::erase(Faces(), this);
+  }
   if (!impl_) return;
   if (impl_->font) hb_font_destroy(impl_->font);
   if (impl_->face) hb_face_destroy(impl_->face);
@@ -207,10 +224,26 @@ std::shared_ptr<Face> Face::OpenFile(const std::string& path, unsigned index) {
   return Finish(std::move(result));
 }
 
+
+void Face::Held(size_t& faces, size_t& dataBytes, size_t& shapedBytes) {
+  faces = dataBytes = shapedBytes = 0;
+  std::lock_guard registry(FacesLock());
+  for (const Face* face : Faces()) {
+    ++faces;
+    dataBytes += face->data_.capacity();
+    std::lock_guard lock(face->impl_->shapedMutex);
+    shapedBytes += face->impl_->shapedBytes;
+  }
+}
+
 std::shared_ptr<Face> Face::Finish(std::shared_ptr<Face> result) {
   Impl& impl = *result->impl_;
   // An empty face is what HarfBuzz gives for what is not a font.
   if (hb_face_get_glyph_count(impl.face) == 0) return nullptr;
+  if (g_countFaces) {
+    std::lock_guard registry(FacesLock());
+    Faces().push_back(result.get());
+  }
   impl.upem = std::max(1u, hb_face_get_upem(impl.face));
   impl.font = hb_font_create(impl.face);
   hb_font_set_scale(impl.font, static_cast<int>(impl.upem), static_cast<int>(impl.upem));
