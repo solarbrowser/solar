@@ -1880,7 +1880,8 @@ class Builder {
         return;
       }
     }
-    if (recomputed && !flat && !langBelow_ && styleBefore && style->display != Display::Contents && !element->IsHtml("html") && !element->IsHtml("body") &&
+    // (Not a shadow host: what a restyle in place asks of the nodes, that they are what they were, is of the tree under it, which has nothing of its shadow tree.)
+    if (recomputed && !flat && !host && !langBelow_ && styleBefore && style->display != Display::Contents && !element->IsHtml("html") && !element->IsHtml("body") &&
         RestyleInPlace(parent, element, styleBefore, stampBefore, style)) {
       ++g_reused;
       ++g_restyled;
