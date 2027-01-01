@@ -100,6 +100,8 @@ struct PieceGlyph {
   uint16_t cluster = 0;   // relative to the piece's begin (unless the piece has extras)
 };
 static_assert(sizeof(PieceGlyph) == 8);
+// The id of an entry of a plain piece's `glyphs` that says its character has no glyph of its own: it is covered by the glyph before it (a ligature).
+constexpr uint16_t kCoveredGlyph = 0xFFFF;
 struct GlyphOffset {
   float x = 0, y = 0;  // in em, as font::Glyph has them
 };
@@ -122,8 +124,9 @@ struct TextPiece {
   ThinVector<GlyphExtra> extras;    // one for each glyph where any glyph of the piece has an offset, or an id or a cluster too large for a PieceGlyph; empty otherwise (nearly always)
   // The box's processed text (its characters shared, not copied), when the piece is plain: each of its characters is one glyph, in order, and is below
   // font::Face::kPlainLimit (one or two bytes). The glyph is the face's own for the character with its own advance (font::Face::PlainAt), but for those in
-  // `glyphs`, which are then only those (in order of their clusters: another glyph, or another advance, as kerning makes). The glyphs are made from the text
-  // as they are read, with a GlyphReader (most of the text of a page is so: a million glyphs of 8 bytes on a long article).
+  // `glyphs`, which are then only those, in order of their clusters: another glyph, or another advance, as kerning makes, or none where the character is
+  // covered by the glyph before it (kCoveredGlyph: a ligature). The glyphs are made from the text as they are read, with a GlyphReader (most of the text of a
+  // page is so: a million glyphs of 8 bytes on a long article).
   ThinString plain;
   // How many glyphs it has.
   size_t GlyphCount() const {
@@ -131,6 +134,7 @@ struct TextPiece {
     size_t count = 0;
     const char* text = plain.data();
     for (uint32_t i = begin; i < end; ++i) count += (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80;
+    for (const PieceGlyph& kept : glyphs) count -= kept.id == kCoveredGlyph;
     return count;
   }
   // The glyph at an index, of a piece that is not plain (a plain one is read with a GlyphReader).
@@ -174,16 +178,27 @@ class GlyphReader {
       if (more_) glyph_ = {piece_.IdAt(index_), piece_.ClusterAt(index_), piece_.glyphs[index_].advance, piece_.OffsetAt(index_)};
       return;
     }
-    const size_t at = piece_.begin + byte_;
-    more_ = at < piece_.end;
-    if (!more_) return;
     const char* text = piece_.plain.data();
-    const unsigned char first = static_cast<unsigned char>(text[at]);
-    char32_t c = first;
-    length_ = 1;
-    if (first >= 0x80 && at + 1 < piece_.end) {  // (two bytes at most: a plain piece has nothing above kPlainLimit)
-      c = (static_cast<char32_t>(first & 0x1F) << 6) | (static_cast<unsigned char>(text[at + 1]) & 0x3F);
-      length_ = 2;
+    size_t at;
+    char32_t c;
+    for (;;) {
+      at = piece_.begin + byte_;
+      more_ = at < piece_.end;
+      if (!more_) return;
+      const unsigned char first = static_cast<unsigned char>(text[at]);
+      c = first;
+      length_ = 1;
+      if (first >= 0x80 && at + 1 < piece_.end) {  // (two bytes at most: a plain piece has nothing above kPlainLimit)
+        c = (static_cast<char32_t>(first & 0x1F) << 6) | (static_cast<unsigned char>(text[at + 1]) & 0x3F);
+        length_ = 2;
+      }
+      // (A character the glyph before covers has none: the next character is read.)
+      if (exception_ < piece_.glyphs.size() && piece_.glyphs[exception_].cluster == byte_ && piece_.glyphs[exception_].id == kCoveredGlyph) {
+        ++exception_;
+        byte_ += length_;
+        continue;
+      }
+      break;
     }
     if (exception_ < piece_.glyphs.size() && piece_.glyphs[exception_].cluster == byte_) {
       const PieceGlyph& kept = piece_.glyphs[exception_++];

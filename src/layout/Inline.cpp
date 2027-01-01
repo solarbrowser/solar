@@ -976,25 +976,36 @@ void TakeGlyphs(TextData& data, TextPiece& tp) {
     if (plain && run.face != tp.face) plain = false;
     range(run, [&](const font::Glyph& glyph) {
       if (plain) {
-        const unsigned char c0 = next < end && next < text.size() ? static_cast<unsigned char>(text[next]) : 0xFF;
-        char32_t c = c0;
-        size_t length = 1;
-        if (c0 >= 0x80) {
-          if ((c0 & 0xE0) == 0xC0 && next + 1 < end && next + 1 < text.size() && (static_cast<unsigned char>(text[next + 1]) & 0xC0) == 0x80) {
-            c = (static_cast<char32_t>(c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[next + 1]) & 0x3F);
-            length = 2;
-          } else {
-            c = font::Face::kPlainLimit;
+        // (The character at a byte, and how many bytes it is; none where it is not one a plain piece can have.)
+        const auto character = [&](size_t at, char32_t& c) -> size_t {
+          const unsigned char c0 = at < end && at < text.size() ? static_cast<unsigned char>(text[at]) : 0xFF;
+          c = c0;
+          if (c0 < 0x80) return 1;
+          if ((c0 & 0xE0) == 0xC0 && at + 1 < end && at + 1 < text.size() && (static_cast<unsigned char>(text[at + 1]) & 0xC0) == 0x80) {
+            c = (static_cast<char32_t>(c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[at + 1]) & 0x3F);
+            return c < font::Face::kPlainLimit ? 2 : 0;
           }
+          return 0;
+        };
+        // (The characters before the glyph's that no glyph begins at are of the glyph before, a ligature: kept as covered.)
+        if (glyph.cluster < next || glyph.cluster >= end || (glyph.cluster > next && count == 0)) plain = false;
+        while (plain && next < glyph.cluster) {
+          char32_t c;
+          const size_t length = character(next, c);
+          if (!length || next - begin > UINT16_MAX) plain = false;
+          else exceptions.push_back({0, kCoveredGlyph, static_cast<uint16_t>(next - begin)});
+          next += length;
         }
-        if (c >= font::Face::kPlainLimit || glyph.cluster != next || glyph.xOffset != 0 || glyph.yOffset != 0) plain = false;
+        char32_t c = 0;
+        const size_t length = plain ? character(next, c) : 0;
+        if (!length || glyph.xOffset != 0 || glyph.yOffset != 0) plain = false;
         else {
           const font::Face::PlainGlyph& own = tp.face->PlainAt(c);
           if (glyph.id != own.id || static_cast<float>(glyph.advance) != own.advance) {
             // (Another glyph for the character, or another advance, as kerning gives a pair: kept as it is, the others made from the text. A line of text
             // in most fonts has a few.)
             const size_t cluster = next - begin;
-            if (glyph.id > UINT16_MAX || cluster > UINT16_MAX) plain = false;
+            if (glyph.id >= kCoveredGlyph || cluster > UINT16_MAX) plain = false;
             else exceptions.push_back({static_cast<float>(glyph.advance), static_cast<uint16_t>(glyph.id), static_cast<uint16_t>(cluster)});
           }
         }
@@ -1003,6 +1014,16 @@ void TakeGlyphs(TextData& data, TextPiece& tp) {
       ++count;
     });
     if (count > before) ++crossed;
+  }
+  // (What is left after the last glyph is of it.)
+  while (plain && count > 0 && next < end) {
+    const unsigned char c0 = next < text.size() ? static_cast<unsigned char>(text[next]) : 0xFF;
+    size_t length = c0 < 0x80 ? 1 : 0;
+    if ((c0 & 0xE0) == 0xC0 && next + 1 < end && next + 1 < text.size() && (static_cast<unsigned char>(text[next + 1]) & 0xC0) == 0x80 &&
+        ((static_cast<char32_t>(c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[next + 1]) & 0x3F)) < font::Face::kPlainLimit) length = 2;
+    if (!length || next - begin > UINT16_MAX) plain = false;
+    else exceptions.push_back({0, kCoveredGlyph, static_cast<uint16_t>(next - begin)});
+    next += length;
   }
   // (Plain where what is kept of it is less than its glyphs.)
   if (plain && next == end && crossed == 1 && exceptions.size() * 2 <= count) {
