@@ -22,6 +22,28 @@ using Quanta::Value;
 namespace {
 
 size_t g_registrations = 0;
+// Of them, those of observers the host's own scripts made for some elements only (see __solarObserveTags), and the names of those elements, of all of them. Where every
+// registration is one of them (the image, media and track scripts of every window), a change that touches none of the names makes no record at all: every node a page's
+// parser inserted, and every node a page's script inserted or changed, had a record made and looked through for the three of them.
+size_t g_tagRegistrations = 0;
+std::vector<std::string> g_watchedTags;
+bool Tagged(const Registration& registration);
+bool OnlyTagObservers() { return g_registrations == g_tagRegistrations; }
+bool WatchedTag(const Node* node) {
+  return node->IsElement() && std::find(g_watchedTags.begin(), g_watchedTags.end(), static_cast<const Element*>(node)->localName) != g_watchedTags.end();
+}
+bool TouchesWatchedTags(const std::vector<Node*>& added, const std::vector<Node*>& removed) {
+  for (const std::vector<Node*>* list : {&added, &removed}) {
+    for (Node* root : *list) {
+      if (WatchedTag(root)) return true;
+      if (!root->firstChild) continue;
+      for (Node* node = root->NextInTree(root); node; node = node->NextInTree(root)) {
+        if (WatchedTag(node)) return true;
+      }
+    }
+  }
+  return false;
+}
 uint64_t g_nextId = 1;
 
 char g_observerPrototypeKey;
@@ -121,6 +143,8 @@ void Schedule(JsMutationObserver* observer) {
 
 bool Contains(const std::vector<std::string>& list, const std::string& name) { return std::find(list.begin(), list.end(), name) != list.end(); }
 
+bool Tagged(const Registration& registration) { return !static_cast<const JsMutationObserver*>(registration.observer)->tags.empty(); }
+
 // Whether a node a childList record adds or removes is an element with one of the names, or has one under it.
 bool TouchesTags(const PendingRecord& record, const std::vector<std::string>& tags) {
   const auto wanted = [&](Node* node) {
@@ -187,10 +211,26 @@ void Queue(PendingRecord base, bool coalesce = false) {
 Value ObserveTags(Context& ctx, Value, qe::Args args, Value) {
   JsMutationObserver* observer = args.size() > 1 ? DOMObject::Cast<JsMutationObserver>(args[0]) : nullptr;
   if (!observer) return qe::Undefined();
+  // (Its registrations are counted as an observer's of some elements from now on: g_tagRegistrations.)
+  size_t registrations = 0;
+  std::vector<Node*> nodes = observer->nodes;
+  std::sort(nodes.begin(), nodes.end());
+  nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+  for (Node* node : nodes) {
+    if (!node->Registrations()) continue;
+    for (const Registration& registration : *node->Registrations()) registrations += registration.observer == observer;
+  }
+  const bool was = !observer->tags.empty();
   observer->tags.clear();
   const Value list = args[1];
   const uint32_t length = qe::ToUint32(ctx, qe::Get(ctx, list, "length"));
   for (uint32_t i = 0; i < length; ++i) observer->tags.push_back(qe::ToWtf8(ctx, qe::Get(ctx, list, qe::FromWtf8(ctx, std::to_string(i)))));
+  for (const std::string& tag : observer->tags) {
+    if (std::find(g_watchedTags.begin(), g_watchedTags.end(), tag) == g_watchedTags.end()) g_watchedTags.push_back(tag);
+  }
+  const bool is = !observer->tags.empty();
+  if (!was && is) g_tagRegistrations += registrations;
+  if (was && !is) g_tagRegistrations -= registrations;
   return qe::Undefined();
 }
 
@@ -204,8 +244,14 @@ void RemoveRegistrations(Node* node, const std::function<bool(const Registration
   if (!node->Registrations()) return;
   auto& list = *node->Registrations();
   const size_t before = list.size();
-  std::erase_if(list, predicate);
+  size_t tagged = 0;
+  std::erase_if(list, [&](const Registration& r) {
+    const bool gone = predicate(r);
+    if (gone && Tagged(r)) ++tagged;
+    return gone;
+  });
   g_registrations -= before - list.size();
+  g_tagRegistrations -= tagged;
 }
 
 Value MakeRecord(Context& ctx, const PendingRecord& record) {
@@ -358,6 +404,7 @@ Value Observe(Context& ctx, Value t, qe::Args args, Value) {
   registration.observer = self;
   registration.options = options;
   registration.id = g_nextId++;
+  g_tagRegistrations += Tagged(registration);
   target->MakeRegistrations().push_back(std::move(registration));
   ++g_registrations;
   self->nodes.push_back(target);
@@ -464,6 +511,8 @@ void QueueSlotChange(Element* slot) {
 }
 
 void QueueChildListRecord(Node* target, const std::vector<Node*>& added, const std::vector<Node*>& removed, Node* previousSibling, Node* nextSibling) {
+  static const bool always = std::getenv("SOLAR_EVERY_MUTATION_RECORD") != nullptr;
+  if (!always && OnlyTagObservers() && !TouchesWatchedTags(added, removed)) return;
   PendingRecord record;
   record.type = "childList";
   record.target = target;
@@ -475,6 +524,8 @@ void QueueChildListRecord(Node* target, const std::vector<Node*>& added, const s
 }
 
 void QueueAttributeRecord(Element* element, const std::string& name, const std::string& namespaceUri, const std::optional<std::string>& oldValue) {
+  static const bool always = std::getenv("SOLAR_EVERY_MUTATION_RECORD") != nullptr;
+  if (!always && OnlyTagObservers() && !WatchedTag(element)) return;
   PendingRecord record;
   record.type = "attributes";
   record.target = element;
@@ -534,6 +585,7 @@ void RegisterTransientObservers(Node* node, Node* oldParent) {
       transient.options = registration.options;
       transient.transient = true;
       transient.source = registration.id;
+      g_tagRegistrations += Tagged(transient);
       node->MakeRegistrations().push_back(std::move(transient));
       node->NoteWrite();
       ++g_registrations;
