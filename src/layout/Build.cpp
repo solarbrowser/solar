@@ -1846,13 +1846,21 @@ class Builder {
     }
     // Whether the box of the element depends on more than the DOM nodes under it: a shadow host and a slot are made of other trees, and what is in a shadow tree or
     // slotted is where it is by the flat tree. Their boxes are made again each time, and so are those above them (volatileSubtree).
-    bool flat = false;
+    // A shadow host's count of what changed under it counts what changes in its shadow tree and what is assigned to its slots (see dom::NoteFlatTreeChange): its box is
+    // taken over as any other's, and what is made again in it stops at it. A slot and what is assigned to one are still made again with the host they are in: what a
+    // slot holds is not under it in the tree.
+    static const bool noHostReuse = std::getenv("SOLAR_NO_SHADOW_REUSE") != nullptr;
+    bool flat = false, host = false;
     if (reuse_.shadows) {
-      flat = element->ShadowRootInView() || dom::IsSlot(element) || dom::AssignedSlotOf(element);
-      if (!flat) {
-        const dom::Node* top = element;
-        while (dom::ParentOf(top)) top = dom::ParentOf(top);
-        flat = !top->IsDocument();
+      flat = dom::IsSlot(element) || dom::AssignedSlotOf(element);
+      host = !noHostReuse && element->ShadowRootInView();
+      if (noHostReuse) {
+        flat = flat || element->ShadowRootInView();
+        if (!flat) {
+          const dom::Node* top = element;
+          while (dom::ParentOf(top)) top = dom::ParentOf(top);
+          flat = !top->IsDocument();
+        }
       }
     }
     // (A box taken out of the flow is placed by what is around it, by an anchor among it: it is made again each time, as what it is placed by may have changed.)
@@ -1877,7 +1885,9 @@ class Builder {
       Box** box;
       uint64_t before, listBefore;
       bool sameDom;
+      bool host;
       ~Seal() {
+        if (host) b->volatileEvents_ = before;  // (what is made again with the host is made again with it only)
         if (!*box) return;
         (*box)->sameDom = sameDom;
         (*box)->volatileSubtree = b->volatileEvents_ != before || b->listEvents_ != listBefore;
@@ -1887,7 +1897,7 @@ class Builder {
     };
     Box* sealed = nullptr;
     const bool sameDom = canReuse_ && !flat && element->subtreeBuilt == element->VersionsInView().subtree;
-    Seal seal{this, element, &sealed, volatileBefore, listEvents_, sameDom};
+    Seal seal{this, element, &sealed, volatileBefore, listEvents_, sameDom, host};
     // A list numbers its own items (it resets the counter): what is numbered inside it is no reason for what is around it to be made again.
     struct ListScope {
       Builder* b;
