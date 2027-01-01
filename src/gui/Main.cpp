@@ -287,7 +287,9 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       if (realm != pageRealm_ && top) bundle->host->SetTopUrl(*top);
     }
   }
-  qe::Realm* CreateRealm() override {
+  qe::Realm* CreateRealm() override { return CreateRealmAt(pageUrl_); }
+  // A realm for the page that is to be at `address` (the window made ahead while its document is on the way: see WindowAhead in PageMain).
+  qe::Realm* CreateRealmAt(const std::string& address) {
     auto bundle = std::make_unique<RealmBundle>();
     qe::Isolate::RealmOptions options;
     options.installConsole = false;
@@ -313,14 +315,14 @@ class Browser : public solar::html::FrameEnvironment, public solar::webapi::Work
       solar::webapi::InstallWebAudioNatives(realm);
       if (uiLink_) solar::gui::InstallDialogNatives(realm, *uiLink_);
       // (The browser's own interface page, and no other, can ask the browser for things.)
-      if (uiLink_ && (solar::gui::IsInterfaceAddress(pageUrl_) || pageUrl_ == solar::gui::kSettingsAddress || pageUrl_ == solar::gui::kNewTabAddress || pageUrl_ == solar::gui::kDownloadsAddress || pageUrl_ == solar::gui::kTaskManagerAddress)) solar::gui::InstallUiNatives(realm, *uiLink_);
+      if (uiLink_ && (solar::gui::IsInterfaceAddress(address) || address == solar::gui::kSettingsAddress || address == solar::gui::kNewTabAddress || address == solar::gui::kDownloadsAddress || address == solar::gui::kTaskManagerAddress)) solar::gui::InstallUiNatives(realm, *uiLink_);
       solar::webapi::InstallCanvasNatives(realm);
       solar::webapi::InstallWebGlNatives(realm);
       solar::webapi::InstallImageLoadNatives(realm);
       solar::web::FetchHost::Config config;
       config.loop = &loop_;
       config.client = &client_;
-      config.pageUrl = *solar::url::Parse(pageUrl_.empty() ? "about:blank" : pageUrl_);
+      config.pageUrl = *solar::url::Parse(address.empty() ? "about:blank" : address);
       config.afterScript = [this] { events_.AfterScript(); };
       bundle->host = std::make_unique<solar::web::FetchHost>(realm.GetContext(), config);
       // What the page's service worker script (src/web-api/js/serviceworker.js) tells the program: whether the page is controlled, and its answers for resources.
@@ -1878,6 +1880,31 @@ int PageMain(Shared& shared, int argc, char** argv) {
   // `stream`: the page is parsed as it comes from this fetch (`markup` is what came first), not once all of it is here.
   std::string committingReferrer;
   uint32_t committingNavigation = 0;  // (the navigation the browser has for what is being committed)
+  // The window made ahead. A page's window (its realm, a document and the browser's scripts run in it) was made when its document came, after the wait for the network
+  // and before the first byte of it was parsed: a fifth of the work of an empty page's load, and all of it after the wait. It is made while the document is on the way
+  // instead (prepareWindow below), for the address asked for, and the document that comes is put in it when it is of the same origin (what the window's scripts read of
+  // the address as they are run, the User-Agent of the host, whether the context is secure, the storage, is the origin's; the rest is read as the page asks). One of
+  // another origin (a redirect to another host, to https) is made as before, and the one made ahead is let go. SOLAR_NO_WINDOW_AHEAD=1 makes none.
+  struct WindowAhead {
+    qe::Realm* realm = nullptr;
+    solar::dom::Document* document = nullptr;
+    std::string origin;
+  } ahead;
+  const auto originOf = [](const std::string& where) -> std::string {
+    if (where.rfind("http://", 0) != 0 && where.rfind("https://", 0) != 0) return std::string();
+    const std::optional<solar::url::Url> parsed = solar::url::Parse(where);
+    return parsed && parsed->host ? solar::url::SerializeOrigin(*parsed) : std::string();
+  };
+  const auto dropWindowAhead = [&] {
+    if (!ahead.realm) return;
+    timers.DropRealm(ahead.realm);
+    if (ahead.document) {
+      solar::dom::DisposeDocument(ahead.document);
+      solar::css::ForgetDocument(ahead.document);
+    }
+    browser.ReleaseRealm(ahead.realm);
+    ahead = WindowAhead{};
+  };
   const auto commit = [&](const std::string& where, std::string markup, std::string type, const Clock::time_point& started, Collector* stream = nullptr) {
     // (SOLAR_INJECT_HEAD=file: the text of the file is put right after <head> of each page that comes, for looking into what a page's scripts do.)
     if (const char* inject = std::getenv("SOLAR_INJECT_HEAD")) {
@@ -1947,14 +1974,27 @@ int PageMain(Shared& shared, int argc, char** argv) {
       browser.TrimResources(48u << 20);
       isolate->CollectGarbage();
     }
-    realm = browser.CreateRealm();
-    browser.SetPageRealm(realm);
-    solar::html::RunInRealm(*realm, [&] {
-      document = solar::dom::NewDocument(realm->GetContext(), true);
+    if (const std::string origin = originOf(address); ahead.realm && !origin.empty() && origin == ahead.origin) {
+      // (The window made while the document was on the way: it is the page's now, at the address the document came from.)
+      realm = ahead.realm;
+      document = ahead.document;
+      ahead = WindowAhead{};
+      browser.SetPageRealm(realm);
+      browser.SetRealmUrl(realm, address);
       document->url = address;
       document->referrer = committingReferrer;
-      solar::html::InstallWindow(*realm, document);
-    });
+      if (timing_log) std::fprintf(stderr, "  the window made ahead is the page's\n");
+    } else {
+      dropWindowAhead();
+      realm = browser.CreateRealm();
+      browser.SetPageRealm(realm);
+      solar::html::RunInRealm(*realm, [&] {
+        document = solar::dom::NewDocument(realm->GetContext(), true);
+        document->url = address;
+        document->referrer = committingReferrer;
+        solar::html::InstallWindow(*realm, document);
+      });
+    }
     const auto loadStart = Clock::now();
     if (timing_log) std::fprintf(stderr, "[%.0f ms] LoadPage begins\n", std::chrono::duration<double, std::milli>(loadStart.time_since_epoch()).count());
     loadingPage = true;
@@ -2054,6 +2094,25 @@ int PageMain(Shared& shared, int argc, char** argv) {
     }
     return true;
   };
+  // The window of the document that is on the way is made while it is (see WindowAhead): after the request went, before anything of it came.
+  const auto prepareWindow = [&] {
+    static const bool off = std::getenv("SOLAR_NO_WINDOW_AHEAD") != nullptr;
+    if (off || !current) return;
+    const Collector& c = current->collector;
+    if (c.done || c.failed || c.status != 0 || !c.body.empty()) return;
+    const std::string origin = originOf(current->where);
+    if (origin.empty() || origin == ahead.origin) return;
+    dropWindowAhead();
+    const auto began = Clock::now();
+    ahead.origin = origin;
+    ahead.realm = browser.CreateRealmAt(current->where);
+    solar::html::RunInRealm(*ahead.realm, [&] {
+      ahead.document = solar::dom::NewDocument(ahead.realm->GetContext(), true);
+      ahead.document->url = current->where;
+      solar::html::InstallWindow(*ahead.realm, ahead.document);
+    });
+    if (std::getenv("SOLAR_GUI_TIMES")) std::fprintf(stderr, "  window made ahead in %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+  };
   // (The window is on a thread of its own: it keeps answering while the page waits.)
   browser.pointerLock_ = [&](bool on) {
     g_pointerLocked = on;
@@ -2089,6 +2148,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
     committingReferrer = arrived->referrer;
     Collector& collector = arrived->collector;
     if (collector.failed) {
+      dropWindowAhead();  // (its page did not come: a few megabytes not to keep for the next)
       if (collector.error != solar::gui::RemoteNavigation::kTransferred) std::fprintf(stderr, "fetch failed: %s\n", collector.error.c_str());
       UiCommand title;
       title.kind = UiCommand::Kind::Title;
@@ -2273,6 +2333,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
   browser.idle_ = paintEarly;
   timers.afterTask = paintEarly;
   if (!navigate(address)) return 1;
+  prepareWindow();
   // (The first page is waited for, as a program that starts with one.)
   while (current && !current->collector.done && !streamable(current->collector)) {
     const auto tStep = Clock::now();
@@ -3973,6 +4034,7 @@ int PageMain(Shared& shared, int argc, char** argv) {
       navigate(request.url, request.method, request.body, request.type,
                request.reload ? solar::gui::wire::Navigate::Kind::Reload : request.replace ? solar::gui::wire::Navigate::Kind::Replace : solar::gui::wire::Navigate::Kind::New, -1, request.referrer);
     }
+    prepareWindow();
     settleNavigation();
     // (SOLAR_GUI_SCROLL=n: the page is scrolled n times, a step each frame, for timing it.)
     if (autoScroll > 0 && !dirty && Clock::now() - programStart > std::chrono::milliseconds(std::getenv("SOLAR_GUI_SCROLL_AFTER") ? std::atoi(std::getenv("SOLAR_GUI_SCROLL_AFTER")) : 2500)) {
