@@ -2118,6 +2118,10 @@ const char* const kLazyScript = R"JS(
   // (The names of the window that wait, and what is to be done once each is there: a script of the program that would read one as the window is made, to finish
   // what it is, asks for that instead, and the file is not run for it.)
   const waiting = new Map();
+  // (A file given here as the body of a function, written in the program's own script, is run by calling it: its functions are then of that script, which a page's
+  // stack traces and Function.prototype.toString show as the browser's own, as when it runs with the others. Run by eval, they were of the page's script that
+  // touched it first, with their source for it to read.)
+  const runners = new Map();
   const lazy = (id, specs, around) => {
     const stubs = [], before = [], then = [];
     let loaded = false;
@@ -2128,9 +2132,11 @@ const char* const kLazyScript = R"JS(
       for (const [target, name, descriptor] of before) define(target, name, descriptor);
       // (Run as the global code it is, which a nested Evaluate of the host would not be: it would disturb the script that is running. What the program gave it to run with
       // is given back for the time it runs: see kWebApiLazySpec.)
-      const source = sourceOf(id);
+      const runner = runners.get(id);
+      runners.delete(id);
+      const source = runner ? "" : sourceOf(id);
       if (around) around.before();
-      try { (0, indirectEval)(source); } finally { done(); if (around) around.after(); }
+      try { if (runner) runner(); else (0, indirectEval)(source); } finally { if (!runner) done(); if (around) around.after(); }
       for (const [target, name] of stubs) if (target === globalThis && waiting.get(name) === then) waiting.delete(name);
       for (const f of then.splice(0)) f();
     };
@@ -2161,6 +2167,7 @@ const char* const kLazyScript = R"JS(
       after() { for (const [n, d] of then) { if (d) define(globalThis, n, d); else delete globalThis[n]; } then = []; },
     };
   };
+  lazy.runner = (id, f) => runners.set(id, f);
   lazy.waiting = (name) => waiting.has(name);
   lazy.whenThere = (name, f) => { const then = waiting.get(name); if (then) then.push(f); else f(); };
   define(globalThis, "__solarLazy", { configurable: true, value: lazy });
@@ -2530,12 +2537,23 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
         const LazyWebApi* generated = std::find_if(std::begin(kGeneratedLazyWebApis), std::end(kGeneratedLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
         if (generated == std::end(kGeneratedLazyWebApis)) generated = nullptr;
         static const bool eagerNative = std::getenv("SOLAR_EAGER_NATIVE_WEB_APIS") != nullptr;
+        bool native = false;
         if (!generated && !eagerNative) {
-          const LazyWebApi* native = std::find_if(std::begin(kNativeLazyWebApis), std::end(kNativeLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
-          if (native != std::end(kNativeLazyWebApis)) generated = native;
+          const LazyWebApi* found = std::find_if(std::begin(kNativeLazyWebApis), std::end(kNativeLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
+          if (found != std::end(kNativeLazyWebApis)) {
+            generated = found;
+            native = true;
+          }
         }
         if (!lazy && generated && !audit) {
-          if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) kept = source;
+          if (native) {
+            // (A file of its own IIFE: run by a function of web-api.js when it is asked for. See kLazyScript.)
+            eager += "globalThis.__solarLazy.runner(\"webapi:" + std::string(file) + "\", function () {\n";
+            eager += source;
+            eager += "\n});\n";
+          } else if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) {
+            kept = source;
+          }
           eager += "__solarLazyAt(\"webapi:" + std::string(file) + "\", " + generated->specs + ", \"" + generated->helpers + "\", \"" + generated->own + "\");\n";
         } else if (!lazy) {
           eager += source;
