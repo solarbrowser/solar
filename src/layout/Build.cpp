@@ -1105,8 +1105,13 @@ class Builder {
       while (holder && holder->anonymous && holder->parent) holder = holder->parent;
       // (What it stood under is asked of the box it is made under now: that of its parent, or, in a shadow tree, of the host, and of what it is assigned to and what
       // has no box of its own is under — every element of a page of components was made again, at every change, for standing under its host and not its parent.)
+      // (Only among boxes of the flow: a table, a ruby, and what is in them, are put in boxes of their own by what is around them, and where the element's box was put
+      // is not where it stands.)
       static const bool byParent = std::getenv("SOLAR_HOLDER_BY_PARENT") != nullptr;
-      const dom::Node* expected = !byParent && parent.node && !parent.anonymous ? parent.node : dom::ParentOf(element);
+      const auto flowOuter = [](Display d) { return d == Display::Block || d == Display::Inline || d == Display::InlineBlock || d == Display::ListItem || d == Display::FlowRoot || d == Display::InlineFlowRoot; };
+      const auto flowItem = [&](Display d) { return flowOuter(d) || d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid; };
+      const bool inFlow = parent.style && flowOuter(parent.style->display) && old->style && flowItem(old->style->display);
+      const dom::Node* expected = !byParent && inFlow && parent.node && !parent.anonymous ? parent.node : dom::ParentOf(element);
       if (!holder || holder->node != expected) return Lost(7, element);
       // Nor one made among the children of another kind of box: a flex or grid container makes its children blocks (and so a box of its own formatting context), a table
       // and a ruby put theirs in boxes of their own; the box taken over would stay what its parent before made it (an inline-flex box that was an item, put in a line now).
