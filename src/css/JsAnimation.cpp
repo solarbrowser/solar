@@ -1016,7 +1016,10 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     Record& entry = records[element];
     Walked& record = entry.walked;
     const uint32_t stampHere = Low32(stamp * 2 + (pseudos ? 1 : 0));
-    if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && !element->Shadow()) continue;
+    // (A host is passed over, shadow tree and all, as any other element: what changes in its shadow tree is counted on it (see dom::NoteFlatTreeChange). Every
+    // shadow tree of a page was walked at every flush: the thousands of a video page's comments and related videos, a twentieth of its time.)
+    static const bool walkHosts = std::getenv("SOLAR_ANIM_WALK_HOSTS") != nullptr;
+    if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && (!walkHosts || !element->Shadow())) continue;
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
     // (The walk goes down from the document: what it comes to is in the document's tree.)
@@ -1061,6 +1064,9 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     // (Everything under an element whose style is not what it was is looked at: they are styled by it. The children of an element whose children, or what they are told by, are not what they were are
     // looked at, whatever they are: it is they that the change is of.)
     const bool everythingBelow = all || record.epoch != epoch || record.stamp != stampHere;
+    // (Nothing in a shadow tree changed, and nothing it takes from its host, where the host's count and style are what they were: a host looked at because its
+    // parent's children changed is not walked again, shadow tree and all.)
+    const bool hostSame = !everythingBelow && record.subtree == versions.subtree;
     const bool childrenBelow = everythingBelow || record.children != versions.children || record.childAttr != versions.childAttr;
     record = {versions.subtree, versions.children, versions.childAttr, stampHere, epoch};
     // (Nothing under an element that has no box runs an animation or a transition, and its styles are not made for the sake of this: they are when it has a box again, and its own style is another then.)
@@ -1072,7 +1078,7 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
       below = shown && none && !*none;  // (where the engine told it: HasBox goes by the engine's styles)
     }
     // (What is in a shadow tree is below its host in the flat tree, but its walk is of another tree: its boxes are asked of in full.)
-    if (element->Shadow()) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true, false);
+    if (element->Shadow() && (walkHosts || !hostSame)) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true, false);
     CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow, below && !element->Shadow());
   }
 }
