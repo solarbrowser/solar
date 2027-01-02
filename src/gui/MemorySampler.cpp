@@ -404,7 +404,7 @@ bool SamplerSplit(double& fromC, double& fromNew) {
 }
 
 // (What MemoryReport.cpp writes, when the program was built with the sampler: the held bytes by part and by function.)
-bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions, std::vector<std::pair<std::string, double>>& large) {
+bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions, std::vector<std::pair<std::string, double>>& large, std::vector<std::pair<std::string, double>>& solarParts) {
   if (!g_on) return false;
   t_inside = true;
   {
@@ -431,6 +431,7 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
   std::map<uint32_t, uint64_t> byStack;
   for (const auto& [stack, weight] : held) byStack[stack] += weight;
   std::map<std::string, double> byPart, byFunction;
+  std::map<std::string, std::map<std::string, double>> inPart;  // Solar's parts, by function
   std::map<uint32_t, std::string> whoOf;  // the function, or the part where none was found
   for (const auto& [id, weight] : byStack) {
     std::string part = "not found (no room for its stack)";
@@ -459,6 +460,7 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
     }
     byPart[part] += static_cast<double>(weight);
     if (!function.empty()) byFunction[function] += static_cast<double>(weight);
+    if (!function.empty() && part.starts_with("solar::")) inPart[part][function] += static_cast<double>(weight);
     whoOf[id] = function.empty() ? part : part + ": " + function;
   }
   std::map<std::string, std::pair<double, size_t>> bigBy;
@@ -477,11 +479,33 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
   functions.assign(byFunction.begin(), byFunction.end());
   std::sort(functions.begin(), functions.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
   if (functions.size() > 25) functions.resize(25);
+  // (Each of Solar's parts of 2 MB and more, with the four functions that hold the most of it: the short report keeps these, where the largest functions overall are the engine's.)
+  solarParts.clear();
+  for (const auto& [part, byIt] : inPart) {
+    const double total = byPart[part];
+    if (total < 2.0 * 1024 * 1024) continue;
+    std::vector<std::pair<std::string, double>> top(byIt.begin(), byIt.end());
+    std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string line = part + ":";
+    for (size_t i = 0; i < top.size() && i < 4; ++i) {
+      std::string name = top[i].first;
+      if (name.starts_with(part + "::")) name = name.substr(part.size() + 2);
+      char mb[32];
+      std::snprintf(mb, sizeof mb, " %.1f", top[i].second / (1024.0 * 1024.0));
+      line += (i ? ", " : " ") + name + mb;
+    }
+    solarParts.emplace_back(line, total);
+  }
+  std::sort(solarParts.begin(), solarParts.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
   t_inside = false;
   return true;
 }
 
 }  // namespace solar::gui::memory
+
+// (What the engine's quanta_mimalloc_override.o also does, which the sampler's build leaves out: transparent huge pages off for the allocator's own memory. Without it a
+// program built with the sampler had tens to hundreds of megabytes more resident than one built without, of its allocator's pages held in huge pages.)
+__attribute__((constructor(101))) static void SamplerAllocatorDefaults() { mi_option_set_default(mi_option_allow_thp, 0); }
 
 // The allocation functions of C++, here in place of the engine's (quanta_mimalloc_override.o, which a program built with the sampler leaves out): they are the program's,
 // so that what the C++ library's own code allocates (the growing of a string, done in libstdc++.so) passes here too. --wrap reaches only the calls of the objects linked,
