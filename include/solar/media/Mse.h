@@ -80,6 +80,8 @@ class MseBuffer {
   std::vector<TimeRange> Buffered(int kind = -1);
   bool HasTrack(int kind);
   size_t bytes() const;
+  // What all the buffers there are hold, and how many there are (for SOLAR_MEMORY).
+  static void HeldBytes(size_t& buffers, size_t& bytes);
 
   struct Impl;
 

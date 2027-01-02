@@ -60,6 +60,10 @@ long GpuHost::pid() const { return -1; }
 #include "solar/paint/GlRuntime.h"
 #include "solar/paint/ListCodec.h"
 #include "solar/paint/SkiaPainter.h"
+#include "solar/gui/MemoryReport.h"
+#include "include/core/SkGraphics.h"
+#include <array>
+#include <map>
 
 extern char** environ;
 
@@ -119,7 +123,36 @@ void StartIdleTrim(GpuRaster& raster) {
   });
 }
 
+// (SOLAR_MEMORY: what the painter of each page keeps of its pictures, as it was after its last drawing; summed for the report.)
+std::mutex g_paintersLock;
+std::map<const paint::SkiaPainter*, std::array<size_t, 3>> g_painters;
+void NotePainter(const paint::SkiaPainter* painter, bool gone) {
+  if (!memory::On()) return;
+  std::array<size_t, 3> held{};
+  if (!gone) painter->Held(held[0], held[1], held[2]);
+  std::lock_guard lock(g_paintersLock);
+  if (gone) g_painters.erase(painter);
+  else g_painters[painter] = held;
+}
+
 void ReportMemory(GpuRaster& raster) {
+  // (SOLAR_MEMORY: the parts of the process, for the report of every process.)
+  if (static std::chrono::steady_clock::time_point counted; memory::Due(counted)) {
+    size_t frames = 0, frameBytes = 0;
+    HeldFramesSize(frames, frameBytes);
+    std::array<size_t, 3> pictures{};
+    {
+      std::lock_guard lock(g_paintersLock);
+      for (const auto& [painter, held] : g_painters) for (size_t i = 0; i < 3; ++i) pictures[i] += held[i];
+    }
+    memory::Set("pictures: decoded here", static_cast<double>(pictures[1]), memory::Pool::Malloc, pictures[0], "pictures");
+    memory::Set("pictures: their files", static_cast<double>(pictures[2]), memory::Pool::Malloc);
+    memory::Set("pictures: Skia's decodes and caches here", static_cast<double>(SkGraphics::GetResourceCacheTotalBytesUsed()), memory::Pool::Malloc);
+    memory::Set("fonts: Skia's glyph cache here", static_cast<double>(SkGraphics::GetFontCacheUsed()), memory::Pool::Malloc);
+    memory::Set("pictures: Skia's cache on the card", static_cast<double>(raster.ResourceBytes()), memory::Pool::Card);
+    memory::FillAllocator();
+    memory::Set("video: the card decoder's pictures held", static_cast<double>(frameBytes), memory::Pool::Count, frames, "pictures, " + std::to_string(frameBytes >> 20) + " MB");
+  }
   static const bool on = std::getenv("SOLAR_GPU_MEMORY") != nullptr;
   if (!on) return;
   static std::mutex mutex;
@@ -245,6 +278,7 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
         Phase("telling the page");
         channel.SendRaw(static_cast<uint8_t>(drawn ? gpu::FromGpu::Drawn : gpu::FromGpu::Failed), out.bytes());
         g_lastDrawMs.store(NowMs());
+        NotePainter(painter.get(), false);
         ReportMemory(raster);
         break;
       }
@@ -270,6 +304,7 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
   paint::gl::RunOnGlThread([&] {
     {
       GpuRaster::Scope scope(raster);
+      NotePainter(painter.get(), true);
       painter.reset();
     }
     // (And the textures that were its pictures' go now: they stayed in Skia's cache, with nothing to draw them, until another page's drawing filled it.)
@@ -513,6 +548,7 @@ SandboxPolicy GpuPolicy() {
 }
 
 int GpuMain(int controlFd) {
+  memory::Start("gpu");
 #if defined(__linux__)
   ::prctl(PR_SET_PDEATHSIG, SIGKILL);
 #endif

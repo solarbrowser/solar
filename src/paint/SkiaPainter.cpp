@@ -923,6 +923,18 @@ struct SkiaPainter::Impl {
 
 bool SkiaPainter::TakeLetGo() { return std::exchange(impl_->letGo, false); }
 
+void SkiaPainter::Held(size_t& pictures, size_t& decodedBytes, size_t& encodedBytes) const {
+  pictures = decodedBytes = encodedBytes = 0;
+  for (const auto& [data, decoded] : impl_->images) {
+    ++pictures;
+    if (decoded.source && decoded.source->bytes) encodedBytes += decoded.source->bytes->size();
+    // (A picture decoded lazily has its pixels in Skia's cache, which is counted there; one decoded here, as its bytes.)
+    if (decoded.raster && !decoded.raster->isLazyGenerated()) decodedBytes += decoded.raster->imageInfo().computeMinByteSize();
+    for (const auto& [size, image] : decoded.rendered) if (image) decodedBytes += image->imageInfo().computeMinByteSize();
+    for (const auto& [sample, image] : decoded.sampled) if (image) decodedBytes += image->imageInfo().computeMinByteSize();
+  }
+}
+
 void SkiaPainter::Forget() {
   impl_->images.clear();
   impl_->sampledBytes = 0;

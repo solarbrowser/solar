@@ -29,6 +29,8 @@
 #include "solar/gui/RemoteAudio.h"
 #include "solar/gui/Scrollbar.h"
 #include "solar/gui/RemoteStorage.h"
+#include "solar/gui/MemoryReport.h"
+#include "include/core/SkGraphics.h"
 
 namespace solar::gui {
 
@@ -284,6 +286,15 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
           break;
         default: break;
       }
+    }
+    // (SOLAR_MEMORY: what the window's painter keeps of pictures, and Skia's caches in this process.)
+    if (static std::chrono::steady_clock::time_point counted; memory::Due(counted)) {
+      size_t pictures = 0, decodedBytes = 0, encodedBytes = 0;
+      painter.Held(pictures, decodedBytes, encodedBytes);
+      memory::Set("pictures: decoded here", static_cast<double>(decodedBytes), memory::Pool::Malloc, pictures, "pictures");
+      memory::Set("pictures: their files", static_cast<double>(encodedBytes), memory::Pool::Count, 0, std::to_string(encodedBytes >> 20) + " MB (held with what was fetched)");
+      memory::Set("pictures: Skia's decodes and caches here", static_cast<double>(SkGraphics::GetResourceCacheTotalBytesUsed()), memory::Pool::Malloc);
+      memory::Set("fonts: Skia's glyph cache here", static_cast<double>(SkGraphics::GetFontCacheUsed()), memory::Pool::Malloc);
     }
     for (UiCommand& command : shared.TakeCommands()) {
       switch (command.kind) {
