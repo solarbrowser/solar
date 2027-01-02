@@ -54,6 +54,8 @@ enum class ToRenderer : uint8_t {
   // Back or forward to an entry the document the page has made (U32 n, then n steps of U32 whose and I32 by how much): the script goes there, nothing is loaded. "Whose" is
   // 0 for the page's own document, else the number a frame's document was given when it first made an entry (dom::Document::historyMover).
   Traverse = 50,
+  // Whether the page's tab is the one the window shows (U8: 1 shown, 0 not). A page starts as shown; one that is not for a while gives back what it can make again (see Compositor).
+  Visibility = 51,
 };
 enum class ToBrowser : uint8_t {
   NewBuffer = 32, Frame, Title, Clipboard, Fullscreen, PointerLock, Quit,

@@ -166,8 +166,12 @@ struct Collector {
   // where nothing above it is transformed, which makes it the same wherever the box is, and with nothing sticky under it, which is placed by the scroll.)
   bool WalkKept(const Box& c, const Rect& cabs, bool plain, bool inflowLevel) {
     static const bool off = std::getenv("SOLAR_NO_KEPT_OVERFLOW") != nullptr;
-    // (Kept for one of many children, the cards of a feed: not again for the parts of a card, which would be kept as many times over.)
-    if (off || scroller.parent != nullptr || !plain || c.children.size() + c.lines.size() < 2 || !c.parent || c.parent->children.size() < 8 || (c.FeaturesBelow() & Box::kSticky)) return false;
+    // (Kept for one of many children, the cards of a feed: not again for the parts of a card, which would be kept as many times over. And for a box with much under
+    // it, one of few children: the body of a table of five thousand rows, each of them too small to be kept, which were all walked again at each change.)
+    static const bool manyOnly = std::getenv("SOLAR_KEPT_OVERFLOW_MANY_ONLY") != nullptr;
+    if (off || scroller.parent != nullptr || !plain || c.children.size() + c.lines.size() < 2 || !c.parent || (c.FeaturesBelow() & Box::kSticky)) return false;
+    const bool few = c.parent->children.size() < 8;
+    if (few && manyOnly) return false;
     if (!tree.overflowParts) tree.overflowParts = std::make_shared<OverflowParts>();
     OverflowParts& parts = *static_cast<OverflowParts*>(tree.overflowParts.get());
     const uint64_t key = PartKey(c, inflowLevel);
@@ -182,7 +186,7 @@ struct Collector {
       Collector sub{tree, scroller, {cabs.x, cabs.y, 0, 0}};
       sub.Walk(c, cabs, plain, inflowLevel);
       work += sub.work;
-      if (sub.work < 8) {
+      if (sub.work < (few ? 512u : 8u)) {
         Merge(sub);
         return true;
       }

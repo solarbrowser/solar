@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "solar/dom/Damage.h"
 #include "solar/dom/Mutation.h"
 #include "solar/dom/Node.h"
 
@@ -138,6 +139,7 @@ std::optional<DomError> AttachShadow(Quanta::Context& ctx, Element* element, Sha
   shadow->serializable = serializable;
   element->SetShadow(shadow);
   MarkPending(element, kPendingShadow);
+  NoteFlatTreeChange(element);  // (its box is made of the shadow tree now)
   element->NoteWrite();
   ++g_shadowRoots;
   out = shadow;
@@ -201,7 +203,10 @@ std::vector<Node*> FindFlattenedSlottables(Element* slot) {
 
 void AssignSlottablesForSlot(Element* slot) {
   std::vector<Node*> slottables = FindSlottables(slot);
-  if (slottables != slot->AssignedNodes()) QueueSlotChange(slot);
+  if (slottables != slot->AssignedNodes()) {
+    QueueSlotChange(slot);
+    NoteFlatTreeChange(slot);  // (what its box holds is what is assigned to it: manual assignment changes that with no change of the tree)
+  }
   for (Node* old : slot->AssignedNodes()) {
     if (old->AssignedSlot() == slot && !Contains(slottables, old)) {
       MarkPending(old, kPendingShadow);

@@ -410,6 +410,18 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
   }
 
   void SendTo(Host& host, wire::ToRenderer type, const std::string& bytes) { host.link->SendRaw(static_cast<uint8_t>(type), bytes); }
+  // The renderers are told which of them the window shows: the one that was is told it is not, the one that is that it is (a page in a tab that is not shown
+  // gives back, after a while, what it can make again when it is).
+  uint32_t toldShown = 0;
+  void TellShown(uint32_t now) {
+    if (now == toldShown) return;
+    if (std::shared_ptr<Host> before = Find(toldShown); before && !before->gone) SendTo(*before, wire::ToRenderer::Visibility, std::string(1, '\0'));
+    if (std::shared_ptr<Host> after = Find(now); after && !after->gone) SendTo(*after, wire::ToRenderer::Visibility, std::string(1, '\1'));
+    toldShown = now;
+  }
+  void TellHidden(Host& host) {
+    if (!host.gone) SendTo(host, wire::ToRenderer::Visibility, std::string(1, '\0'));
+  }
   void NavError(Host& host, uint32_t id, const std::string& message) {
     net::ipc::Writer out;
     out.U32(id);
@@ -836,6 +848,8 @@ void Session::Impl::Swap(const std::shared_ptr<Host>& host) {
   }
   host->current = true;
   if (shown) events.shown(host->id);
+  if (shown) TellShown(host->id);
+  else TellHidden(*host);
   if (old && old != host) Retire(old);
 }
 
@@ -1121,6 +1135,7 @@ void Session::Impl::Activate(uint32_t tab) {
     shownHost.store(shown);
   }
   events.shown(shown);
+  TellShown(shown);
   PushState();
 }
 
@@ -1165,6 +1180,7 @@ void Session::Impl::CloseTab(uint32_t tab) {
         shownHost.store(0);
       }
       events.shown(0);
+      TellShown(0);
     }
   }
   PushState();

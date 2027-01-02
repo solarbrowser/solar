@@ -100,6 +100,8 @@ struct PieceGlyph {
   uint16_t cluster = 0;   // relative to the piece's begin (unless the piece has extras)
 };
 static_assert(sizeof(PieceGlyph) == 8);
+// The id of an entry of a plain piece's `glyphs` that says its character has no glyph of its own: it is covered by the glyph before it (a ligature).
+constexpr uint16_t kCoveredGlyph = 0xFFFF;
 struct GlyphOffset {
   float x = 0, y = 0;  // in em, as font::Glyph has them
 };
@@ -120,6 +122,22 @@ struct TextPiece {
   std::shared_ptr<font::Face> face;
   ThinVector<PieceGlyph> glyphs;   // advances in em, clusters relative to `begin`
   ThinVector<GlyphExtra> extras;    // one for each glyph where any glyph of the piece has an offset, or an id or a cluster too large for a PieceGlyph; empty otherwise (nearly always)
+  // The box's processed text (its characters shared, not copied), when the piece is plain: each of its characters is one glyph, in order, and is below
+  // font::Face::kPlainLimit (one or two bytes). The glyph is the face's own for the character with its own advance (font::Face::PlainAt), but for those in
+  // `glyphs`, which are then only those, in order of their clusters: another glyph, or another advance, as kerning makes, or none where the character is
+  // covered by the glyph before it (kCoveredGlyph: a ligature). The glyphs are made from the text as they are read, with a GlyphReader (most of the text of a
+  // page is so: a million glyphs of 8 bytes on a long article).
+  ThinString plain;
+  // How many glyphs it has.
+  size_t GlyphCount() const {
+    if (plain.empty()) return glyphs.size();
+    size_t count = 0;
+    const char* text = plain.data();
+    for (uint32_t i = begin; i < end; ++i) count += (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80;
+    for (const PieceGlyph& kept : glyphs) count -= kept.id == kCoveredGlyph;
+    return count;
+  }
+  // The glyph at an index, of a piece that is not plain (a plain one is read with a GlyphReader).
   uint32_t IdAt(size_t i) const { return extras.empty() ? glyphs[i].id : extras[i].id; }
   uint32_t ClusterAt(size_t i) const { return extras.empty() ? glyphs[i].cluster : extras[i].cluster; }
   GlyphOffset OffsetAt(size_t i) const { return extras.empty() ? GlyphOffset{} : extras[i].offset; }
@@ -129,6 +147,74 @@ struct TextPiece {
     size_t begin = 0, end = 0;  // in `glyphs`
   };
   ThinVector<FaceRun> faceRuns;
+};
+
+// A glyph of a piece, as it is read.
+struct GlyphRead {
+  uint32_t id = 0;
+  uint32_t cluster = 0;  // relative to the piece's begin
+  float advance = 0;     // in em
+  GlyphOffset offset;
+};
+// The glyphs of a piece, one after the other: `for (GlyphReader g(piece); g.More(); g.Next()) ... g->advance ...`. (A plain piece keeps none: each is made from
+// the character it is.)
+class GlyphReader {
+ public:
+  explicit GlyphReader(const TextPiece& piece) : piece_(piece) { Load(); }
+  bool More() const { return more_; }
+  const GlyphRead& operator*() const { return glyph_; }
+  const GlyphRead* operator->() const { return &glyph_; }
+  size_t Index() const { return index_; }
+  void Next() {
+    ++index_;
+    byte_ += length_;
+    Load();
+  }
+
+ private:
+  void Load() {
+    if (piece_.plain.empty()) {
+      more_ = index_ < piece_.glyphs.size();
+      if (more_) glyph_ = {piece_.IdAt(index_), piece_.ClusterAt(index_), piece_.glyphs[index_].advance, piece_.OffsetAt(index_)};
+      return;
+    }
+    const char* text = piece_.plain.data();
+    size_t at;
+    char32_t c;
+    for (;;) {
+      at = piece_.begin + byte_;
+      more_ = at < piece_.end;
+      if (!more_) return;
+      const unsigned char first = static_cast<unsigned char>(text[at]);
+      c = first;
+      length_ = 1;
+      if (first >= 0x80 && at + 1 < piece_.end) {  // (two bytes at most: a plain piece has nothing above kPlainLimit)
+        c = (static_cast<char32_t>(first & 0x1F) << 6) | (static_cast<unsigned char>(text[at + 1]) & 0x3F);
+        length_ = 2;
+      }
+      // (A character the glyph before covers has none: the next character is read.)
+      if (exception_ < piece_.glyphs.size() && piece_.glyphs[exception_].cluster == byte_ && piece_.glyphs[exception_].id == kCoveredGlyph) {
+        ++exception_;
+        byte_ += length_;
+        continue;
+      }
+      break;
+    }
+    if (exception_ < piece_.glyphs.size() && piece_.glyphs[exception_].cluster == byte_) {
+      const PieceGlyph& kept = piece_.glyphs[exception_++];
+      glyph_ = {kept.id, byte_, kept.advance, {}};
+      return;
+    }
+    const font::Face::PlainGlyph& own = piece_.face->PlainAt(c);
+    glyph_ = {own.id, byte_, own.advance, {}};
+  }
+  const TextPiece& piece_;
+  size_t index_ = 0;
+  uint32_t byte_ = 0;
+  uint8_t length_ = 0;
+  bool more_ = false;
+  uint32_t exception_ = 0;  // (of a plain piece: the next of its glyphs that is kept)
+  GlyphRead glyph_;
 };
 
 // Something placed on a line: text, or the edge of an inline box, or an atomic inline.
@@ -293,6 +379,9 @@ struct Box {
     std::unique_ptr<LayoutMemo> second;
     std::unique_ptr<PlacedMemo> placed;  // a box taken out of the flow: how it was placed last
     uint32_t placedSerial = 0;           // the tree in which it was last placed (see PlacedMemo)
+    // A table cell whose table moved what it holds down after it was laid out (vertical-align): by how much, and how high what it holds was before (a cell given back as it
+    // was holds it where it was moved to). Exact: the same layout again comes to the same place to the last bit.
+    double cellShift = 0, cellContent = 0;
   };
   struct MemoStore {
     LayoutMemo first;
@@ -337,7 +426,7 @@ struct Box {
   bool converted = false;  // what is in it is in the physical frame already (it has not been laid out since)
   // (The serials of trees are kept in their low 32 bits, in the room after the flags: equal is all that is asked of them.)
   uint32_t reusedIn = 0;  // the build that took it over from the tree before
-  uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
+  uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo); the complement of the serial of the one that last laid it out anew
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
   // kHeights: a box whose layout reads the height of its containing block, or whose children read whether its own is definite (a percentage height, min-height or max-height,
@@ -457,8 +546,23 @@ struct Tree {
   uint64_t paintFrom = 0;
   std::vector<const Box*> paintTouched;
   // Whether what was worked out of a box for the tree before (paintFrom) is good for this one: layout left it as it was, and nothing under it is in paintTouched.
+  // Whether layout left the box as it was in this tree: it, or a box above it that layout left as it was with all under it (a box kept with its layout, the table
+  // above a row that was given another color, is not laid out at all, and the boxes under it are not visited: every row of a table of code was worked out again
+  // for the painter and the overflow of the page at each change). Not where one on the way up was laid out anew in this tree.
+  bool LeftAsItWas(const Box& box) const {
+    static const bool selfOnly = std::getenv("SOLAR_KEPT_HIT_SELF") != nullptr;
+    const uint32_t here = static_cast<uint32_t>(serial);
+    if (selfOnly || box.hitSerial == here) return box.hitSerial == here && box.converted && !box.memoInconsistent;
+    if (!box.converted || box.memoInconsistent) return false;
+    // (A box laid out anew in a round of this tree, under one that a later round left as it was, is not as it was: laid out anew is looked at first.)
+    for (const Box* b = &box; b; b = b->parent) {
+      if (b->hitSerial == ~here) return false;
+      if (b->hitSerial == here) return b->converted && !b->memoInconsistent;
+    }
+    return false;
+  }
   bool KeptFromBefore(const Box& box) {
-    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!paintFrom || !LeftAsItWas(box)) return false;
     if (!touchedKnown) {
       touchedKnown = true;
       for (const Box* b : paintTouched) {
@@ -473,7 +577,7 @@ struct Tree {
   // places, sizes and every other part of their styles are as they were), and those they are in.
   std::vector<const Box*> geometryTouched;
   bool GeometryKeptFromBefore(const Box& box) {
-    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!paintFrom || !LeftAsItWas(box)) return false;
     if (!geometryTouchedKnown) {
       geometryTouchedKnown = true;
       for (const Box* b : geometryTouched) {

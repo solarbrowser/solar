@@ -12,6 +12,7 @@
 #include "solar/url/Parser.h"
 #include "solar/dom/CustomElements.h"
 #include "solar/net/UserAgent.h"
+#include "solar/web/FetchBindings.h"
 #include "solar/web/FetchBindingsInternal.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/web/BuiltinScripts.h"
@@ -1246,7 +1247,13 @@ const char* const kWindowScript = R"JS(
         timingObject = instance;
       },
     }, configurable: true, enumerable: false });
-    let documentBytes = 0;
+    // (The size of the document is what its markup comes to once it is complete, counted when a page first asks for it: serializing the whole document as every page
+    // loads cost as much as a tenth of the load of a large one, for a number few pages read.)
+    let documentBytes = 0, measurePending = false;
+    const bytes = () => {
+      if (measurePending) { measurePending = false; try { documentBytes = getDocument().documentElement.outerHTML.length; } catch (e) {} }
+      return documentBytes;
+    };
     const navigationEntry = Object.assign(new PerformanceEntry(getDocument().URL, "navigation", 0, 0), { initiatorType: "navigation", type: "navigate", redirectCount: 0, nextHopProtocol: getDocument().URL.startsWith("https:") ? "h2" : "http/1.1",
       renderBlockingStatus: "non-blocking", responseStatus: 200, deliveryType: "", contentType: "text/html", workerStart: 0, activationStart: 0, criticalCHRestart: 0, serverTiming: [], notRestoredReasons: null });
     for (const [field, source] of [["redirectStart", "redirectStart"], ["redirectEnd", "redirectEnd"], ["fetchStart", "fetchStart"], ["domainLookupStart", "domainLookupStart"], ["domainLookupEnd", "domainLookupEnd"], ["connectStart", "connectStart"],
@@ -1255,14 +1262,14 @@ const char* const kWindowScript = R"JS(
                                    ["domComplete", "domComplete"], ["loadEventStart", "loadEventStart"], ["loadEventEnd", "loadEventEnd"]]) {
       Object.defineProperty(navigationEntry, field, { get() { return relative(source); }, enumerable: true, configurable: true });
     }
-    for (const [field, get] of [["duration", () => relative("loadEventEnd")], ["transferSize", () => (documentBytes ? documentBytes + 300 : 0)], ["encodedBodySize", () => documentBytes], ["decodedBodySize", () => documentBytes]]) {
+    for (const [field, get] of [["duration", () => relative("loadEventEnd")], ["transferSize", () => (bytes() ? documentBytes + 300 : 0)], ["encodedBodySize", bytes], ["decodedBodySize", bytes]]) {
       Object.defineProperty(navigationEntry, field, { get, enumerable: true, configurable: true });
     }
     {
       // The document's own times, stamped as its events happen.
       const doc = getDocument();
       const stamp = (name) => { if (!timing[name]) timing[name] = Date.now(); };
-      const measured = () => { try { documentBytes = doc.documentElement.outerHTML.length; } catch (e) {} };
+      const measured = () => { if (!documentBytes) measurePending = true; };
       const complete = () => { measured(); stamp("domComplete"); };
       if (doc.readyState === "loading") {
         doc.addEventListener("readystatechange", () => { if (doc.readyState === "interactive") stamp("domInteractive"); else if (doc.readyState === "complete") complete(); }, true);
@@ -2118,6 +2125,10 @@ const char* const kLazyScript = R"JS(
   // (The names of the window that wait, and what is to be done once each is there: a script of the program that would read one as the window is made, to finish
   // what it is, asks for that instead, and the file is not run for it.)
   const waiting = new Map();
+  // (A file given here as the body of a function, written in the program's own script, is run by calling it: its functions are then of that script, which a page's
+  // stack traces and Function.prototype.toString show as the browser's own, as when it runs with the others. Run by eval, they were of the page's script that
+  // touched it first, with their source for it to read.)
+  const runners = new Map();
   const lazy = (id, specs, around) => {
     const stubs = [], before = [], then = [];
     let loaded = false;
@@ -2128,9 +2139,11 @@ const char* const kLazyScript = R"JS(
       for (const [target, name, descriptor] of before) define(target, name, descriptor);
       // (Run as the global code it is, which a nested Evaluate of the host would not be: it would disturb the script that is running. What the program gave it to run with
       // is given back for the time it runs: see kWebApiLazySpec.)
-      const source = sourceOf(id);
+      const runner = runners.get(id);
+      runners.delete(id);
+      const source = runner ? "" : sourceOf(id);
       if (around) around.before();
-      try { (0, indirectEval)(source); } finally { done(); if (around) around.after(); }
+      try { if (runner) runner(); else (0, indirectEval)(source); } finally { if (!runner) done(); if (around) around.after(); }
       for (const [target, name] of stubs) if (target === globalThis && waiting.get(name) === then) waiting.delete(name);
       for (const f of then.splice(0)) f();
     };
@@ -2149,6 +2162,7 @@ const char* const kLazyScript = R"JS(
         if (target === globalThis) waiting.set(name, then);
       }
     }
+    return ensure;
   };
   // What a script reads of the window as it starts, as the window has it now (the program's helpers, which are taken off it after, and what a page may put its own in place of:
   // URL, setTimeout): given to it for the time it runs, and what is there then is put back after.
@@ -2161,6 +2175,7 @@ const char* const kLazyScript = R"JS(
       after() { for (const [n, d] of then) { if (d) define(globalThis, n, d); else delete globalThis[n]; } then = []; },
     };
   };
+  lazy.runner = (id, f) => runners.set(id, f);
   lazy.waiting = (name) => waiting.has(name);
   lazy.whenThere = (name, f) => { const then = waiting.get(name); if (then) then.push(f); else f(); };
   define(globalThis, "__solarLazy", { configurable: true, value: lazy });
@@ -2175,6 +2190,22 @@ const char* const kXhrLazySpec = R"JS(
   const specs = [[globalThis, "XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest", false]];
   if (typeof globalThis.ProgressEvent !== "function") specs.push([globalThis, "ProgressEvent", false]);
   globalThis.__solarLazy("xhr", specs, globalThis.__solarLazy.around([...helpers, "__solarMarkTrusted", "URL"]));
+  for (const n of helpers) delete globalThis[n];
+})();
+)JS";
+
+// The streams (src/web/js/streams-*.js: ReadableStream, WritableStream, TransformStream and the rest), likewise: a page that never makes one (most: fetch's
+// bodies are read without them) does not run them. They are run by the program, with the helpers they read given back, when the page first touches one of
+// their names, or when the program is asked for a stream (a body's, a Blob's): see web::InstallFetchApisStreamsLater.
+const char* const kStreamsLazySpec = R"JS(
+(() => {
+  const helpers = ["__solarBodyState", "__solarBodyTake", "__solarBodyError", "__solarBodyWatch", "__solarBodyFilled", "__solarBodyFailed", "__solarBlobChunk", "__solarRegisterBody"];
+  const names = "ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest " +
+                "WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController TextDecoderStream TextEncoderStream " +
+                "CountQueuingStrategy ByteLengthQueuingStrategy";
+  const ensure = globalThis.__solarLazy("streams", [[globalThis, names, false]], globalThis.__solarLazy.around(helpers));
+  globalThis.__solarSetStreamsLoader(ensure);
+  delete globalThis.__solarSetStreamsLoader;
   for (const n of helpers) delete globalThis[n];
 })();
 )JS";
@@ -2284,6 +2315,13 @@ Value LazyAuditPrint(Context& ctx, Value, qe::Args args, Value) {
 const LazyWebApi kGeneratedLazyWebApis[] = {
 #include "LazyWebApis.inc"
 };
+// And the files that wait only where the program's native is there (the browser's own window): what they define there was seen by the audit with its natives stood in for
+// (SOLAR_LAZY_AUDIT=1 SOLAR_AUDIT_FAKE_NATIVES=1, then tools/lazy-web-apis.py). The window ran them whole for every page and every frame, a page that plays no sound
+// and makes no MediaSource included: 60 KB of script and the objects of some thirty interfaces. SOLAR_EAGER_NATIVE_WEB_APIS=1 runs them as before.
+const LazyWebApi kNativeLazyWebApis[] = {
+  {"mediasource.js", R"([[globalThis, "MediaSource SourceBuffer SourceBufferList __solarMediaSourceOf", false, false], [URL, "createObjectURL revokeObjectURL", true, true]])", "__solarMarkTrusted __solarMediaCanPlay __solarMediaSourceOf __solarMse __solarMseAddBuffer __solarMseAppend __solarMseBuffer __solarMseCreate __solarMseSource", "__solarMediaCanPlay __solarMseAddBuffer __solarMseAppend __solarMseBuffer __solarMseCreate __solarMseSource"},
+  {"webaudio.js", R"([[globalThis, "AudioContext OfflineAudioContext BaseAudioContext AudioBuffer AudioParam AudioNode AudioDestinationNode GainNode AudioScheduledSourceNode OscillatorNode ConstantSourceNode AudioBufferSourceNode StereoPannerNode BiquadFilterNode DelayNode DynamicsCompressorNode ChannelSplitterNode ChannelMergerNode AnalyserNode ScriptProcessorNode AudioProcessingEvent PannerNode WaveShaperNode ConvolverNode AudioListener MediaElementAudioSourceNode MediaStreamAudioSourceNode webkitAudioContext webkitOfflineAudioContext", false, false]])", "__solarAudio __solarAudioDecode __solarMarkTrusted", "__solarAudio __solarAudioDecode"},
+};
 const char* const kLazyAtScript = R"JS(Object.defineProperty(globalThis, "__solarLazyAt", { configurable: true, value: (id, specs, helpers, own) => {
   const has = (n) => Object.prototype.hasOwnProperty.call(globalThis, n);
   const kept = helpers ? helpers.split(" ").filter(has).map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]) : [];
@@ -2346,7 +2384,7 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
                              // (and the pieces the bindings of the lower layers run in each realm, which are kept compiled as these are)
                              "custom-elements.js", "node-constants.js", "dom-constants.js", "fetch-iterators.js", "encoding.js", "url-iterators.js", "css-namespace.js",
                              "css-iterators.js", "css-functions.js", "css-adopted-sheets.js", "css-escape.js", "xhr-lazy.js", "fontloading-lazy.js", "web-api-natives.js", "web-api-end.js",
-                             "web-api-helpers.js", "hide-globals.js"}) {
+                             "web-api-helpers.js", "hide-globals.js", "streams-lazy.js"}) {
       qe::HideFromStackTraces(name);
     }
     return true;
@@ -2414,6 +2452,20 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
     qe::DefineGlobalFunction(ctx, "__solarLazyDone", LazyDone, 0);
     qe::DefineGlobalFunction(ctx, "__solarMarkLazyStub", MarkLazyStub, 1);
     EvaluateBuiltin(host, kLazyScript, "lazy.js");
+  }
+  // The streams, where web::InstallFetchApisStreamsLater left them to wait (the helpers they read are on the window, and they are not): run as a function of the
+  // program's own script (see kLazyScript's runners) the first time they are asked for.
+  if constexpr (std::is_same_v<Host, qe::Realm>) {
+    Context& c = host.GetContext();
+    const Value global = qe::FromObject(c.get_global_object());
+    if (qe::IsCallable(qe::Get(c, global, "__solarRegisterBody")) && !qe::HasProperty(c, global, "ReadableStream")) {
+      std::string script = "globalThis.__solarLazy.runner(\"streams\", function () {\n";
+      script += web::StreamsSource();
+      script += "\n});\n";
+      script += kStreamsLazySpec;
+      const auto streamsResult = EvaluateBuiltin(host, script, "streams-lazy.js");
+      if (!streamsResult.ok) std::fprintf(stderr, "streams-lazy.js: %s\n", streamsResult.error.c_str());
+    }
   }
   // XMLHttpRequest, which a page of today seldom uses (it has fetch): run when the page first touches one of what it defines (it was two milliseconds of every
   // window, and what it compiled was kept by each).
@@ -2521,8 +2573,25 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
         }
         const bool lazy = std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
         const LazyWebApi* generated = std::find_if(std::begin(kGeneratedLazyWebApis), std::end(kGeneratedLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
-        if (!lazy && generated != std::end(kGeneratedLazyWebApis) && !audit) {
-          if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) kept = source;
+        if (generated == std::end(kGeneratedLazyWebApis)) generated = nullptr;
+        static const bool eagerNative = std::getenv("SOLAR_EAGER_NATIVE_WEB_APIS") != nullptr;
+        bool native = false;
+        if (!generated && !eagerNative) {
+          const LazyWebApi* found = std::find_if(std::begin(kNativeLazyWebApis), std::end(kNativeLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; });
+          if (found != std::end(kNativeLazyWebApis)) {
+            generated = found;
+            native = true;
+          }
+        }
+        if (!lazy && generated && !audit) {
+          if (native) {
+            // (A file of its own IIFE: run by a function of web-api.js when it is asked for. See kLazyScript.)
+            eager += "globalThis.__solarLazy.runner(\"webapi:" + std::string(file) + "\", function () {\n";
+            eager += source;
+            eager += "\n});\n";
+          } else if (std::string& kept = LazySources()["webapi:" + std::string(file)]; kept.empty()) {
+            kept = source;
+          }
           eager += "__solarLazyAt(\"webapi:" + std::string(file) + "\", " + generated->specs + ", \"" + generated->helpers + "\", \"" + generated->own + "\");\n";
         } else if (!lazy) {
           eager += source;
@@ -2533,6 +2602,27 @@ void InstallWindowOn(Host& host, dom::Document* document, Quanta::Embed::Realm* 
       });
       if (audit) {
         qe::DefineGlobalFunction(ctx, "__solarAuditPrint", LazyAuditPrint, 1);
+        // (SOLAR_AUDIT_FAKE_NATIVES=1: the natives of the browser's own window (src/gui), which the test runner has not, are stood in for by functions that answer
+        // with themselves, so that the files that start by reading them are seen to define what they define there.)
+        if (std::getenv("SOLAR_AUDIT_FAKE_NATIVES")) {
+          std::string names;
+          for (const NeedsNative& needs : kNeedsNative) {
+            webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
+              if (file != needs.file) return;
+              for (size_t at = source.find("__solar"); at != std::string_view::npos; at = source.find("__solar", at + 1)) {
+                size_t end = at + 7;
+                while (end < source.size() && (std::isalnum(static_cast<unsigned char>(source[end])) || source[end] == '_')) ++end;
+                if (end > at + 7) names += "\"" + std::string(source.substr(at, end - at)) + "\",";
+              }
+            });
+          }
+          for (const char* dynamic : {"__solarGlOps", "__solarGlCreate", "__solarGlInfo", "__solarGlResize", "__solarGlDestroy", "__solarGl", "__solarGlPresent", "__solarMseCreate", "__solarMseAddBuffer",
+                                      "__solarMseAppend", "__solarMseBuffer", "__solarMseSource"})
+            names += "\"" + std::string(dynamic) + "\",";
+          host.Evaluate("(() => { const stub = new Proxy(function () {}, { get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : stub, apply: () => stub, construct: () => stub });"
+                        " for (const n of [" + names + "]) if (!Object.prototype.hasOwnProperty.call(globalThis, n) && !['__solarMarkTrusted', '__solarPermissions', '__solarMediaSourceOf'].includes(n)) Object.defineProperty(globalThis, n, { value: stub, configurable: true, writable: true }); })();",
+                        "audit-natives.js");
+        }
         host.Evaluate(kLazyAuditBefore, "audit.js");
         webapi::ScriptFiles([&](std::string_view file, std::string_view source) {
           if (std::any_of(std::begin(kLazyWebApis), std::end(kLazyWebApis), [&](const LazyWebApi& api) { return file == api.file; })) return;

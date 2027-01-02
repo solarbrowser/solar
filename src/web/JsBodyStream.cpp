@@ -34,8 +34,19 @@ Value Helper(Context& ctx, const char* name) {
   return holder ? qe::Get(ctx, qe::FromObject(holder), name) : qe::Undefined();
 }
 
+// Whether the streams are there: where they wait (html::InstallWindow), they are run the first time what they give is asked for here.
+bool StreamsLoaded(Context& ctx) { return qe::IsCallable(Helper(ctx, "make")); }
+
 Value CallHelper(Context& ctx, const char* name, std::initializer_list<Value> arguments) {
   Value function = Helper(ctx, name);
+  if (!qe::IsCallable(function)) {
+    const Value load = Helper(ctx, "load");
+    if (qe::IsCallable(load)) {
+      qe::Call(ctx, load, qe::Undefined(), qe::Args());
+      if (qe::HasException(ctx)) return qe::Undefined();
+      function = Helper(ctx, name);
+    }
+  }
   if (!qe::IsCallable(function)) {
     qe::ThrowTypeError(ctx, "The streams of this realm are not set up");
     return qe::Undefined();
@@ -58,6 +69,13 @@ Value Register(Context& ctx, Value, qe::Args args, Value) {
     Value function = qe::Get(ctx, args[0], name);
     qe::Set(ctx, qe::FromObject(holder), name, function);
   }
+  return qe::Undefined();
+}
+
+// __solarSetStreamsLoader(function): what runs the streams where they wait (see html::InstallWindow).
+Value SetStreamsLoader(Context& ctx, Value, qe::Args args, Value) {
+  Object* holder = static_cast<Object*>(qe::GetRealmData(ctx, &g_helpersKey));
+  if (holder && !args.empty() && qe::IsCallable(args[0])) qe::Set(ctx, qe::FromObject(holder), "load", args[0]);
   return qe::Undefined();
 }
 
@@ -178,6 +196,7 @@ void DefineBodyStreamFunctions(Context& ctx) {
   qe::SetRealmData(ctx, &g_helpersKey, holder.prototype);
   qe::DefineGlobalFunction(ctx, "__solarRegisterBody", Register, 1);
   qe::DefineGlobalFunction(ctx, "__solarRegisterForm", RegisterForm, 1);
+  qe::DefineGlobalFunction(ctx, "__solarSetStreamsLoader", SetStreamsLoader, 1);
   qe::DefineGlobalFunction(ctx, "__solarBodyState", State, 2);
   qe::DefineGlobalFunction(ctx, "__solarBodyTake", Take, 2);
   qe::DefineGlobalFunction(ctx, "__solarBodyError", Error, 1);
@@ -198,6 +217,8 @@ Value CallFormEntries(Context& ctx, const Value& form, const Value& submitter) {
 }
 
 bool IsReadableStream(Context& ctx, const Value& value) {
+  // (Where the streams have not been run, no stream of this realm has been made: none is run for the question.)
+  if (!StreamsLoaded(ctx)) return false;
   Value answer = CallHelper(ctx, "isStream", {value});
   if (qe::HasException(ctx)) {
     ctx.clear_exception();

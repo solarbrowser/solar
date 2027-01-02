@@ -759,6 +759,14 @@ bool MemoEligible(const Box& box) {
   switch (box.parent->style->display) {
     case Display::Block: case Display::FlowRoot: case Display::ListItem: break;
     case Display::Flex: case Display::InlineFlex: case Display::Grid: case Display::InlineGrid: if (NoItemMemo()) return false; break;
+    // A table's cells: what one holds is laid out in the width its columns give it (forceWidth), with the borders and the paddings the table gave it, which it is asked
+    // with; the table sizes and places it after, and moves what it holds for vertical-align (see LayoutTable, which takes that back where a cell is given back). A page of
+    // code in a table laid out every one of its cells again for each change anywhere in it: a line that was hovered was 80 million instructions.
+    case Display::TableRow: {
+      static const bool off = std::getenv("SOLAR_NO_CELL_MEMO") != nullptr;
+      if (off || box.style->display != Display::TableCell) return false;
+      break;
+    }
     default: return false;
   }
   for (const Box* p = box.parent; p; p = p->parent) {
@@ -922,12 +930,19 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   const bool eligible = !disabled && MemoEligible(box);
   const bool establishes = eligible && Establishes(box);
   const bool floatsEmpty = !lc.bfc || lc.bfc->floats.empty();
+  // Floats that all end above where the box begins are nothing to its layout (no line of it is beside one, nothing in it is cleared past one): it is laid out as if
+  // there were none, and kept or given back as such. A page with a float at its top (a sidebar, the picture at the head of an article) laid out every block after it
+  // again at each change of the page: an article of 300 000 px, 53 ms for a class on its body. (Where it really goes is checked against where it was thought to go by
+  // the box it is in: that it was laid out so counts as looking at the floats, and a box that goes higher is laid out again there.)
+  static const bool noFloatsAbove = std::getenv("SOLAR_NO_FLOATS_ABOVE") != nullptr;
+  const bool floatsAbove = !floatsEmpty && !noFloatsAbove && eligible && !establishes && !box.inlineLevel && !box.style->IsFloating() && lc.bfc->lowest <= lc.boxY - 0.01;
+  const size_t floatsAtStart = lc.bfc ? lc.bfc->floats.size() : 0;
   int hit = -1;
   if (!box.memoStrict && box.node && box.node->IsElement() && static_cast<dom::Element*>(box.node)->layoutMemoStrict) {
     box.memoStrict = true;
     if (dom::Document* document = box.node->nodeDocument) document->layoutStrictRecent |= 1;  // (let go of at the next layout: see UpdateLayout)
   }  // (it was left unsettled before, as another box of the element)
-  if (eligible && (floatsEmpty || establishes)) {
+  if (eligible && (floatsEmpty || establishes || floatsAbove)) {
     if (box.memoDesc >= 0 && MemoMatches(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) hit = box.memoDesc;
     else if (box.memoDesc >= 0 && !box.memoStrict && !lc.tree.strictMemo && CbWidthFree(box.Memo(box.memoDesc), lc, box, cbWidth, cbHeight, shrinkToFit)) {
       hit = box.memoDesc;
@@ -950,13 +965,14 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     }
     box.SetSticky(0, 0);
     box.hitSerial = static_cast<uint32_t>(lc.tree.serial);
+    if (floatsAbove) ++lc.floatEvents;
     // (What a layout takes from the context for the box laid out is used up.)
     lc.forceWidth = lc.forceHeight = lc.availOverride = kNaN;
     lc.keepOwnFrame = false;
   } else {
     const uint64_t events = lc.floatEvents;
     box.converted = false;
-    box.hitSerial = 0;  // (laid out anew in this tree: not as it was, should a round after leave it so)
+    box.hitSerial = ~static_cast<uint32_t>(lc.tree.serial);  // (laid out anew in this tree: not as it was, should a round after leave it so)
     // Where the boxes taken out of the flow would have been is worked out again by this layout (what the last one left is in another frame by now).
     if (!box.style->IsOutOfFlow()) box.staticX = box.staticY = 0;
     ResetStatics(box);
@@ -965,7 +981,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
     key.viewportWidth = lc.viewportWidth; key.viewportHeight = lc.viewportHeight; key.shrinkToFit = shrinkToFit; key.keepOwnFrame = lc.keepOwnFrame; key.keepScrollbars = lc.tree.keepScrollbars && SubtreeHasAutoOverflow(box);
     LayoutBlockLevelDetecting(lc, box, cbWidth, cbHeight, shrinkToFit);
     box.memoInconsistent = false;  // (laid out as asked: what is under it is as it is now)
-    if (eligible && ((floatsEmpty && lc.floatEvents == events) || establishes)) {
+    if (eligible && ((floatsEmpty && lc.floatEvents == events) || establishes || (floatsAbove && lc.bfc->floats.size() == floatsAtStart))) {
       // The way it was laid out before this one stays, in the other slot; the one the contents were left in is the one that is not written over.
       int slot = 0;
       if (box.memoDesc >= 0) slot = (box.memoDesc + 1) % Box::kMemoSlots;
@@ -1407,13 +1423,14 @@ struct CbRect {
 
 bool IsPositioned(const Box& b) { return b.style->position != Position::Static; }
 
-CbRect ContainingBlockOf(LayoutContext& lc, const Box& box) {
+// (`known`: a box whose border box is already worked out, as `knownRect`: used if it is the one.)
+CbRect ContainingBlockOf(LayoutContext& lc, const Box& box, const Box* known = nullptr, const Rect* knownRect = nullptr) {
   const bool fixed = box.style->position == Position::Fixed;
   for (const Box* p = box.parent; p; p = p->parent) {
     if (p->parent == nullptr) break;  // the initial containing block
     if (!(fixed ? p->style->containsPositioned : (IsPositioned(*p) || p->style->containsPositioned))) continue;
     if (p->kind == Box::Kind::Block) {
-      const Rect r = AbsoluteBorderBox(*p);
+      const Rect r = p == known && knownRect ? *knownRect : AbsoluteBorderBox(*p);
       return {r.x + p->border.left, r.y + p->border.top, r.width - p->border.Horizontal(), r.height - p->border.Vertical(), p};
     }
     // An inline box: the box around its fragments.
@@ -1699,7 +1716,13 @@ void PlaceOne(LayoutContext& lc, Box& a) {
 void PlaceOneAt(LayoutContext& lc, Box& a) {
   const BoxStyle& s = *a.style;
   const WritingMode mode = a.Mode();
-  CbRect cbPhys = ContainingBlockOf(lc, a);
+  // The block the box is in, and where it is: the static position is from it, the box's own place is given from it, and it is often the containing block. (Worked out once: each
+  // is a walk up to the root, and they were three for every positioned box of the page at every layout.)
+  const Box* blockParent = a.parent;
+  while (blockParent && blockParent->kind != Box::Kind::Block) blockParent = blockParent->parent;
+  // (PlacePositioned knows where it is, from its way down: a walk up to the root less for each box.)
+  const Rect blockParentBox = blockParent && blockParent == lc.placingParent ? lc.placingParentBox : blockParent ? AbsoluteBorderBox(*blockParent) : Rect{0, 0, 0, 0};
+  CbRect cbPhys = ContainingBlockOf(lc, a, blockParent, &blockParentBox);
   // The area a position-area makes of the containing block.
   if (lc.areaKnown) cbPhys = {lc.areaX, lc.areaY, lc.areaWidth, lc.areaHeight, cbPhys.box};
   bool inGridArea = false;
@@ -1723,20 +1746,17 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   // The static position: the box's parent's physical corner and where in that the box would be, in the containing block's frame.
   double staticLeft = 0, staticTop = 0;
   {
-    const Box* p = a.parent;
-    while (p && p->kind != Box::Kind::Block) p = p->parent;
-    const Rect parentBox = p ? AbsoluteBorderBox(*p) : Rect{0, 0, 0, 0};
+    const Rect& parentBox = blockParentBox;
     const Rect physical = {parentBox.x + a.staticX - cbPhys.x, parentBox.y + a.staticY - cbPhys.y, 0, 0};
     double w2, h2;
     PhysicalToFrame(mode, cw, ch, physical, staticLeft, staticTop, w2, h2);
   }
 
   // The static-position rectangle: the content box of a flex or grid container parent, else a point.
-  const Box* staticParent = a.parent;
-  while (staticParent && staticParent->kind != Box::Kind::Block) staticParent = staticParent->parent;
+  const Box* staticParent = blockParent;
   double spL = staticLeft, spR = staticLeft, spT = staticTop, spB = staticTop;
   if (staticParent && (IsFlexDisplay(staticParent->style->display) || IsGridDisplay(staticParent->style->display)) && staticParent->Mode() == mode) {
-    const Rect pr = AbsoluteBorderBox(*staticParent);
+    const Rect& pr = blockParentBox;
     const Rect content = {pr.x + staticParent->border.left + staticParent->padding.left - cbPhys.x, pr.y + staticParent->border.top + staticParent->padding.top - cbPhys.y,
                           pr.width - staticParent->border.Horizontal() - staticParent->padding.Horizontal(), pr.height - staticParent->border.Vertical() - staticParent->padding.Vertical()};
     double rx, ry, rw, rh;
@@ -1757,9 +1777,7 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   // Placed before from all the same, with nothing in it changed since (the box was taken over from the tree before, which takes over only a box under which nothing changed): left
   // as it was. (Not in the rounds that settle a tree, which want what is under it laid out again, nor where scrollbars found before or anchors take part.)
   static const bool noPlacedMemo = std::getenv("SOLAR_NOMEMO") != nullptr || std::getenv("SOLAR_NO_PLACED_MEMO") != nullptr;
-  const Box* coordinateParent = a.parent;
-  while (coordinateParent && coordinateParent->kind != Box::Kind::Block) coordinateParent = coordinateParent->parent;
-  const Rect origin = coordinateParent ? AbsoluteBorderBox(*coordinateParent) : Rect{0, 0, 0, 0};
+  const Rect& origin = blockParentBox;
   const bool memoable = !noPlacedMemo && !lc.tree.strictMemo && !a.memoStrict && !lc.tree.keepScrollbars && !lc.anchorKnown && !lc.areaKnown && !s.IsMulticol() &&
                         !s.containIntrinsicWidthAuto && !s.containIntrinsicHeightAuto && !s.contentVisibilityAuto &&
                         PlacedFromInputsAlone(a);
@@ -1981,11 +1999,24 @@ void PlaceOneAt(LayoutContext& lc, Box& a) {
   }
 }
 
-void Walk(LayoutContext& lc, Box& box) {
+// `at`: where `box`'s border box is in the document; `block`: the block it is in (or it), at `blockAt` (as AbsoluteBorderBox finds them, from the coordinates of each box
+// in the one it is placed in: a box at the inline level is placed in its block).
+void Walk(LayoutContext& lc, Box& box, const Rect& at, const Box* block, const Rect& blockAt) {
+  static const bool noHint = std::getenv("SOLAR_NO_PLACE_HINT") != nullptr;
   for (auto& c : box.children) {
-    if (IsPositionedOutOfFlow(*c)) PlaceOne(lc, *c);
+    if (IsPositionedOutOfFlow(*c)) {
+      lc.placingParent = noHint ? nullptr : block;
+      lc.placingParentBox = blockAt;
+      PlaceOne(lc, *c);
+      lc.placingParent = nullptr;
+    }
     // (Only where something is taken out of the flow: the boxes under one that has nothing of the kind are not looked at.)
-    if (c->FeaturesBelow() & Box::kOutOfFlow) Walk(lc, *c);
+    if (c->FeaturesBelow() & Box::kOutOfFlow) {
+      const Rect& from = c->inlineLevel ? blockAt : at;
+      const Rect cAt{from.x + c->x, from.y + c->y, c->width, c->height};
+      if (c->kind == Box::Kind::Block) Walk(lc, *c, cAt, c.get(), cAt);
+      else Walk(lc, *c, cAt, block, blockAt);
+    }
   }
 }
 
@@ -1993,7 +2024,10 @@ void Walk(LayoutContext& lc, Box& box) {
 
 void PlacePositioned(LayoutContext& lc) {
   lc.bfc = nullptr;
-  Walk(lc, *lc.tree.root);
+  Box& root = *lc.tree.root;
+  const Rect at{root.x, root.y, root.width, root.height};
+  Walk(lc, root, at, root.kind == Box::Kind::Block ? &root : nullptr, at);
+  lc.placingParent = nullptr;
 }
 
 void LayoutRoot(LayoutContext& lc) {

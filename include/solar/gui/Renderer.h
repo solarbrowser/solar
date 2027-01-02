@@ -58,7 +58,7 @@ struct Frame {
 inline std::atomic<bool> g_pointerLocked{false};
 
 struct UiCommand {
-  enum class Kind { Title, ScrollBy, ScrollTo, Forget, Shot, Quit, Clipboard, Fullscreen, PointerLock } kind = Kind::Title;
+  enum class Kind { Title, ScrollBy, ScrollTo, Forget, Shot, Quit, Clipboard, Fullscreen, PointerLock, Trim } kind = Kind::Title;
   std::string text;
   double x = 0, y = 0;
   bool instant = false;
@@ -179,6 +179,11 @@ class Shared {
     std::lock_guard<std::mutex> lock(navigationMutex_);
     if (navigationSink_) navigationSink_(type, std::move(bytes));
   }
+  // Whether the window shows the page's tab (as the browser says), and the number of the times it was told it did not: a page that is not shown for a while gives back
+  // what it can make again (see PageMain).
+  std::atomic<bool> hidden{false};
+  std::atomic<uint64_t> hiddenSerial{0};
+  std::atomic<int64_t> hiddenSinceMs{0};
   std::atomic<int> blocking{-1};  // what the browser said of the content blocker (1 on, 0 off, -1 not yet): said before the page is ready for it, so it is kept
   solar::gui::wire::Geometry initialGeometry;  // (what the window said first: the page starts knowing it)
   std::atomic<int> mods{0};  // the modifier keys (SDL's bits) as the last thing the user did had them

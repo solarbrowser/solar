@@ -198,6 +198,20 @@ std::shared_ptr<const BoxStyle> Interned(std::shared_ptr<const BoxStyle> style) 
   for (int i = 0; i < 4; ++i) mix(std::hash<double>()(s.margin[i].value) ^ std::hash<double>()(s.padding[i].value) * 3 ^ std::hash<double>()(s.border[i]) * 7);
   mix(std::hash<std::string>()(s.color.str()));
   mix(std::hash<std::string>()(s.backgroundColor.str()));
+  // (And what a pseudo-element's content, a counter or a font tells apart: 5000 line numbers of a code view (::before { content: attr(data-line-number) }) were one
+  // bucket, and each new style was compared with every one before it, 3.5 s of a first layout.)
+  mix(std::hash<std::string_view>()(std::string_view(s.content.str())));
+  mix(std::hash<std::string_view>()(std::string_view(s.counterIncrement.str())) * 5 ^ std::hash<std::string_view>()(std::string_view(s.counterReset.str())) * 11);
+  mix(std::hash<std::string_view>()(std::string_view(s.fontFamily.str())) ^ std::hash<std::string_view>()(std::string_view(s.lang.str())) * 13);
+  // (And what a long list tells its rows apart by, each row a style of its own: where it is (top, a translate), its place in a stack, a flex order or a grid line. A
+  // list of 5000 rows placed each by its own transform took 1.5 s to build, by `top` 0.5, by a grid line 1.7.)
+  for (int i = 0; i < 4; ++i) mix(std::hash<double>()(s.inset[i].value) + static_cast<size_t>(s.inset[i].kind) * 17 + static_cast<size_t>(i));
+  const auto text = [](const ThinString& t) { return std::hash<std::string_view>()(std::string_view(t.str())); };
+  mix(text(s.transform) ^ text(s.translate) * 3 ^ text(s.rotate) * 5 ^ text(s.scale) * 7 ^ text(s.zIndex) * 11);
+  mix(text(s.gridColumnStart) ^ text(s.gridColumnEnd) * 3 ^ text(s.gridRowStart) * 5 ^ text(s.gridRowEnd) * 7 ^ text(s.transformOrigin) * 11);
+  mix(static_cast<size_t>(s.order) * 0x9e3779b97f4a7c15ull ^ std::hash<double>()(s.opacity) ^ std::hash<double>()(s.flexBasis.value) * 3 ^ std::hash<double>()(s.minWidth.value) * 5 ^
+      std::hash<double>()(s.minHeight.value) * 7 ^ std::hash<double>()(s.maxWidth.value) * 11 ^ std::hash<double>()(s.maxHeight.value) * 13 ^ std::hash<double>()(s.textIndent.value) * 19 ^
+      static_cast<size_t>(s.fontWeight) * 23 ^ std::hash<double>()(s.flexGrow) * 29);
   using Handles = std::unordered_map<const BoxStyle*, std::weak_ptr<const BoxStyle>>;
   static Handles& handles = *new Handles();
   std::vector<const BoxStyle*>& list = table[h];
@@ -643,6 +657,10 @@ class Builder {
 
   uint64_t Serial() const { return serial_; }
   bool Reusing() const { return canReuse_; }
+  // The boxes taken over from the tree before, with the box they were children of there and where among its children; and those of them under which something is
+  // to be laid out again (restyled for layout, or with boxes taken out or put in).
+  const std::unordered_map<const Box*, std::pair<const Box*, uint32_t>>& TakenFrom() const { return takenFrom_; }
+  const std::unordered_set<const Box*>& TakenToLayOut() const { return takenToLayOut_; }
 
   // https://www.w3.org/TR/css-overflow-3/#overflow-propagation: the overflow of the root element is the viewport's, or the body's if the root
   // element's is visible; the element it came from does not clip.
@@ -1085,7 +1103,16 @@ class Builder {
     {
       const Box* holder = old->parent;
       while (holder && holder->anonymous && holder->parent) holder = holder->parent;
-      if (!holder || holder->node != dom::ParentOf(element)) return Lost(7, element);
+      // (What it stood under is asked of the box it is made under now: that of its parent, or, in a shadow tree, of the host, and of what it is assigned to and what
+      // has no box of its own is under — every element of a page of components was made again, at every change, for standing under its host and not its parent.)
+      // (Only among boxes of the flow: a table, a ruby, and what is in them, are put in boxes of their own by what is around them, and where the element's box was put
+      // is not where it stands.)
+      static const bool byParent = std::getenv("SOLAR_HOLDER_BY_PARENT") != nullptr;
+      const auto flowOuter = [](Display d) { return d == Display::Block || d == Display::Inline || d == Display::InlineBlock || d == Display::ListItem || d == Display::FlowRoot || d == Display::InlineFlowRoot; };
+      const auto flowItem = [&](Display d) { return flowOuter(d) || d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid; };
+      const bool inFlow = parent.style && flowOuter(parent.style->display) && old->style && flowItem(old->style->display);
+      const dom::Node* expected = !byParent && inFlow && parent.node && !parent.anonymous ? parent.node : dom::ParentOf(element);
+      if (!holder || holder->node != expected) return Lost(7, element);
       // Nor one made among the children of another kind of box: a flex or grid container makes its children blocks (and so a box of its own formatting context), a table
       // and a ruby put theirs in boxes of their own; the box taken over would stay what its parent before made it (an inline-flex box that was an item, put in a line now).
       if (ChildrenKind(*holder) != ChildrenKind(parent)) return Lost(9, element);
@@ -1116,6 +1143,8 @@ class Builder {
   std::unique_ptr<Box> TakeBox(Box* old) {
     std::unique_ptr<Box>* slot = SlotOf(old);
     if (!slot) return nullptr;
+    // (Where it was among the children of its parent: see Grafting::KeepAbove.)
+    if (old->parent && !old->parent->children.empty()) takenFrom_[old] = {old->parent, static_cast<uint32_t>(slot - old->parent->children.data())};
     std::unique_ptr<Box> taken = std::move(*slot);
     taken->reusedIn = static_cast<uint32_t>(serial_);
     return taken;
@@ -1145,6 +1174,7 @@ class Builder {
     std::vector<Box*> shownAgain;  // of those, the boxes kept from before they had none (see HiddenStash): every box of them is told to the painter as another
     const dom::Element* countFor = nullptr;  // the element whose children with boxes are being counted, and where
     size_t* counted = nullptr;
+    std::unordered_set<const Box*> samePseudo;  // the boxes of a ::before or ::after found to be what they would be made now: kept as they are
   };
 
   static bool SameInputs(const dom::Element::LayoutStamp& a, const dom::Element::LayoutStamp& b) {
@@ -1254,8 +1284,79 @@ class Builder {
       default: break;
     }
     if (!LayoutSameStyle(now, before) && !BoxesSameStyle(now, before)) return false;
-    return !solar::css::HasBeforeOrAfterStyle(element);
+    return !solar::css::HasBeforeOrAfterStyle(element) || pseudoChecked_;
   }
+
+  // Whether the boxes of the ::before and the ::after of the element, children of `box`, are what they would be made now (see BuildGenerated): the same style and
+  // the same text, or none where none would be made. Their boxes are then kept as they are (RestylePlan::samePseudo). Not for a content with counters or quotes, nor a
+  // style with counters, which are of where the box is in the document.
+  bool GeneratedSame(RestylePlan& plan, const Box& box, dom::Element* element) {
+    static const bool off = std::getenv("SOLAR_NO_PSEUDO_RESTYLE") != nullptr;
+    if (off || box.kind != Box::Kind::Block) return false;
+    for (const char* pseudo : {"before", "after"}) {
+      const bool before = pseudo[0] == 'b';
+      const Box* had = nullptr;
+      for (const auto& child : box.children) {
+        if (child && child->pseudo == pseudo) {
+          if (had) return false;
+          had = child.get();
+        }
+      }
+      if (had && (had->children.size() > 1 || (!had->children.empty() && had->children[0]->kind != Box::Kind::Text))) return false;
+      if (had && (before ? box.children.front().get() : box.children.back().get()) != had) return false;
+      std::shared_ptr<const BoxStyle> style;
+      std::string text;
+      bool made = solar::css::HasPseudoStyle(element, pseudo);
+      if (made) {
+        style = SharedBoxStyle(element, pseudo);
+        made = style->display != Display::None;
+      }
+      if (made) {
+        const auto none = [](const ThinString& t) { return t.empty() || t == "none"; };
+        if (style->content.find("counter") != std::string::npos || style->content.find("quote") != std::string::npos || !none(style->counterReset) ||
+            !none(style->counterIncrement) || !none(style->counterSet) || style->display == Display::ListItem)
+          return false;
+        if ((style->IsOutOfFlow() || style->IsFloating()) && (style->display == Display::Inline || style->display == Display::InlineBlock)) return false;
+        made = ContentText(*style, element, text);
+      }
+      if (!made) {
+        if (had) return false;
+        continue;
+      }
+      if (!had) return false;
+      static const bool keepContent = std::getenv("SOLAR_KEEP_PSEUDO_CONTENT") != nullptr;
+      if (!keepContent && style->content != "\"\"") {
+        auto plain = std::make_shared<BoxStyle>(*style);
+        plain->content = "\"\"";
+        style = Interned(std::move(plain));
+      }
+      if (style.get() != had->style.get() && !SameBoxStyle(*style, *had->style)) return false;
+      if (style->display == Display::Inline ? had->kind != Box::Kind::Inline : had->kind != Box::Kind::Block) return false;
+      if (text.empty() ? !had->children.empty() : (had->children.empty() || had->children[0]->text != text)) return false;
+      plan.samePseudo.insert(had);
+    }
+    return true;
+  }
+  bool pseudoChecked_ = false;
+  // Whether what changed of the element's attributes between the two counts is known and is only what layout reads through the style (the class, the style attribute,
+  // data-* and aria-*): nothing layout reads of them itself.
+  static bool OnlyStyledAttributes(const dom::Element* element, uint32_t from, uint32_t to) {
+    if (to < from || to - from > 12) return false;
+    uint32_t found = 0;
+    for (const dom::Element::AttrChange& change : element->AttrLog()) {
+      if (change.version <= from || change.version > to) continue;
+      ++found;
+      const std::string_view name = change.name;
+      if (!(name == "class" || name == "style" || name == "title" || name == "role" || name.starts_with("data-") || name.starts_with("aria-"))) return false;
+    }
+    return found == to - from;
+  }
+  std::unordered_map<const Box*, std::pair<const Box*, uint32_t>> takenFrom_;
+  std::unordered_set<const Box*> takenToLayOut_;
+  std::unordered_set<const dom::Node*> attrTouched_;
+ public:
+  const std::unordered_set<const dom::Node*>& AttrTouched() const { return attrTouched_; }
+ private:
 
   // Whether a box of a block or flex container may be taken out of it, or one put in it, with the boxes around it as they are: every child of the container is a box
   // of an element in the flow, not one that wraps text or inline boxes (which would be joined, or split, by a box taken out or put among them).
@@ -1351,6 +1452,7 @@ class Builder {
       size_t* counter;
       ~Counting() { plan.countFor = parent, plan.counted = counter; }
     } counting{plan, plan.countFor, plan.counted};
+    if (!box.pseudo.empty() && plan.samePseudo.count(&box)) return true;  // (what it would be made now: see GeneratedSame)
     if (!box.pseudo.empty() || box.outsideMarker || box.formControl || box.volatileSubtree || !box.style) return Refused(1, box);
     const BoxRare& rare = box.R();
     if (rare.firstLineStyle || !rare.firstLineEdits.empty() || rare.anchoredStyle) return Refused(2, box);
@@ -1379,7 +1481,10 @@ class Builder {
         plan.removed.push_back(&box);
         return true;
       }
-      if (!before || !RestyleKeepsBoxes(*before, *elementNow, element)) return Refused(4, box);
+      pseudoChecked_ = before && solar::css::HasBeforeOrAfterStyle(element) && GeneratedSame(plan, box, element);
+      const bool keeps = before && RestyleKeepsBoxes(*before, *elementNow, element);
+      pseudoChecked_ = false;
+      if (!keeps) return Refused(4, box);
       now = Rederived(box.style.get(), before, elementNow);
       if (now) plan.chain.push_back({before.get(), elementNow});
       plan.boxed.push_back(element);
@@ -1511,6 +1616,7 @@ class Builder {
         if (b == old) break;
       }
     }
+    if (!plan.relaid.empty() || !plan.removed.empty() || !plan.inserted.empty() || !plan.shownAgain.empty()) takenToLayOut_.insert(old);
     for (dom::Element* e : plan.fromPlanned) planned_.erase(e);
     // (Their styles were made again on the way, which counts as a change under those above them: the boxes are of what they are now.)
     for (dom::Element* e : plan.boxed) e->subtreeBuilt = e->VersionsInView().subtree;
@@ -1769,6 +1875,15 @@ class Builder {
     ApplyCounters(*style, style->display == Display::ListItem, nullptr);
     std::string text;
     if (!ContentText(*style, element, text)) return;
+    // (What the content said is in the text made of it, which is all that reads it: the box keeps a style that says the same of everything else and nothing of the
+    // content, one for all such boxes. The line numbers of a code view, `::before { content: attr(data-line-number) }`, were a style of 1.4 KB for each line, and
+    // another for the text in it: 14 MB for 5000 lines.)
+    static const bool keepContent = std::getenv("SOLAR_KEEP_PSEUDO_CONTENT") != nullptr;
+    if (!keepContent && style->content != "\"\"") {
+      auto plain = std::make_shared<BoxStyle>(*style);
+      plain->content = "\"\"";
+      style = Interned(std::move(plain));
+    }
     auto box = std::make_unique<Box>();
     box->kind = style->display == Display::Inline ? Box::Kind::Inline : Box::Kind::Block;
     box->inlineLevel = style->display == Display::Inline || style->display == Display::InlineBlock;
@@ -1803,6 +1918,10 @@ class Builder {
       }
     }
     std::shared_ptr<const BoxStyle> style = StyleFor(element, recomputed, &attrChanged, &styleChanged, &structureChanged);
+    // (What layout reads of the attributes itself — a cell's span, a picture's sizes — is not in the style: a box whose element's attributes changed is not kept in
+    // place of the one made (see Grafting::KeepAbove).)
+    if (stampBefore.parent != element->layoutStamp.parent || (stampBefore.attr != element->layoutStamp.attr && !OnlyStyledAttributes(element, stampBefore.attr, element->layoutStamp.attr)))
+      attrTouched_.insert(element);
     ++g_visited;
     if (recomputed) ++g_recomputed;
     if ((style->containIntrinsicWidthAuto || style->containIntrinsicHeightAuto) && element->nodeDocument) element->nodeDocument->containIntrinsicAutoSeen = true;
@@ -1832,13 +1951,21 @@ class Builder {
     }
     // Whether the box of the element depends on more than the DOM nodes under it: a shadow host and a slot are made of other trees, and what is in a shadow tree or
     // slotted is where it is by the flat tree. Their boxes are made again each time, and so are those above them (volatileSubtree).
-    bool flat = false;
+    // A shadow host's count of what changed under it counts what changes in its shadow tree and what is assigned to its slots (see dom::NoteFlatTreeChange): its box is
+    // taken over as any other's, and what is made again in it stops at it. A slot and what is assigned to one are still made again with the host they are in: what a
+    // slot holds is not under it in the tree.
+    static const bool noHostReuse = std::getenv("SOLAR_NO_SHADOW_REUSE") != nullptr;
+    bool flat = false, host = false;
     if (reuse_.shadows) {
-      flat = element->ShadowRootInView() || dom::IsSlot(element) || dom::AssignedSlotOf(element);
-      if (!flat) {
-        const dom::Node* top = element;
-        while (dom::ParentOf(top)) top = dom::ParentOf(top);
-        flat = !top->IsDocument();
+      flat = dom::IsSlot(element) || dom::AssignedSlotOf(element);
+      host = !noHostReuse && element->ShadowRootInView();
+      if (noHostReuse) {
+        flat = flat || element->ShadowRootInView();
+        if (!flat) {
+          const dom::Node* top = element;
+          while (dom::ParentOf(top)) top = dom::ParentOf(top);
+          flat = !top->IsDocument();
+        }
       }
     }
     // (A box taken out of the flow is placed by what is around it, by an anchor among it: it is made again each time, as what it is placed by may have changed.)
@@ -1849,7 +1976,8 @@ class Builder {
         return;
       }
     }
-    if (recomputed && !flat && !langBelow_ && styleBefore && style->display != Display::Contents && !element->IsHtml("html") && !element->IsHtml("body") &&
+    // (Not a shadow host: what a restyle in place asks of the nodes, that they are what they were, is of the tree under it, which has nothing of its shadow tree.)
+    if (recomputed && !flat && !host && !langBelow_ && styleBefore && style->display != Display::Contents && !element->IsHtml("html") && !element->IsHtml("body") &&
         RestyleInPlace(parent, element, styleBefore, stampBefore, style)) {
       ++g_reused;
       ++g_restyled;
@@ -1863,7 +1991,9 @@ class Builder {
       Box** box;
       uint64_t before, listBefore;
       bool sameDom;
+      bool host;
       ~Seal() {
+        if (host) b->volatileEvents_ = before;  // (what is made again with the host is made again with it only)
         if (!*box) return;
         (*box)->sameDom = sameDom;
         (*box)->volatileSubtree = b->volatileEvents_ != before || b->listEvents_ != listBefore;
@@ -1873,7 +2003,7 @@ class Builder {
     };
     Box* sealed = nullptr;
     const bool sameDom = canReuse_ && !flat && element->subtreeBuilt == element->VersionsInView().subtree;
-    Seal seal{this, element, &sealed, volatileBefore, listEvents_, sameDom};
+    Seal seal{this, element, &sealed, volatileBefore, listEvents_, sameDom, host};
     // A list numbers its own items (it resets the counter): what is numbered inside it is no reason for what is around it to be made again.
     struct ListScope {
       Builder* b;
@@ -1917,7 +2047,10 @@ class Builder {
     if ((style->IsOutOfFlow() || style->IsFloating()) && !style->IsBlockLevel()) {
       box->style = Derived(style, kOutOfFlow, OutOfFlowDisplay);
     }
-    if (listValue != 0) box->W().listValue = listValue;  // (most boxes have no counter: no rare block for them)
+    // (Only a list item's marker reads it. The counter is in scope for whatever comes after an item, and all that a page had after its first list had a rare block of 264 bytes for it:
+    // 23,000 boxes of a page like an encyclopedia's article, 6 MB.)
+    static const bool everyBox = std::getenv("SOLAR_LIST_VALUE_EVERY_BOX") != nullptr;
+    if (listValue != 0 && (everyBox || box->style->display == Display::ListItem)) box->W().listValue = listValue;
     const BoxStyle& s = *box->style;
     box->inlineLevel = !s.IsBlockLevel() && !s.IsOutOfFlow() && !s.IsFloating() &&
                        (s.display == Display::Inline || s.display == Display::InlineBlock || s.display == Display::InlineFlex || s.display == Display::InlineGrid ||
@@ -2399,7 +2532,8 @@ class Builder {
           c->forceBfc = true;
           Normalize(*c);
         } else if (IsRowGroup(d) || d == Display::TableRow || d == Display::TableColumnGroup || d == Display::TableColumn) {
-          walk(*c);
+          // (A row or a group taken over from the tree before, with all that is in it, was normalized then: a table of four thousand rows went through every cell of them.)
+          if (!Reused(*c)) walk(*c);
         } else if (c->kind == Box::Kind::Block) {
           Normalize(*c);
         }
@@ -2533,7 +2667,9 @@ void Forget(Tree& tree, const Box& box) {
 // box that was made anew and is, in everything layout is made from, the one there was is given back for the one there was, with what layout made of it, and the new styles.
 class Grafting {
  public:
-  explicit Grafting(uint64_t serial) : serial_(serial) {}
+  explicit Grafting(uint64_t serial, const std::unordered_map<const Box*, std::pair<const Box*, uint32_t>>* takenFrom = nullptr,
+                    const std::unordered_set<const Box*>* toLayOut = nullptr)
+      : serial_(serial), takenFrom_(takenFrom), toLayOut_(toLayOut) {}
 
   void Walk(Box& fresh, Box& old) {
     size_t from = 0;
@@ -2549,16 +2685,23 @@ class Grafting {
         Dress(before, made);
         before.parent = &fresh;
         before.reusedIn = static_cast<uint32_t>(serial_);
+        movedFrom_[&before] = {&old, static_cast<uint32_t>(at)};
         slot = std::move(old.children[at]);
         ++kept;
       } else if (made.style && before.style && SameStyle(*made.style, *before.style)) {
         // (Only under boxes that layout makes the same of: what a box is given by the ones above it is more than its sizes — a percentage of the height of an item that is stretched.)
         Walk(made, before);
+        if (KeepAbove(fresh, made, before)) {
+          before.parent = &fresh;
+          movedFrom_[&before] = {&old, static_cast<uint32_t>(at)};
+          slot = std::move(old.children[at]);
+          ++keptAbove;
+        }
       }
     }
   }
 
-  size_t kept = 0;
+  size_t kept = 0, keptAbove = 0;
 
   // (For a box kept from before its element had none: see ShowAgain.)
   bool Matches(const Box& made, const Box& before) { return MayStandAloneShown(made, before) && SameBelow(made) && Same(made, before, true); }
@@ -2629,7 +2772,56 @@ class Grafting {
     return same;
   }
 
+  // A box made anew above a change whose every child is, at the same place, the box that was there (taken over, or given back by the walk), with nothing under it to be
+  // laid out again: the box that was there is kept in its place, with what layout made of it. The boxes of every element above a change were made anew, and laid out
+  // again as such: a table of 5000 rows was laid out again (its model, the widths of its columns, each row) for the background of one row.
+  bool KeepAbove(const Box& parent, Box& made, Box& before) {
+    static const bool off = std::getenv("SOLAR_NO_KEEP_ABOVE") != nullptr;
+    if (off || !takenFrom_ || !toLayOut_) return false;
+    if (!MayStandAlone(parent, made, before) || !Counterparts(made, before) || made.reusedIn == static_cast<uint32_t>(serial_)) return false;
+    // (Only the one block box of an element: not a piece of an inline split around a block, nor an anonymous box, which are paired by their place alone.)
+    if (made.kind != Box::Kind::Block || made.inlineLevel || made.anonymous || !made.element() || !boxesBefore_) return false;
+    if (const auto found = boxesBefore_->find(made.node); found == boxesBefore_->end() || found->second.size() != 1 || found->second[0] != &before) return false;
+    if (!attrTouched_ || attrTouched_->count(made.node)) return false;
+    // (Nor one with a box in another writing mode, a box that scrolls or a frame under it: what those are sized to is found by laying them out, as for the sizes of the
+    // contents kept from one layout to the next (see LayoutBlockLevelOnce).)
+    if (before.FeaturesBelow() & (Box::kVertical | Box::kScroller | Box::kIframe)) return false;
+    if (made.children.size() != before.children.size() || made.children.empty()) return false;
+    if (made.R().firstLineStyle || before.R().firstLineStyle || !before.R().firstLineEdits.empty() || before.R().anchoredStyle || made.R().anchoredStyle) return false;
+    if (made.inlineLevel != before.inlineLevel || made.replaced != before.replaced || made.formControl != before.formControl || made.outsideMarker != before.outsideMarker ||
+        made.R().listValue != before.R().listValue || made.R().rubyRole != before.R().rubyRole || made.R().textOffset != before.R().textOffset || made.text != before.text)
+      return false;
+    if (!made.style || !before.style || !SameStyle(*made.style, *before.style)) return false;
+    for (size_t i = 0; i < made.children.size(); ++i) {
+      const Box* child = made.children[i].get();
+      if (!child || before.children[i]) return false;
+      const auto* map = takenFrom_;
+      const auto taken = map->find(child);
+      const auto moved = movedFrom_.find(child);
+      const bool fromHere = (taken != map->end() && taken->second.first == &before && taken->second.second == i) ||
+                            (moved != movedFrom_.end() && moved->second.first == &before && moved->second.second == i);
+      if (!fromHere || toLayOut_->count(child)) return false;
+    }
+    for (size_t i = 0; i < made.children.size(); ++i) {
+      before.children[i] = std::move(made.children[i]);
+      before.children[i]->parent = &before;
+    }
+    before.style = made.style;
+    before.selectorBuilt = made.selectorBuilt;
+    before.sameDom = made.sameDom;
+    before.volatileSubtree = made.volatileSubtree;
+    before.reusedIn = static_cast<uint32_t>(serial_);
+    return true;
+  }
+
   const uint64_t serial_;
+  const std::unordered_map<const Box*, std::pair<const Box*, uint32_t>>* takenFrom_;
+  const std::unordered_set<const Box*>* toLayOut_;
+ public:
+  const std::unordered_map<const dom::Node*, std::vector<Box*>>* boxesBefore_ = nullptr;  // the registry of the tree before
+  const std::unordered_set<const dom::Node*>* attrTouched_ = nullptr;  // the elements whose attributes changed
+ private:
+  std::unordered_map<const Box*, std::pair<const Box*, uint32_t>> movedFrom_;
   std::map<std::pair<const BoxStyle*, const BoxStyle*>, bool> styles_;
 };
 
@@ -2672,9 +2864,11 @@ bool BuildTree(LayoutContext& lc, dom::Document* document, Tree* previous) {
   // (Not when the styles as a whole are others — a font that came, a sheet: what layout is made from is then more than what the boxes hold.)
   static const bool noGraft = std::getenv("SOLAR_NO_GRAFT") != nullptr;
   if (!noGraft && builder.Reusing() && previous->styleVersion == lc.tree.styleVersion && lc.tree.root && previous->root) {
-    Grafting grafting(builder.Serial());
+    Grafting grafting(builder.Serial(), &builder.TakenFrom(), &builder.TakenToLayOut());
+    grafting.boxesBefore_ = &lc.tree.boxesOf;  // (the registry of the tree before, taken over by the builder: see Builder::Build)
+    grafting.attrTouched_ = &builder.AttrTouched();
     grafting.Walk(*lc.tree.root, *previous->root);
-    if (std::getenv("SOLAR_LAYOUT_DEBUG")) std::fprintf(stderr, "  grafted %zu\n", grafting.kept);
+    if (std::getenv("SOLAR_LAYOUT_DEBUG")) std::fprintf(stderr, "  grafted %zu, kept above %zu\n", grafting.kept, grafting.keptAbove);
   }
   // (The registry is made from the final tree: boxes were moved and cloned while it was normalized.)
   if (builder.Reusing()) {

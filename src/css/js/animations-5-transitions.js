@@ -129,6 +129,21 @@
   const running = new Map();  // element → pseudo → property → transition
   // What was seen of the properties (the value at the last change of style) is kept by the engine, with the element; the elements that have some are these:
   const seenElements = new Set();
+  // Where the engine tells which of them had their style made again (N.watched), a flush looks at those and at the ones with a transition running (active), not at every one
+  // it has seen: a page of code with a transition on each of its eight thousand cells went through all of them, and asked each its epoch, at every hover. The ones seen
+  // since the last flush are looked at once (newlySeen), as the walk over all of them did.
+  const watching = !!(N.watch && N.watched && N.removals && N.forgetGone);
+  const active = new Set();
+  const newlySeen = new Set();
+  let removalsSeen = -1;
+  const see = (el) => {
+    if (seenElements.has(el)) return;
+    seenElements.add(el);
+    if (watching) {
+      N.watch(el);
+      newlySeen.add(el);
+    }
+  };
 
   const mapIn = (outer, el, pseudo) => {
     let byPseudo = outer.get(el);
@@ -223,7 +238,7 @@
       // (2: the first look, which starts nothing, was seen to by the engine; what is kept here of an element that was gone through is kept.)
       if (idle === 2) {
         mapIn(running, el, pseudo);
-        seenElements.add(el);
+        see(el);
         return;
       }
       if (idle) return;
@@ -233,7 +248,7 @@
     if (params.size && !params.has('display') && !S.rendered(el)) params = new Map();
     if (!params.size && !(running.has(el) && running.get(el).has(pseudo))) return;
     const runMap = mapIn(running, el, pseudo);
-    seenElements.add(el);
+    see(el);
     // What has ended is no longer running.
     for (const [property, animation] of [...runMap]) {
       if (!isRunning(animation)) runMap.delete(property);
@@ -287,6 +302,7 @@
         runMap.delete(property);
       }
       runMap.set(property, startTransition(el, pseudo, property, before, after, p, run));
+      active.add(el);
     }
     // A property no longer asked for has nothing to start from next time.
     N.seenKeep(el, pseudo, [...params.keys()]);
@@ -297,24 +313,49 @@
   const processedEpoch = new WeakMap();
   S.transitionElements = () => {
     const out = new Set();
-    for (const [el, byPseudo] of running) {
-      for (const runMap of byPseudo.values()) {
-        if (runMap.size) { out.add(el); break; }
-      }
-    }
     const idle = (el) => {
       if (out.has(el)) return;
       const epoch = N.epoch ? N.epoch(el) : 0;
       if (!epoch || processedEpoch.get(el) !== epoch) out.add(el);
     };
-    for (const el of running.keys()) idle(el);
-    for (const el of seenElements) idle(el);
+    if (watching) {
+      for (const el of active) {
+        const byPseudo = running.get(el);
+        let any = false;
+        if (byPseudo) for (const runMap of byPseudo.values()) if (runMap.size) { any = true; break; }
+        if (any) out.add(el);
+        else active.delete(el);
+      }
+      const watched = N.watched();
+      for (let i = 0; i < watched.length; i += 2) {
+        const el = watched[i];
+        if (running.has(el) || seenElements.has(el)) idle(el);
+        else if (watched[i + 1]) {
+          // (One the engine saw to alone on its first look, whose style has been made again since: it is among those seen from now on, as if script had seen to it then.)
+          mapIn(running, el, '');
+          seenElements.add(el);
+          N.watch(el);
+          out.add(el);
+        }
+      }
+      for (const el of newlySeen) if (running.has(el) || seenElements.has(el)) idle(el);
+      newlySeen.clear();
+    } else {
+      for (const [el, byPseudo] of running) {
+        for (const runMap of byPseudo.values()) {
+          if (runMap.size) { out.add(el); break; }
+        }
+      }
+      for (const el of running.keys()) idle(el);
+      for (const el of seenElements) idle(el);
+    }
     for (const el of out) processedEpoch.set(el, N.epoch ? N.epoch(el) : 0);
     return out;
   };
 
   // An element the engine saw to on its first look, as transitionsUpdate would have left it.
   S.transitionsSeenByEngine = (el, pseudo, epoch) => {
+    if (watching) return;  // (the engine keeps it, and tells when its style is made again)
     mapIn(running, el, pseudo);
     seenElements.add(el);
     processedEpoch.set(el, epoch);
@@ -322,12 +363,21 @@
 
   // Elements that have gone lose their transitions.
   S.transitionsCleanup = (liveElements) => {
+    // (Nothing can have gone where no node was taken out of its parent since the last look.)
+    if (watching) {
+      const removals = N.removals();
+      if (removals === removalsSeen) return;
+      removalsSeen = removals;
+      N.forgetGone();
+    }
     for (const [el, byPseudo] of [...running]) {
       // (An element that is in the document and was not looked at this time had nothing to look at: it is not gone.)
       if (el.isConnected) continue;
       for (const runMap of byPseudo.values()) for (const animation of runMap.values()) if (isRunning(animation)) cancelTransition(animation);
       running.delete(el);
       seenElements.delete(el);
+      active.delete(el);
+      newlySeen.delete(el);
       // What was read of it before is not what it changes from when it comes back.
       if (!el.isConnected) N.forget(el);
     }

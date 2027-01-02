@@ -224,7 +224,7 @@ void Upgrade(Context& ctx, Element* element, CustomDefinition* definition) {
   if (element->customState != CustomState::Undefined && element->customState != CustomState::Uncustomized) return;
   element->MakeRare().customDefinition = definition;
   element->customState = CustomState::Failed;
-  NoteStateChange(element);  // (:defined is a state: the style of the element is made anew)
+  NoteOwnStateChange(element);  // (:defined is a state of the element: its style is made anew)
   element->NoteWrite();
   for (Attr* attribute : std::vector<Attr*>(element->attributes)) {
     EnqueueCallback(ctx, element, Callback::AttributeChanged,
@@ -252,14 +252,14 @@ void Upgrade(Context& ctx, Element* element, CustomDefinition* definition) {
   if (!succeeded) {
     element->MakeRare().customDefinition = nullptr;
     element->customState = CustomState::Failed;
-  NoteStateChange(element);  // (:defined is a state: the style of the element is made anew)
+  NoteOwnStateChange(element);  // (:defined is a state of the element: its style is made anew)
     element->MakeRare().reactions.clear();
     element->NoteWrite();
     ReportException(ctx);
     return;
   }
   element->customState = CustomState::Custom;
-  NoteStateChange(element);  // (:defined is a state: the style of the element is made anew)
+  NoteOwnStateChange(element);  // (:defined is a state of the element: its style is made anew)
   element->NoteWrite();
 }
 

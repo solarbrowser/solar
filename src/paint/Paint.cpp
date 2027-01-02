@@ -1927,9 +1927,9 @@ class Painter {
     // The pen position of a processed byte: the advances of the glyphs before it.
     const auto penAt = [&](size_t processed) {
       double pen = 0;
-      for (size_t i = 0; i < piece.glyphs.size(); ++i) {
-        if (piece.begin + piece.ClusterAt(i) >= processed) break;
-        pen += piece.glyphs[i].advance * size;
+      for (layout::GlyphReader g(piece); g.More(); g.Next()) {
+        if (piece.begin + g->cluster >= processed) break;
+        pen += g->advance * size;
       }
       return pen;
     };
@@ -1941,7 +1941,7 @@ class Painter {
     const Box* box = item.box;
     if (!box || !box->style || box->style->visibility != layout::Visibility::Visible || !item.text.face) return;
     const layout::TextPiece& piece = item.text;
-    if (piece.glyphs.empty()) return;
+    if (!layout::GlyphReader(piece).More()) return;
     if (Culled(origin.x + item.rect.x, origin.y + item.rect.y, item.rect.width, item.rect.height)) return;
     const double size = piece.fontSize;
     const font::Metrics& metrics = piece.face->metrics();
@@ -1954,11 +1954,14 @@ class Painter {
       // (Each stretch of glyphs is of its own face: the ids are of that font.)
       const std::vector<Shadow>& shadows = TextShadowsOf(*box);
       std::vector<layout::TextPiece::FaceRun> faces(piece.faceRuns.begin(), piece.faceRuns.end());
-      if (faces.empty()) faces.push_back({piece.face, 0, piece.glyphs.size()});
+      if (faces.empty()) faces.push_back({piece.face, 0, SIZE_MAX});
       double pen = 0;
+      // (The stretches are in the order of the glyphs: one reader goes through them all.)
+      layout::GlyphReader g(piece);
       for (const layout::TextPiece::FaceRun& stretch : faces) {
+        while (g.More() && g.Index() < stretch.begin) g.Next();
         if (!stretch.face || stretch.end <= stretch.begin) {
-          for (size_t i = stretch.begin; i < stretch.end; ++i) pen += piece.glyphs[i].advance * size;
+          for (; g.More() && g.Index() < stretch.end; g.Next()) pen += g->advance * size;
           continue;
         }
         DrawGlyphs run;
@@ -1968,13 +1971,11 @@ class Painter {
         run.x = F(x);
         run.y = F(baseline);
         run.shadows = shadows;
-        for (size_t i = stretch.begin; i < stretch.end; ++i) {
-          const layout::PieceGlyph& g = piece.glyphs[i];
-          const layout::GlyphOffset offset = piece.OffsetAt(i);
-          run.glyphs.push_back(piece.IdAt(i));
-          run.offsets.push_back(F(pen + offset.x * size));
-          run.offsets.push_back(F(-offset.y * size));
-          pen += g.advance * size;
+        for (; g.More() && g.Index() < stretch.end; g.Next()) {
+          run.glyphs.push_back(g->id);
+          run.offsets.push_back(F(pen + g->offset.x * size));
+          run.offsets.push_back(F(-g->offset.y * size));
+          pen += g->advance * size;
         }
         list_->items.push_back(std::move(run));
       }
@@ -1982,7 +1983,7 @@ class Painter {
     const Decoration decoration = DecorationOf(*box);
     if (decoration.underline || decoration.overline || decoration.lineThrough) {
       double width = 0;
-      for (const layout::PieceGlyph& g : piece.glyphs) width += g.advance * size;
+      for (layout::GlyphReader g(piece); g.More(); g.Next()) width += g->advance * size;
       const double thickness = std::max(1.0, std::round(metrics.underlineThickness * size));
       const auto line = [&](double center) { Fill(RectF{F(x), F(center - thickness / 2), F(width), F(thickness)}, decoration.color); };
       if (decoration.underline) line(baseline - metrics.underlinePosition * size);
@@ -2568,7 +2569,7 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
       const Rect origin = layout::AbsoluteBorderBox(box);
       for (const layout::Line& line : box.lines) {
         for (const LineItem& item : line.items) {
-          if (item.kind != LineItem::Kind::Text || !item.box || !item.box->node || !item.box->node->IsText() || item.text.glyphs.empty()) continue;
+          if (item.kind != LineItem::Kind::Text || !item.box || !item.box->node || !item.box->node->IsText() || !item.text.GlyphCount()) continue;
           if (item.box->style && item.box->style->visibility != layout::Visibility::Visible) continue;
           const double top = origin.y + item.rect.y, left = origin.x + item.rect.x;
           const double dy = y < top ? top - y : y > top + item.rect.height ? y - (top + item.rect.height) : 0;
@@ -2597,15 +2598,13 @@ bool TextPointAt(layout::Tree& tree, double x, double y, dom::Node*& node, uint3
   // The boundary between the glyphs nearest to the point (the end of the piece included).
   size_t at = piece.begin;
   double pen = 0, bestDistance = std::fabs(want);
-  for (const layout::PieceGlyph& g : piece.glyphs) {
-    pen += g.advance * size;
-    if (std::fabs(want - pen) < bestDistance) {
-      bestDistance = std::fabs(want - pen);
-      at = piece.end;
-      // (The boundary after this glyph is where the next one's cluster begins.)
-      const size_t index = static_cast<size_t>(&g - piece.glyphs.data());
-      if (index + 1 < piece.glyphs.size()) at = piece.begin + piece.ClusterAt(index + 1);
-    }
+  for (layout::GlyphReader g(piece); g.More();) {
+    pen += g->advance * size;
+    const bool nearer = std::fabs(want - pen) < bestDistance;
+    if (nearer) bestDistance = std::fabs(want - pen);
+    g.Next();
+    // (The boundary after this glyph is where the next one's cluster begins.)
+    if (nearer) at = g.More() ? piece.begin + g->cluster : piece.end;
   }
   // The processed byte back to the node's data, and that to UTF-16 units.
   size_t dataByte = text.R().textOffset + text.text.size();

@@ -107,6 +107,8 @@ void Document::Visit(Quanta::Visitor& visitor) {
   visitor.Mark(styleFlush);
   visitor.Mark(animationWake);
   for (const DrawAnimated& entry : drawAnimated) visitor.Mark(entry.element);
+  for (Element* element : styleWatchedChanged) visitor.Mark(element);
+  for (Element* element : animationKept) visitor.Mark(element);
   visitor.Mark(contentVisibilityWake);
   visitor.Mark(frameElement);
 }
@@ -449,14 +451,23 @@ void CommitPending() {
   std::vector<Node*>& list = DirtyLinks();
   // (Nothing waits to be committed, and no version has moved since the last time: the view is as it was, and no one is told it is another.)
   const bool anything = !list.empty() || g_committedDocumentVersion != g_documentVersion || g_committedStructureVersion != g_structureVersion || g_committedStateVersion != g_stateVersion;
+  // (Whether what the view shows changed: not when the nodes' only marks are of their versions and their committed versions are what they are already. The style engine
+  // marks those above an element whose style it made so, and told their committed versions itself. Taken for a change, each element a walk over the page asked the style
+  // of made the next ask look at all of its styles again.)
+  static const bool everyCommit = std::getenv("SOLAR_COMMIT_EVERY_MARK") != nullptr;
+  bool viewChanged = g_committedDocumentVersion != g_documentVersion || g_committedStructureVersion != g_structureVersion || g_committedStateVersion != g_stateVersion;
   g_committedDocumentVersion = g_documentVersion;
   g_committedStructureVersion = g_structureVersion;
   g_committedStateVersion = g_stateVersion;
   for (Node* node : list) {
-    if (!node) continue;  // (it died before this: see ~Node)
+    if (!node) {  // (it died before this: see ~Node)
+      viewChanged = true;
+      continue;
+    }
     const uint8_t mask = node->pendingMask;
     node->pendingMask = 0;
     node->committedOnce = true;
+    if (everyCommit || (mask & ~kPendingVersions) || !node->IsElement()) viewChanged = true;
     if ((mask & kPendingAttributes) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
       // (What the element kept of its attributes and of their values is what they are from here.)
@@ -480,7 +491,11 @@ void CommitPending() {
     }
     if ((mask & kPendingVersions) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
-      element->committedVersions = {element->attrVersion, element->stateVersion, element->childrenVersion, element->childAttrVersion, element->animVersion, element->animInheritVersion, element->subtreeVersion, element->subtreeSelectorVersion};
+      const Element::Versions now{element->attrVersion, element->stateVersion, element->childrenVersion, element->childAttrVersion, element->animVersion, element->animInheritVersion, element->subtreeVersion, element->subtreeSelectorVersion};
+      const Element::Versions& was = element->committedVersions;
+      if (was.attr != now.attr || was.state != now.state || was.children != now.children || was.childAttr != now.childAttr || was.anim != now.anim || was.animInherit != now.animInherit ||
+          was.subtree != now.subtree || was.selectorSubtree != now.selectorSubtree) viewChanged = true;
+      element->committedVersions = now;
     }
     if ((mask & kPendingAnimated) && node->IsElement()) {
       Element* element = static_cast<Element*>(node);
@@ -502,7 +517,7 @@ void CommitPending() {
     }
   }
   list.clear();
-  if (anything && g_commitHook) g_commitHook();
+  if (anything && g_commitHook) g_commitHook(viewChanged);
 }
 
 namespace {
@@ -776,6 +791,16 @@ static void NoteStateChangeOf(Element* element, const std::vector<Node*>& skip) 
 }
 
 void NoteStateChange(Element* element) { NoteStateChangeOf(element, {}); }
+
+void NoteOwnStateChange(Element* element) {
+  static const bool asBefore = std::getenv("SOLAR_DEFINED_UP") != nullptr;
+  if (asBefore || !element) return NoteStateChange(element);
+  if (element->nodeDocument) MarkPending(element->nodeDocument, kPendingDocumentState);
+  const bool local = g_stateIsLocalHook && element->nodeDocument && g_stateIsLocalHook(element->nodeDocument, element);
+  NoteDamage(element, local ? kDamageState : kDamageAttributes);
+  ++g_stateVersion;
+  if (g_treeChangeHook) g_treeChangeHook();
+}
 
 // The state of the chain of `old` and the chain of `element` changes where the two differ: the shared part (the page, the body, the boxes both are in) has it before and after.
 static void NoteStateMove(Element* old, Element* element) {
@@ -1175,12 +1200,14 @@ namespace {
 
 bool g_moving = false;
 uint64_t g_moveCount = 0;
+uint64_t g_removals = 0;
 TreeHooks g_hooks;
 
 // "remove" of the standard: the observers of a subtree are left with the node, and (unless suppressed) told.
 void RemoveImpl(Node* node, bool suppress) {
   Node* parent = node->parentNode;
   if (!parent) return;
+  ++g_removals;
   Node* oldPrevious = node->previousSibling;
   Node* oldNext = node->nextSibling;
   const bool observed = HasMutationObservers();
@@ -1247,6 +1274,8 @@ void InsertImpl(Node* node, Node* parent, Node* child, bool suppress) {
 }
 
 }  // namespace
+
+uint64_t RemovalCount() { return g_removals; }
 
 void SetTreeHooks(const TreeHooks& hooks) { g_hooks = hooks; }
 

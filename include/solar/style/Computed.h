@@ -73,6 +73,14 @@ struct Environment {
   std::shared_ptr<const std::map<std::string, css::RegisteredProperty>> registered;
 };
 
+// attr() is worked out from the attributes of an element, which a style shared by many elements does not know: while one of these is there, what is asked of a
+// style on this thread is asked for that element (the one a pseudo-element is of), and what comes from its attributes is not kept in the style.
+struct AttrElementScope {
+  explicit AttrElementScope(const dom::Element* element);
+  ~AttrElementScope();
+  const dom::Element* previous;
+};
+
 class ComputedStyle {
  public:
   // (`animated` by property, sorted.) One environment for the styles that have the same.
@@ -104,6 +112,9 @@ class ComputedStyle {
   bool Viewported() const { return viewported_; }
   // What the animation engine made of the style once (the parameters of its transitions): kept with the style, which many elements share.
   mutable std::shared_ptr<const void> animationMemo;
+  // Whether animation-name is other than none or a transition time is not zero, as the transitions and animations ask it of each element they walk over
+  // (-1: not asked yet). Most elements share their style with many others, and the texts of its three values were made for each of them.
+  mutable int8_t asksForAnimation = -1;
   // What the painter read of the style as text (borders, corners, shadow, outline): kept with the style like the above, so that a list made again after a
   // change does not read them again for every box whose style did not change.
   mutable std::shared_ptr<void> paintMemo;
