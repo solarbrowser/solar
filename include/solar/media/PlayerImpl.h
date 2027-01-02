@@ -81,6 +81,14 @@ struct Player::Impl {
     const size_t budget = std::clamp<size_t>((size_t{384} << 20) / static_cast<size_t>(players), size_t{24} << 20, size_t{96} << 20);
     return std::clamp<size_t>(budget / std::max<size_t>(frameBytes, 1), 3, 16);
   }
+  // The threads of a software video decoder. Every thread of a frame-threaded decoder holds pictures of its own: all the cores for one video that plays alone,
+  // fewer as more of them are open (a page of twenty-eight autoplaying videos took five gigabytes with every decoder on twelve threads).
+  static int DecodeThreads() {
+    const int players = Counted::count.load();
+    return players <= 1 ? 4 : players <= 3 ? 2 : 1;
+  }
+  // The software decoder of a video that the card decodes is there for when the card gives up: on one thread until then (SOLAR_MSE_FULL_SOFTWARE=1: on all of them at once).
+  bool vctxLight = false;
   bool eof = false;
   double decodedEnd = 0;  // how far the decoding has got (media time)
 
@@ -105,7 +113,7 @@ struct Player::Impl {
   std::shared_ptr<MseCodec> curCodec[2];
   std::optional<SeekRequest> mseSeekPending;
   void RunMse();
-  bool OpenDecoder(int kind, const std::shared_ptr<MseCodec>& codec);
+  bool OpenDecoder(int kind, const std::shared_ptr<MseCodec>& codec, bool withCard = true);
   void BeginSeekMse(SeekRequest request);
   void MseSetStalled(bool stalled);
 
@@ -260,10 +268,7 @@ struct Player::Impl {
       out = g_api.avcodec_alloc_context3(codec);
       if (!out || g_api.avcodec_parameters_to_context(out, stream->codecpar) < 0) return false;
       out->pkt_timebase = stream->time_base;
-      // Every thread of a frame-threaded decoder holds pictures of its own: all the cores for one video that plays alone, fewer as more of them are open (a page of twenty-eight
-      // autoplaying videos took five gigabytes with every decoder on twelve threads).
-      const int players = Counted::count.load();
-      out->thread_count = players <= 1 ? 4 : players <= 3 ? 2 : 1;
+      out->thread_count = DecodeThreads();
       out->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
       return g_api.avcodec_open2(out, codec, nullptr) >= 0;
     };
@@ -610,8 +615,9 @@ struct Player::Impl {
         if (!Stopping()) HandlePicture(at != AV_NOPTS_VALUE ? SecondsOf(at, vTb) : decodedEnd, nullptr, std::move(picture));
       });
       if (good) return;
-      // The card gave up: software takes over, from the key picture before where the playing is.
+      // The card gave up: software takes over, from the key picture before where the playing is (with its threads, where it was on one while the card decoded).
       card.reset();
+      if (vctxLight && curCodec[0]) OpenDecoder(0, curCodec[0], false);
       std::lock_guard lock(m);
       if (!seekTo) seekTo = SeekRequest{ClockLocked(), true};
       return;
