@@ -972,7 +972,7 @@ void LayoutBlockLevel(LayoutContext& lc, Box& box, double cbWidth, double cbHeig
   } else {
     const uint64_t events = lc.floatEvents;
     box.converted = false;
-    box.hitSerial = 0;  // (laid out anew in this tree: not as it was, should a round after leave it so)
+    box.hitSerial = ~static_cast<uint32_t>(lc.tree.serial);  // (laid out anew in this tree: not as it was, should a round after leave it so)
     // Where the boxes taken out of the flow would have been is worked out again by this layout (what the last one left is in another frame by now).
     if (!box.style->IsOutOfFlow()) box.staticX = box.staticY = 0;
     ResetStatics(box);
