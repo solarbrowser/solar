@@ -13,6 +13,7 @@
 #include <set>
 #include <unordered_map>
 // The natives under Web Animations (Animation, KeyframeEffect, CSS animations and transitions), which is written in script over them.
+#include "solar/style/Selector.h"
 #include "solar/css/Animation.h"
 #include "solar/css/Cssom.h"
 #include "solar/css/Shorthands.h"
@@ -982,10 +983,7 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept, std::optional<b
 // (Kept in 32 bits: equal is all that is asked of them, and 0 is "none" — a value whose low bits are 0 is kept as 1. The records are of every element of a page that has transitions: 104
 // bytes each with their 64-bit stamps and the pseudos' half, 8.5 MB on a page of 80000 elements; 56 now.)
 inline uint32_t Low32(uint64_t v) { return v == 0 ? 0 : static_cast<uint32_t>(v) == 0 ? 1 : static_cast<uint32_t>(v); }
-struct Walked {
-  uint32_t subtree = 0, children = 0, childAttr = 0;
-  uint32_t stamp = 0, epoch = 0;
-};
+using Walked = style::AnimWalked;
 
 // `shown`: nothing above the children of `node` has display none (what the walk went down through it had not), so that whether one has a box is a matter of its
 // own display.
@@ -993,28 +991,14 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
   const bool forced = all || level;
   static const bool everything = std::getenv("SOLAR_ALL_ANIM_CANDIDATES") != nullptr;
   // What is kept of each element, in one table: the walk, its styles' ask and what was given (three tables were three looks for each element of a page at every flush).
-  struct Seen {
-    uint32_t epoch = 0;
-    int mask = 0;
-  };
-  struct Given {
-    Seen seen;
-    uint32_t delivered = 0;
-  };
-  struct Record {
-    Walked walked;
-    Given given;  // without pseudos (with them: pseudoRecords, made only where a walk asks for them)
-  };
-  static std::unordered_map<const dom::Element*, Record> records;
-  static std::unordered_map<const dom::Element*, Given> pseudoRecords;
-  if (records.size() > 200000) records.clear();
-  if (pseudoRecords.size() > 200000) pseudoRecords.clear();
+  using Seen = style::AnimSeen;
+  using Given = style::AnimGiven;
   for (dom::Node* child = node->firstChild; child; child = child->nextSibling) {
     if (!child->IsElement()) continue;
     dom::Element* element = static_cast<dom::Element*>(child);
     const dom::Element::Versions versions = element->VersionsInView();
-    Record& entry = records[element];
-    Walked& record = entry.walked;
+    style::ElementAtoms& atoms = const_cast<style::ElementAtoms&>(style::AtomsOf(element));
+    Walked& record = atoms.animWalked;
     const uint32_t stampHere = Low32(stamp * 2 + (pseudos ? 1 : 0));
     // (A host is passed over, shadow tree and all, as any other element: what changes in its shadow tree is counted on it (see dom::NoteFlatTreeChange). Every
     // shadow tree of a page was walked at every flush: the thousands of a video page's comments and related videos, a twentieth of its time.)
@@ -1032,7 +1016,7 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     // (The walk goes down from the document: what it comes to is in the document's tree.)
     const uint64_t fullEpoch = StyleEpochOfConnected(element);
     const uint32_t epoch = Low32(fullEpoch);
-    Given& given = pseudos ? pseudoRecords[element] : entry.given;
+    Given& given = pseudos ? atoms.animGivenPseudos : atoms.animGiven;
     Seen& slot = given.seen;
     int mask;
     if (epoch != 0 && slot.epoch == epoch) {

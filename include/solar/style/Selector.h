@@ -21,6 +21,21 @@ namespace solar::style {
 // time its attribute was found and read through.
 struct ElementStyleSlot;
 
+// What the walk for animations saw of an element the last time (see css/JsAnimation.cpp): kept with the element, not in a table by its address (which kept them for
+// elements long gone, up to two hundred thousand, and gave a new element at the same address what the walk saw of the one before it).
+struct AnimWalked {
+  uint32_t subtree = 0, children = 0, childAttr = 0;
+  uint32_t stamp = 0, epoch = 0;
+};
+struct AnimSeen {
+  uint32_t epoch = 0;
+  int mask = 0;
+};
+struct AnimGiven {
+  AnimSeen seen;
+  uint32_t delivered = 0;
+};
+
 struct ElementAtoms {
   uint32_t version = 0;
   uint32_t hasId : 1 = 0;
@@ -40,6 +55,8 @@ struct ElementAtoms {
   std::string_view Classes() const { return std::string_view(words->text).substr(words->idLength); }
   const std::vector<Class>& List() const { return words->list; }
   std::shared_ptr<ElementStyleSlot> style;  // what the engine keeps of the element's style (style/Engine.h)
+  AnimWalked animWalked;
+  AnimGiven animGiven, animGivenPseudos;  // (without pseudo-elements, and with them)
   const void* identity = nullptr;  // which of the elements alike it is (Engine::Identity), as of identityEpoch
 };
 const ElementAtoms& AtomsOf(const dom::Element* element);
