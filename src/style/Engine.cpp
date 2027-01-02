@@ -161,6 +161,24 @@ bool OfAGroup(const dom::Element* element) {
   return element->IsHtml() && std::find(std::begin(names), std::end(names), std::string_view(element->localName.str())) != std::end(names);
 }
 
+// Whether a change of one child of the element can make it :empty or not where it was the other: not when another child than that one keeps it from being empty.
+// The engine is told of a child put in or taken out before it is (see dom::Link, dom::Unlink): two children that count are one at least after; of a text that
+// changed, after it did (`changed`): one other child that counts is enough. A list that is added to was not empty before and is not after, and what :empty says
+// of it and of what is under it is as it was: every comment added to a list of them had all the comments, and what is in them, looked at again.
+// SOLAR_EMPTY_ALWAYS=1: every change, as it was.
+bool EmptinessMayChange(const dom::Element* element, const dom::Node* changed) {
+  static const bool always = std::getenv("SOLAR_EMPTY_ALWAYS") != nullptr;
+  if (always) return true;
+  int counting = 0;
+  for (const dom::Node* child = element->firstChild; child; child = child->nextSibling) {
+    if (child == changed) continue;
+    if (child->IsElement() || (child->IsText() && !static_cast<const dom::CharacterData*>(child)->data.empty())) {
+      if (++counting >= (changed ? 1 : 2)) return false;
+    }
+  }
+  return true;
+}
+
 // The element and all that is under it.
 const Invalidation::Effect& Subtree() {
   static const Invalidation::Effect effect{Invalidation::kSelf | Invalidation::kBelow, std::make_shared<Invalidation::Keys>(Invalidation::Keys{true, {}}), {}, {}, {}};
@@ -1342,7 +1360,7 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
   const Invalidation::Effect self{Invalidation::kSelf, {}, {}, {}, {}};
   const Invalidation::Effect subtree = Subtree();
   if (flags & dom::kDamageText) {
-    if (dom::Element* up = Above(node)) Apply(up, features_.OfEmpty());
+    if (dom::Element* up = Above(node); up && features_.OfEmpty().reach && (node->parentNode != up || EmptinessMayChange(up, node))) Apply(up, features_.OfEmpty());
   }
   if (!node->IsElement()) {
     // (A shadow root's children are its host's as far as :host and the slots go.)
@@ -1396,7 +1414,7 @@ void Engine::Changed(dom::Node* node, uint8_t flags) {
       apply(0);
       ForEachKey(element, apply);
     }
-    if (features_.OfEmpty().reach) {
+    if (features_.OfEmpty().reach && EmptinessMayChange(element, nullptr)) {
       Apply(element, features_.OfEmpty());
       Apply(element, self);
     }
