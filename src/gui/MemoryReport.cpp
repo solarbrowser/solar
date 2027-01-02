@@ -33,7 +33,7 @@
 namespace solar::gui::memory {
 
 // (MemorySampler.cpp, in a program built with MEMORY_SAMPLER=1: who holds what the allocators hold.)
-bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions, std::vector<std::pair<std::string, double>>& large) __attribute__((weak));
+bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions, std::vector<std::pair<std::string, double>>& large, std::vector<std::pair<std::string, double>>& solarParts) __attribute__((weak));
 bool SamplerSplit(double& fromC, double& fromNew) __attribute__((weak));
 
 namespace {
@@ -75,6 +75,7 @@ constexpr double kMB = 1024.0 * 1024.0;
 // What /proc says of the process: all of it resident, what of that is its own (anonymous), the files' and the shared.
 struct Resident {
   double all = 0, anonymous = 0, files = 0, shared = 0;
+  double unique = -1;  // what only this process has resident (its private pages, of files too): what Firefox's about:processes shows a process to have
   bool known = false;
 };
 Resident ReadResident() {
@@ -90,6 +91,20 @@ Resident ReadResident() {
     else if (std::sscanf(line, "RssShmem: %ld kB", &kb) == 1) r.shared = kb * 1024.0;
   }
   std::fclose(f);
+  // (Pages this process shares with another, as a page's process shares what it had from the one it was forked from, are not its own here.)
+  if (FILE* rollup = std::fopen("/proc/self/smaps_rollup", "r")) {
+    double privateBytes = 0;
+    bool any = false;
+    while (std::fgets(line, sizeof line, rollup)) {
+      long kb = 0;
+      if (std::sscanf(line, "Private_Clean: %ld kB", &kb) == 1 || std::sscanf(line, "Private_Dirty: %ld kB", &kb) == 1) {
+        privateBytes += kb * 1024.0;
+        any = true;
+      }
+    }
+    std::fclose(rollup);
+    if (any) r.unique = privateBytes;
+  }
   return r;
 }
 
@@ -108,8 +123,8 @@ void Write() {
   const double pagesFree = g_pagesFree.load();
   if (inUse < 0) inUse = haveStats ? static_cast<double>(std::max<int64_t>(0, stats.malloc_normal.current) + std::max<int64_t>(0, stats.malloc_huge.current)) : 0;
   // Who holds it, by the stacks of sampled allocations (in a program built with MEMORY_SAMPLER=1).
-  std::vector<std::pair<std::string, double>> sampledParts, sampledFunctions, sampledLarge;
-  const bool sampled = SamplerReport && SamplerReport(sampledParts, sampledFunctions, sampledLarge);
+  std::vector<std::pair<std::string, double>> sampledParts, sampledFunctions, sampledLarge, sampledSolar;
+  const bool sampled = SamplerReport && SamplerReport(sampledParts, sampledFunctions, sampledLarge, sampledSolar);
   std::map<std::string, Part> parts;
   std::string role;
   {
@@ -131,7 +146,8 @@ void Write() {
     out += '\n';
   };
   add("---- at %ld s ----", at);
-  if (r.known) add("resident %.1f MB: own %.1f, files %.1f, shared %.1f (peak %.1f)", r.all / kMB, r.anonymous / kMB, r.files / kMB, r.shared / kMB, static_cast<double>(peakRss) / kMB);
+  if (r.known && r.unique >= 0) add("resident %.1f MB: own %.1f, files %.1f, shared %.1f (peak %.1f); its alone %.1f (as Firefox's about:processes counts a process)", r.all / kMB, r.anonymous / kMB, r.files / kMB, r.shared / kMB, static_cast<double>(peakRss) / kMB, r.unique / kMB);
+  else if (r.known) add("resident %.1f MB: own %.1f, files %.1f, shared %.1f (peak %.1f)", r.all / kMB, r.anonymous / kMB, r.files / kMB, r.shared / kMB, static_cast<double>(peakRss) / kMB);
   else add("resident %.1f MB (peak %.1f)", static_cast<double>(rss) / kMB, static_cast<double>(peakRss) / kMB);
   if (inUse > 0 && pagesFree >= 0) add("allocator %.1f MB taken from the system: %.1f in use, %.1f free in its pages, %.1f more not in pages (some of it given back and not resident)", committed / kMB, inUse / kMB, pagesFree / kMB, std::max(0.0, committed - inUse - pagesFree) / kMB);
   else if (inUse > 0) add("allocator %.1f MB taken from the system, %.1f in use", committed / kMB, inUse / kMB);
@@ -162,6 +178,7 @@ void Write() {
     }
     for (const auto& [name, bytes] : sampledParts) if (bytes >= 0.05 * kMB) add("  by %s %.1f MB", name.c_str(), bytes / kMB);
     for (const auto& [name, bytes] : sampledFunctions) if (bytes >= 0.2 * kMB) add("    in %s %.1f MB", name.c_str(), bytes / kMB);
+    for (const auto& [line, bytes] : sampledSolar) add("  of Solar's, %s MB (of %.1f)", line.c_str(), bytes / kMB);
     for (const auto& [who, bytes] : sampledLarge) if (bytes >= 0.5 * kMB) add("  C allocator's blocks of 128 KB and more, by %s %.1f MB", who.c_str(), bytes / kMB);
   }
   if (r.known) {
@@ -177,7 +194,7 @@ void Write() {
   static const bool shortReport = std::getenv("SOLAR_MEMORY_SHORT") != nullptr;
   if (shortReport) {
     std::string kept;
-    int parts = 0, functions = 0, blocks = 0;
+    int parts = 0, functions = 0, blocks = 0, solars = 0;
     for (size_t at = 0; at < out.size();) {
       const size_t end = out.find('\n', at);
       const std::string_view line(out.data() + at, (end == std::string::npos ? out.size() : end) - at);
@@ -185,7 +202,7 @@ void Write() {
       const std::string_view rest = line.substr(std::min(line.size(), std::strlen("[solar-memory] ") + role.size() + 1));
       const bool keep = rest.starts_with("----") || rest.starts_with("resident") || rest.starts_with("allocator") || rest.starts_with("C allocator") || rest.starts_with("script: collector's heap in use") ||
                         rest.starts_with("style: sheets") || rest.starts_with("video: decoded") || rest.starts_with("held, by") || rest.starts_with("  of them") || rest.starts_with("not named, of its own") ||
-                        (rest.starts_with("  by ") && parts++ < 5) || (rest.starts_with("    in ") && functions++ < 8) || (rest.starts_with("  C allocator's blocks") && blocks++ < 5);
+                        (rest.starts_with("  by ") && parts++ < 5) || (rest.starts_with("    in ") && functions++ < 8) || (rest.starts_with("  C allocator's blocks") && blocks++ < 5) || (rest.starts_with("  of Solar's") && solars++ < 6);
       if (keep) (kept += line) += '\n';
     }
     out.swap(kept);
