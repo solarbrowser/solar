@@ -247,4 +247,8 @@ std::string CaptionsOf(const void* element);
 void SetElsewhere(const void* element, bool elsewhere);
 bool IsElsewhere(const void* element);
 
+// What the players there are hold of the pictures they decoded (for SOLAR_MEMORY): how many players, the pictures waiting and shown, their bytes here, and how many of them are
+// pictures on the graphics card (held by the card's decoder, not here).
+void HeldPictures(size_t& players, size_t& pictures, size_t& bytes, size_t& onCard);
+
 }  // namespace solar::media

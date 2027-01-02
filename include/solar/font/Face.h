@@ -122,6 +122,8 @@ class Face : public std::enable_shared_from_this<Face> {
   std::shared_ptr<Face> WithVariations(const std::vector<Axis>& axes) const;
   // The font file itself (for a painter that draws the glyphs with its own rasterizer), which index of it this is, and the values of its axes when it is a variation.
   std::string_view FileData() const;
+  // What the faces there are hold (for SOLAR_MEMORY): how many, the bytes of the fonts kept in memory (not read from a file mapped), and of what was shaped and kept.
+  static void Held(size_t& faces, size_t& dataBytes, size_t& shapedBytes);
   unsigned Index() const;
   const std::vector<Axis>& Variations() const { return variations_; }
   // A face of a file on disk (mapped, not copied).

@@ -328,9 +328,40 @@ struct MseBuffer::Impl {
   }
 };
 
-MseBuffer::MseBuffer() : impl_(std::make_unique<Impl>()) {}
+namespace {
+// The buffers there are, for what they hold (SOLAR_MEMORY).
+std::mutex& BuffersLock() {
+  static std::mutex lock;
+  return lock;
+}
+std::vector<MseBuffer::Impl*>& Buffers() {
+  static std::vector<MseBuffer::Impl*> buffers;
+  return buffers;
+}
+}  // namespace
 
-MseBuffer::~MseBuffer() { Close(); }
+MseBuffer::MseBuffer() : impl_(std::make_unique<Impl>()) {
+  std::lock_guard lock(BuffersLock());
+  Buffers().push_back(impl_.get());
+}
+
+MseBuffer::~MseBuffer() {
+  {
+    std::lock_guard lock(BuffersLock());
+    std::erase(Buffers(), impl_.get());
+  }
+  Close();
+}
+
+void MseBuffer::HeldBytes(size_t& buffers, size_t& bytes) {
+  buffers = bytes = 0;
+  std::lock_guard registry(BuffersLock());
+  for (Impl* impl : Buffers()) {
+    std::lock_guard lock(impl->m);
+    ++buffers;
+    bytes += impl->totalBytes;
+  }
+}
 
 void MseBuffer::Close() {
   std::shared_ptr<Impl::Session> session;

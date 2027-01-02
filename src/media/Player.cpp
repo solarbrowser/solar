@@ -48,6 +48,22 @@ void AddLivePictures(int change) {
   g_live += change;
 }
 uint64_t FrameCounter() { return g_frames.load(); }
+void HeldPictures(size_t& players, size_t& pictures, size_t& bytes, size_t& onCard) {
+  players = pictures = bytes = onCard = 0;
+  std::lock_guard registry(PlayersLock());
+  for (Player::Impl* impl : Players()) {
+    std::lock_guard lock(impl->m);
+    ++players;
+    const auto count = [&](const std::shared_ptr<VideoFrame>& frame) {
+      if (!frame) return;
+      ++pictures;
+      bytes += frame->pixels.capacity();
+      if (frame->held) ++onCard;
+    };
+    for (const auto& frame : impl->queue) count(frame);
+    count(impl->current);
+  }
+}
 double NextPictureIn() {
   if (g_live.load() > 0) return 0;
   double soonest = 1e9;
