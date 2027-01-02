@@ -37,9 +37,9 @@
 namespace {
 
 constexpr int64_t kInterval = 32 * 1024;
-constexpr int kFrames = 24;
+constexpr int kFrames = 16;
 constexpr size_t kSlots = size_t{1} << 17;   // samples that can be live at once (4 GB held, at one in 32 KB)
-constexpr size_t kStacks = size_t{1} << 14;  // different stacks kept
+constexpr size_t kStacks = size_t{1} << 16;  // different stacks kept (a page of a big site makes tens of thousands)
 constexpr size_t kBloomBits = size_t{1} << 22;
 
 struct CodeRange {
@@ -89,14 +89,15 @@ inline int64_t NextInterval() {
   return kInterval / 2 + static_cast<int64_t>((t_random >> 33) % static_cast<uint64_t>(kInterval));
 }
 
-uint32_t StackId(void** frames, int depth) {
+// (`share`: how full, in tenths, the table may be made by this one: whole stacks leave room for the shorter ones that stand for them when it is full.)
+uint32_t StackId(void** frames, int depth, size_t share = 7) {
   uint64_t h = 1469598103934665603ull;
   for (int i = 0; i < depth; ++i) h = Mix(h ^ reinterpret_cast<uintptr_t>(frames[i]));
   size_t at = h & (kStacks - 1);
   for (size_t probe = 0; probe < 64; ++probe, at = (at + 1) & (kStacks - 1)) {
     Stack& s = g_stacks[at];
     if (s.depth == 0) {
-      if (g_stackCount * 4 > kStacks * 3) return 0;
+      if (g_stackCount * 10 > kStacks * share) return 0;
       ++g_stackCount;
       s.hash = h;
       s.depth = static_cast<uint32_t>(depth);
@@ -211,7 +212,8 @@ void LoadSymbols() {
   g_symbols.Load();
   for (const Symbols::Entry& entry : g_symbols.entries) {
     const char* name = g_symbols.names.c_str() + entry.name;
-    if (g_stopCount < std::size(g_stops) && (std::strcmp(name, "_mco_main") == 0 || std::strstr(name, "fiber_entry") || std::strcmp(name, "start_thread") == 0)) {
+    // (By a part of the name: _mco_main is built as C++, so its symbol is _ZL9_mco_mainP8mco_coro, and a generator's body runs under it with no fiber_entry between.)
+    if (g_stopCount < std::size(g_stops) && (std::strstr(name, "_mco_main") || std::strstr(name, "fiber_entry") || std::strcmp(name, "start_thread") == 0)) {
       g_stops[g_stopCount++] = CodeRange{g_symbols.base + entry.start, g_symbols.base + entry.start + entry.size};
     }
   }
@@ -292,7 +294,12 @@ inline void Note(void* p, size_t size) {
     _Unwind_Backtrace(Step, &walk);
     // (The first two are this and the wrapper.)
     const int skip = std::min(walk.count, 2);
-    Insert(p, weight, StackId(frames + skip, walk.count - skip));
+    // (With no room for the whole stack, its first frames: they are where the report looks for who made it, and what they are is most often kept already.)
+    const int depth = walk.count - skip;
+    uint32_t stack = StackId(frames + skip, depth);
+    if (stack == 0 && depth > 6) stack = StackId(frames + skip, 6, 8);
+    if (stack == 0 && depth > 3) stack = StackId(frames + skip, 3, 9);
+    Insert(p, weight, stack);
   }
   t_inside = false;
 }
