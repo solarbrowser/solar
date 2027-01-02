@@ -147,7 +147,8 @@ std::shared_ptr<media::VideoFrame> NewPicture(const std::shared_ptr<Spare>& spar
   std::shared_ptr<media::VideoFrame> picture(new media::VideoFrame, [spare](media::VideoFrame* done) {
     {
       std::lock_guard lock(spare->mutex);
-      if (spare->buffers.size() < 8) spare->buffers.push_back(std::move(done->pixels));
+      // (Two are enough to go on with: the next picture takes one as the one before it is let go of. Eight were kept, which at 4K is a hundred megabytes that nothing used.)
+      if (spare->buffers.size() < 2) spare->buffers.push_back(std::move(done->pixels));
     }
     delete done;
   });
@@ -387,6 +388,14 @@ class RemoteDecoder final : public media::HardwareDecoder {
 };
 
 }  // namespace
+
+void HeldFramesSize(size_t& count, size_t& bytes) {
+  Kept& kept = TheKept();
+  std::lock_guard lock(kept.mutex);
+  count = kept.frames.size();
+  bytes = 0;
+  for (const auto& [key, frame] : kept.frames) bytes += frame->pixels.capacity();
+}
 
 std::shared_ptr<const media::VideoFrame> HeldFrame(uint64_t token, uint64_t id) {
   Kept& kept = TheKept();

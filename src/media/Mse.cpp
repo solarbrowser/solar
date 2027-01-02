@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 
 #include "solar/media/MseInternal.h"
@@ -17,6 +18,10 @@ namespace solar::media {
 namespace {
 
 constexpr size_t kQuota = size_t{256} << 20;  // what the buffers of a MediaSource keep, at most
+// Past these a buffer lets go of what was played (https://w3c.github.io/media-source/#sourcebuffer-coded-frame-eviction), keeping the last kKeptBehind seconds of it for a short
+// step back. A video site keeps appending as a video plays: what was played stayed, up to the quota of each buffer, a quarter of a gigabyte of a long video's pictures.
+constexpr size_t kPicturesKept = size_t{64} << 20, kSoundKept = size_t{12} << 20;
+constexpr double kKeptBehind = 10;
 
 int64_t Micro(double seconds) { return static_cast<int64_t>(std::llround(seconds * 1e6)); }
 
@@ -80,6 +85,8 @@ struct MseSource::Impl {
   std::atomic<uint64_t> version{0};
   std::function<void()> changed;
   std::function<void()> wake;
+  // How far the player has read each kind (the time of the last packet it took), NaN before it has: what is before it, by more than kKeptBehind, has been played.
+  std::atomic<double> readTo[2] = {std::nan(""), std::nan("")};
   void Changed() {
     ++version;
     std::function<void()> w;
@@ -332,10 +339,36 @@ MseBuffer::~MseBuffer() {
   if (session) session->Stop();
 }
 
+// What was played, but its last kKeptBehind seconds, let go of (pictures from one that stands alone, so that what is kept can be decoded). True if anything was.
+static bool LetGoOfPlayed(std::map<int64_t, MsePacket>& map, int kind, double readTo, size_t& totalBytes, bool& rangesStale) {
+  if (std::isnan(readTo) || map.empty()) return false;
+  const int64_t cut = Micro(readTo - kKeptBehind);
+  auto end = map.lower_bound(cut);
+  if (kind == 0) {
+    // (Up to the last picture that stands alone at or before the cut: those after it, up to the cut, need it.)
+    while (end != map.begin() && !(end != map.end() && end->second.key && end->first <= cut)) --end;
+    if (end != map.end() && !(end->second.key && end->first <= cut)) return false;
+  }
+  if (end == map.begin()) return false;
+  for (auto it = map.begin(); it != end; ++it) totalBytes -= it->second.bytes;
+  map.erase(map.begin(), end);
+  rangesStale = true;
+  return true;
+}
+
 bool MseBuffer::Append(const uint8_t* data, size_t size) {
   std::shared_ptr<Impl::Session> old;
   std::shared_ptr<Impl::Session> use;
   std::string feed;
+  bool letGo = false;
+  {
+    std::lock_guard lock(impl_->m);
+    static const bool keepPlayed = std::getenv("SOLAR_MSE_KEEP_PLAYED") != nullptr;
+    if (!keepPlayed && impl_->totalBytes + size > (impl_->hasKind[0] ? kPicturesKept : kSoundKept)) {
+      for (int kind = 0; kind < 2; ++kind) letGo = LetGoOfPlayed(impl_->store[kind], kind, impl_->source ? impl_->source->readTo[kind].load() : std::nan(""), impl_->totalBytes, impl_->rangesStale[kind]) || letGo;
+    }
+  }
+  if (letGo && impl_->source) impl_->source->Changed();
   {
     std::lock_guard lock(impl_->m);
     if (impl_->totalBytes + size > kQuota) return false;
@@ -579,6 +612,7 @@ std::shared_ptr<MseCodec> MseSource::CodecOf(int kind) {
 
 bool MseSource::Peek(int kind, double after, MsePacket& out, bool& gap) {
   gap = false;
+  if (after > -1e8 && (kind == 0 || kind == 1)) impl_->readTo[kind].store(after);
   std::vector<std::shared_ptr<MseBuffer>> buffers;
   {
     std::lock_guard lock(impl_->m);
