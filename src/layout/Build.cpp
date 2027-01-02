@@ -1103,7 +1103,11 @@ class Builder {
     {
       const Box* holder = old->parent;
       while (holder && holder->anonymous && holder->parent) holder = holder->parent;
-      if (!holder || holder->node != dom::ParentOf(element)) return Lost(7, element);
+      // (What it stood under is asked of the box it is made under now: that of its parent, or, in a shadow tree, of the host, and of what it is assigned to and what
+      // has no box of its own is under — every element of a page of components was made again, at every change, for standing under its host and not its parent.)
+      static const bool byParent = std::getenv("SOLAR_HOLDER_BY_PARENT") != nullptr;
+      const dom::Node* expected = !byParent && parent.node && !parent.anonymous ? parent.node : dom::ParentOf(element);
+      if (!holder || holder->node != expected) return Lost(7, element);
       // Nor one made among the children of another kind of box: a flex or grid container makes its children blocks (and so a box of its own formatting context), a table
       // and a ruby put theirs in boxes of their own; the box taken over would stay what its parent before made it (an inline-flex box that was an item, put in a line now).
       if (ChildrenKind(*holder) != ChildrenKind(parent)) return Lost(9, element);
