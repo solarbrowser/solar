@@ -792,6 +792,16 @@ static void NoteStateChangeOf(Element* element, const std::vector<Node*>& skip) 
 
 void NoteStateChange(Element* element) { NoteStateChangeOf(element, {}); }
 
+void NoteOwnStateChange(Element* element) {
+  static const bool asBefore = std::getenv("SOLAR_DEFINED_UP") != nullptr;
+  if (asBefore || !element) return NoteStateChange(element);
+  if (element->nodeDocument) MarkPending(element->nodeDocument, kPendingDocumentState);
+  const bool local = g_stateIsLocalHook && element->nodeDocument && g_stateIsLocalHook(element->nodeDocument, element);
+  NoteDamage(element, local ? kDamageState : kDamageAttributes);
+  ++g_stateVersion;
+  if (g_treeChangeHook) g_treeChangeHook();
+}
+
 // The state of the chain of `old` and the chain of `element` changes where the two differ: the shared part (the page, the body, the boxes both are in) has it before and after.
 static void NoteStateMove(Element* old, Element* element) {
   std::vector<Node*> before, after;

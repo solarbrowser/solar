@@ -819,6 +819,10 @@ void NoteTreeChangeAt(const Node* node);
 // The elements whose :focus, :hover, :active or :focus-within may have changed with a change of state: the element and every element above it
 // (through the hosts of shadow trees). Each is noted as if an attribute of it had changed, and the tree has changed.
 void NoteStateChange(Element* element);
+// A state that is of the element alone (:defined): not of the ones above it, as :hover and :focus-within are. Only the element is noted as changed; the ones above
+// have a change in their subtree, as for any change of an element. (Each custom element defined was noted as a change of the attributes of every element above
+// it, the root's too: the styles of the whole page were made again, and every box, at the next layout after custom elements came.)
+void NoteOwnStateChange(Element* element);
 void SetHoverElement(Document* document, Element* element);
 void SetPressedElement(Document* document, Element* element);
 // Called when the tree changes: layout asks for a frame, where the elements that came to be skipped are found.

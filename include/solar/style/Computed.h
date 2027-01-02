@@ -73,6 +73,14 @@ struct Environment {
   std::shared_ptr<const std::map<std::string, css::RegisteredProperty>> registered;
 };
 
+// attr() is worked out from the attributes of an element, which a style shared by many elements does not know: while one of these is there, what is asked of a
+// style on this thread is asked for that element (the one a pseudo-element is of), and what comes from its attributes is not kept in the style.
+struct AttrElementScope {
+  explicit AttrElementScope(const dom::Element* element);
+  ~AttrElementScope();
+  const dom::Element* previous;
+};
+
 class ComputedStyle {
  public:
   // (`animated` by property, sorted.) One environment for the styles that have the same.

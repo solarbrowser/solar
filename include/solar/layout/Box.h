@@ -426,7 +426,7 @@ struct Box {
   bool converted = false;  // what is in it is in the physical frame already (it has not been laid out since)
   // (The serials of trees are kept in their low 32 bits, in the room after the flags: equal is all that is asked of them.)
   uint32_t reusedIn = 0;  // the build that took it over from the tree before
-  uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo)
+  uint32_t hitSerial = 0;  // the tree in which layout left it as it was (see LayoutMemo); the complement of the serial of the one that last laid it out anew
   // What there is in the box and under it that the passes over the whole tree look for (a box that scrolls, an iframe, one that sticks, one taken out of the flow), so that a pass goes only where
   // something is: worked out the first time it is asked for, for the boxes of a tree that is made (a box that is kept for a later tree keeps it: what is under it is as it was).
   // kHeights: a box whose layout reads the height of its containing block, or whose children read whether its own is definite (a percentage height, min-height or max-height,
@@ -546,8 +546,23 @@ struct Tree {
   uint64_t paintFrom = 0;
   std::vector<const Box*> paintTouched;
   // Whether what was worked out of a box for the tree before (paintFrom) is good for this one: layout left it as it was, and nothing under it is in paintTouched.
+  // Whether layout left the box as it was in this tree: it, or a box above it that layout left as it was with all under it (a box kept with its layout, the table
+  // above a row that was given another color, is not laid out at all, and the boxes under it are not visited: every row of a table of code was worked out again
+  // for the painter and the overflow of the page at each change). Not where one on the way up was laid out anew in this tree.
+  bool LeftAsItWas(const Box& box) const {
+    static const bool selfOnly = std::getenv("SOLAR_KEPT_HIT_SELF") != nullptr;
+    const uint32_t here = static_cast<uint32_t>(serial);
+    if (selfOnly || box.hitSerial == here) return box.hitSerial == here && box.converted && !box.memoInconsistent;
+    if (!box.converted || box.memoInconsistent) return false;
+    // (A box laid out anew in a round of this tree, under one that a later round left as it was, is not as it was: laid out anew is looked at first.)
+    for (const Box* b = &box; b; b = b->parent) {
+      if (b->hitSerial == ~here) return false;
+      if (b->hitSerial == here) return b->converted && !b->memoInconsistent;
+    }
+    return false;
+  }
   bool KeptFromBefore(const Box& box) {
-    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!paintFrom || !LeftAsItWas(box)) return false;
     if (!touchedKnown) {
       touchedKnown = true;
       for (const Box* b : paintTouched) {
@@ -562,7 +577,7 @@ struct Tree {
   // places, sizes and every other part of their styles are as they were), and those they are in.
   std::vector<const Box*> geometryTouched;
   bool GeometryKeptFromBefore(const Box& box) {
-    if (!paintFrom || box.hitSerial != static_cast<uint32_t>(serial) || !box.converted || box.memoInconsistent) return false;
+    if (!paintFrom || !LeftAsItWas(box)) return false;
     if (!geometryTouchedKnown) {
       geometryTouchedKnown = true;
       for (const Box* b : geometryTouched) {

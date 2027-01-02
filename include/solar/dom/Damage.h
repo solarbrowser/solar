@@ -83,6 +83,9 @@ class DamageTracker {
 // The tracker of the document the node belongs to, if its document has one that is enabled; the notes below do nothing otherwise.
 DamageTracker* DamageOf(Node* node);
 void NoteDamage(Node* node, uint8_t flags);
+// The counts of what changed under an element (Element::subtreeVersion), on the node and every element above it, through the hosts of shadow trees: what layout
+// keeps of the boxes goes by them.
+void NoteFlatTreeChange(Node* node);
 void ForgetDamage(Node* node);
 // Starts recording for the document (a layout engine attaches this way) and returns the tracker.
 DamageTracker& EnableDamage(Document* document);

@@ -326,11 +326,18 @@ void SetAnimatedValues(dom::Element* element, const std::string& pseudo, Animate
     }
   }
   // (This is script's doing, as the flush of animations is script: the pending tree is what it walks.)
-  for (dom::Node* n = element; n; n = n->parentNode) {
+  // (Up through the host of a shadow tree too, as a change of the tree is counted (see dom::NoteFlatTreeChange): the walk for animations passes over a host
+  // whose count is as it was, shadow tree and all.)
+  for (dom::Node* n = element; n;) {
     if (n->IsElement()) {
       ++static_cast<dom::Element*>(n)->subtreeVersion;
       dom::MarkPending(n, dom::kPendingVersions);
     }
+    if (!n->parentNode && n->IsFragment() && static_cast<dom::DocumentFragment*>(n)->isShadowRoot && static_cast<dom::DocumentFragment*>(n)->host) {
+      n = static_cast<dom::DocumentFragment*>(n)->host;
+      continue;
+    }
+    n = n->parentNode;
   }
   // (Where there are containers a probe is told as a change: what is worked out can ask how large one is, which layout finds.)
   if (probe && !(element->nodeDocument && element->nodeDocument->containerQueriesSeen)) {
