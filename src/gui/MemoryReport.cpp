@@ -33,7 +33,8 @@
 namespace solar::gui::memory {
 
 // (MemorySampler.cpp, in a program built with MEMORY_SAMPLER=1: who holds what the allocators hold.)
-bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions) __attribute__((weak));
+bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions, std::vector<std::pair<std::string, double>>& large) __attribute__((weak));
+bool SamplerSplit(double& fromC, double& fromNew) __attribute__((weak));
 
 namespace {
 
@@ -107,8 +108,8 @@ void Write() {
   const double pagesFree = g_pagesFree.load();
   if (inUse < 0) inUse = haveStats ? static_cast<double>(std::max<int64_t>(0, stats.malloc_normal.current) + std::max<int64_t>(0, stats.malloc_huge.current)) : 0;
   // Who holds it, by the stacks of sampled allocations (in a program built with MEMORY_SAMPLER=1).
-  std::vector<std::pair<std::string, double>> sampledParts, sampledFunctions;
-  const bool sampled = SamplerReport && SamplerReport(sampledParts, sampledFunctions);
+  std::vector<std::pair<std::string, double>> sampledParts, sampledFunctions, sampledLarge;
+  const bool sampled = SamplerReport && SamplerReport(sampledParts, sampledFunctions, sampledLarge);
   std::map<std::string, Part> parts;
   std::string role;
   {
@@ -156,8 +157,12 @@ void Write() {
     double total = 0;
     for (const auto& [name, bytes] : sampledParts) total += bytes;
     add("held, by who made it (sampled, about): %.1f MB of the allocators' %.1f in use", total / kMB, (inUse + cInUse) / kMB);
+    if (double fromC = 0, fromNew = 0; SamplerSplit && SamplerSplit(fromC, fromNew)) {
+      add("  of them: %.1f MB of the engine's allocator's %.1f in use, %.1f MB of the C allocator's %.1f", fromNew / kMB, inUse / kMB, fromC / kMB, cInUse / kMB);
+    }
     for (const auto& [name, bytes] : sampledParts) if (bytes >= 0.05 * kMB) add("  by %s %.1f MB", name.c_str(), bytes / kMB);
     for (const auto& [name, bytes] : sampledFunctions) if (bytes >= 0.2 * kMB) add("    in %s %.1f MB", name.c_str(), bytes / kMB);
+    for (const auto& [who, bytes] : sampledLarge) if (bytes >= 0.5 * kMB) add("  C allocator's blocks of 128 KB and more, by %s %.1f MB", who.c_str(), bytes / kMB);
   }
   if (r.known) {
     // (Of what is the process's own: what the allocator took, the collector's heap and the maps that were named; the rest is the stacks, the libraries' own memory, the
@@ -167,6 +172,23 @@ void Write() {
     const double accounted = allocator + named[static_cast<int>(Pool::CollectorHeap)] + named[static_cast<int>(Pool::OwnMaps)];
     add("not named, of its own memory %.1f MB (own %.1f less the allocators' %.1f, the collector's %.1f and the named maps' %.1f)", std::max(0.0, r.anonymous - accounted) / kMB, r.anonymous / kMB, allocator / kMB,
         named[static_cast<int>(Pool::CollectorHeap)] / kMB, named[static_cast<int>(Pool::OwnMaps)] / kMB);
+  }
+  // SOLAR_MEMORY_SHORT=1: the lines that say where the memory is, and the largest few of who holds it (a report of some twenty lines a process, not a hundred).
+  static const bool shortReport = std::getenv("SOLAR_MEMORY_SHORT") != nullptr;
+  if (shortReport) {
+    std::string kept;
+    int parts = 0, functions = 0, blocks = 0;
+    for (size_t at = 0; at < out.size();) {
+      const size_t end = out.find('\n', at);
+      const std::string_view line(out.data() + at, (end == std::string::npos ? out.size() : end) - at);
+      at = end == std::string::npos ? out.size() : end + 1;
+      const std::string_view rest = line.substr(std::min(line.size(), std::strlen("[solar-memory] ") + role.size() + 1));
+      const bool keep = rest.starts_with("----") || rest.starts_with("resident") || rest.starts_with("allocator") || rest.starts_with("C allocator") || rest.starts_with("script: collector's heap in use") ||
+                        rest.starts_with("style: sheets") || rest.starts_with("video: decoded") || rest.starts_with("held, by") || rest.starts_with("  of them") || rest.starts_with("not named, of its own") ||
+                        (rest.starts_with("  by ") && parts++ < 5) || (rest.starts_with("    in ") && functions++ < 8) || (rest.starts_with("  C allocator's blocks") && blocks++ < 5);
+      if (keep) (kept += line) += '\n';
+    }
+    out.swap(kept);
   }
   std::fputs(out.c_str(), stderr);
   std::fflush(stderr);
