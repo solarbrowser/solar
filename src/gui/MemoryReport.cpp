@@ -55,6 +55,14 @@ std::map<std::string, Part>& Parts() {
 }
 // What FillAllocator found: in use, and kept in the pages unused (-1: not yet).
 std::atomic<double> g_inUse{-1}, g_pagesFree{-1};
+std::atomic<int64_t> g_inUseAtMs{0};  // when FillAllocator last counted, since the report started
+
+// When the process's report began (Start): the reports are at a period, a second, two, ... after it, and "at" says which.
+std::chrono::steady_clock::time_point& Began() {
+  static std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+  return began;
+}
+int64_t SinceBeganMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Began()).count(); }
 
 std::string& Role() {
   static std::string role = "?";
@@ -132,8 +140,8 @@ void Write() {
     parts = Parts();
     role = Role();
   }
-  static const auto start = std::chrono::steady_clock::now();
-  const long at = static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count());
+  const int64_t nowMs = SinceBeganMs();
+  const long at = static_cast<long>((nowMs + 500) / 1000);
   const char* who = role.c_str();
   std::string out;
   char line[512];
@@ -149,6 +157,9 @@ void Write() {
   if (r.known && r.unique >= 0) add("resident %.1f MB: own %.1f, files %.1f, shared %.1f (peak %.1f); its alone %.1f (as Firefox's about:processes counts a process)", r.all / kMB, r.anonymous / kMB, r.files / kMB, r.shared / kMB, static_cast<double>(peakRss) / kMB, r.unique / kMB);
   else if (r.known) add("resident %.1f MB: own %.1f, files %.1f, shared %.1f (peak %.1f)", r.all / kMB, r.anonymous / kMB, r.files / kMB, r.shared / kMB, static_cast<double>(peakRss) / kMB);
   else add("resident %.1f MB (peak %.1f)", static_cast<double>(rss) / kMB, static_cast<double>(peakRss) / kMB);
+  // (What is in use is counted by the threads that may walk the allocator, as they come to it: it is said how long before the report that was, when it was not just before.)
+  const double countedAgo = static_cast<double>(nowMs - g_inUseAtMs.load()) / 1000.0;
+  if (g_inUse.load() >= 0 && countedAgo > 1.0) add("(what the allocator has in use below was counted %.1f s before this report: the samples are of now)", countedAgo);
   if (inUse > 0 && pagesFree >= 0) add("allocator %.1f MB taken from the system: %.1f in use, %.1f free in its pages, %.1f more not in pages (some of it given back and not resident)", committed / kMB, inUse / kMB, pagesFree / kMB, std::max(0.0, committed - inUse - pagesFree) / kMB);
   else if (inUse > 0) add("allocator %.1f MB taken from the system, %.1f in use", committed / kMB, inUse / kMB);
   else add("allocator %.1f MB taken from the system (what is in use was not counted yet)", committed / kMB);
@@ -320,10 +331,23 @@ void Start(const char* role) {
       std::lock_guard lock(PartsLock());
       Role() = role;
     }
+    Began() = std::chrono::steady_clock::now();
     std::thread([] {
-      for (;;) {
-        std::this_thread::sleep_for(std::chrono::seconds(PeriodSeconds()));
+      // SOLAR_MEMORY_SHORT=1: one report, at the second SOLAR_MEMORY says, and a line that says it was written.
+      static const bool once = std::getenv("SOLAR_MEMORY_SHORT") != nullptr;
+      for (int k = 1;; ++k) {
+        std::this_thread::sleep_until(Began() + std::chrono::seconds(PeriodSeconds()) * k);
         Write();
+        if (once) {
+          std::string role;
+          {
+            std::lock_guard lock(PartsLock());
+            role = Role();
+          }
+          std::fprintf(stderr, "[solar-memory] %s done: this process's report is written; Solar can be closed once every process has said so\n", role.c_str());
+          std::fflush(stderr);
+          return;
+        }
       }
     }).detach();
   });
@@ -337,9 +361,13 @@ void SetRole(const char* role) {
 
 bool Due(std::chrono::steady_clock::time_point& last) {
   if (!On()) return false;
+  // (In the half second before a report, once for it: what the report writes was counted for it. Filled at the period after the thread's last time, as it was,
+  // what a report of a long period wrote had been counted near the start.)
   const auto now = std::chrono::steady_clock::now();
-  // (A little before the report, so that what it writes was counted for it.)
-  if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::seconds(PeriodSeconds()) - std::chrono::milliseconds(500)) return false;
+  const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(PeriodSeconds()));
+  const auto next = Began() + period * ((now - Began()) / period + 1);
+  const auto window = std::chrono::milliseconds(500);
+  if (next - now > window || last >= next - window) return false;
   last = now;
   return true;
 }
@@ -384,6 +412,7 @@ void FillAllocator() {
   mi_heap_visit_blocks(mi_heap_main(), false, SumArea, &sum);
   g_inUse.store(sum.used);
   g_pagesFree.store(sum.free);
+  g_inUseAtMs.store(SinceBeganMs());
 }
 
 void FillCollector() {

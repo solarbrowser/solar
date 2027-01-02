@@ -503,6 +503,10 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
 
 }  // namespace solar::gui::memory
 
+// (What the engine's quanta_mimalloc_override.o also does, which the sampler's build leaves out: transparent huge pages off for the allocator's own memory. Without it a
+// program built with the sampler had tens to hundreds of megabytes more resident than one built without, of its allocator's pages held in huge pages.)
+__attribute__((constructor(101))) static void SamplerAllocatorDefaults() { mi_option_set_default(mi_option_allow_thp, 0); }
+
 // The allocation functions of C++, here in place of the engine's (quanta_mimalloc_override.o, which a program built with the sampler leaves out): they are the program's,
 // so that what the C++ library's own code allocates (the growing of a string, done in libstdc++.so) passes here too. --wrap reaches only the calls of the objects linked,
 // and that library's went to the allocator unseen: a page's strings were in no part of the report.
