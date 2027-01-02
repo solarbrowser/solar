@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <thread>
@@ -18,7 +19,7 @@ namespace solar::media {
 // Playing from a MediaSource: the same decoding and clock as for a file (Player.cpp), with the packets taken from the buffers of the page by time, and a stall where
 // the page has not appended yet.
 
-bool Player::Impl::OpenDecoder(int kind, const std::shared_ptr<MseCodec>& codec) {
+bool Player::Impl::OpenDecoder(int kind, const std::shared_ptr<MseCodec>& codec, bool withCard) {
   AVCodecContext*& ctx = kind == 0 ? vctx : actx;
   if (ctx) g_api.avcodec_free_context(&ctx);
   AVCodecParameters* parameters = kind == 0 ? codec->vpar : codec->apar;
@@ -28,14 +29,21 @@ bool Player::Impl::OpenDecoder(int kind, const std::shared_ptr<MseCodec>& codec)
   ctx = g_api.avcodec_alloc_context3(decoder);
   if (!ctx || g_api.avcodec_parameters_to_context(ctx, parameters) < 0) return false;
   ctx->pkt_timebase = kind == 0 ? codec->vtb : codec->atb;
-  ctx->thread_count = 0;
+  // (The card first: where it decodes, the software decoder waits on one thread for the card to give up. Each of all the cores' threads held pictures of its own, tens of
+  // megabytes a video, for a decoder that decoded nothing; and a sound's decoder is one thread's work.)
+  if (kind == 0) {
+    card = withCard ? MakeHardwareDecoder(*parameters, codec->vtb) : nullptr;
+    static const bool fullSoftware = std::getenv("SOLAR_MSE_FULL_SOFTWARE") != nullptr;
+    vctxLight = card && !fullSoftware;
+  }
+  ctx->thread_count = kind != 0 ? 1 : vctxLight ? 1 : DecodeThreads();
   ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
   if (g_api.avcodec_open2(ctx, decoder, nullptr) < 0) {
     g_api.avcodec_free_context(&ctx);
+    if (kind == 0) card.reset();
     return false;
   }
   (kind == 0 ? vTb : aTb) = kind == 0 ? codec->vtb : codec->atb;
-  if (kind == 0) card = MakeHardwareDecoder(*parameters, codec->vtb);
   return true;
 }
 
