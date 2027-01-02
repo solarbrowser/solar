@@ -12,6 +12,8 @@
 
 #include "solar/gui/MemoryReport.h"
 
+#include <mimalloc.h>
+
 #include <cxxabi.h>
 #include <elf.h>
 #include <unwind.h>
@@ -27,6 +29,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -49,6 +52,7 @@ struct Slot {
   void* ptr;
   uint64_t weight;
   uint32_t stack;
+  bool fromC;  // malloc's (the C library's allocator), not operator new's (the engine's)
 };
 struct Stack {
   uint64_t hash;
@@ -109,12 +113,12 @@ uint32_t StackId(void** frames, int depth, size_t share = 7) {
   return 0;
 }
 
-void Insert(void* p, uint64_t weight, uint32_t stack) {
+void Insert(void* p, uint64_t weight, uint32_t stack, bool fromC) {
   size_t at = Mix(reinterpret_cast<uintptr_t>(p)) & (kSlots - 1);
   for (size_t probe = 0; probe < kSlots; ++probe, at = (at + 1) & (kSlots - 1)) {
     if (!g_slots[at].ptr || g_slots[at].ptr == p) {
       if (!g_slots[at].ptr) g_live.fetch_add(1, std::memory_order_relaxed);
-      g_slots[at] = Slot{p, weight, stack};
+      g_slots[at] = Slot{p, weight, stack, fromC};
       const size_t bit = BloomBit(p);
       g_bloom.load(std::memory_order_relaxed)[bit / 64] |= uint64_t{1} << (bit % 64);
       return;
@@ -141,7 +145,7 @@ void Remove(void* p) {
     g_slots[hole] = g_slots[next];
     hole = next;
   }
-  g_slots[hole] = Slot{nullptr, 0, 0};
+  g_slots[hole] = Slot{nullptr, 0, 0, false};
 }
 
 // The program's own functions, from its symbol table: where each starts, its size and its (mangled) name.
@@ -278,7 +282,7 @@ _Unwind_Reason_Code Step(_Unwind_Context* context, void* arg) {
   return _URC_NO_REASON;
 }
 
-inline void Note(void* p, size_t size) {
+inline void Note(void* p, size_t size, bool fromC = false) {
   if (!g_on || !p || t_inside) return;
   t_until -= static_cast<int64_t>(size);
   if (t_until > 0) return;
@@ -299,7 +303,7 @@ inline void Note(void* p, size_t size) {
     uint32_t stack = StackId(frames + skip, depth);
     if (stack == 0 && depth > 6) stack = StackId(frames + skip, 6, 8);
     if (stack == 0 && depth > 3) stack = StackId(frames + skip, 3, 9);
-    Insert(p, weight, stack);
+    Insert(p, weight, stack, fromC);
   }
   t_inside = false;
 }
@@ -390,8 +394,17 @@ std::string Demangled(const char* mangled) {
 
 namespace solar::gui::memory {
 
+// (What of the samples held came from the C library's allocator and what from operator new, so that the report can say how much of each allocator's memory in use was seen.)
+bool SamplerSplit(double& fromC, double& fromNew) {
+  if (!g_on) return false;
+  fromC = fromNew = 0;
+  Guard guard;
+  for (const Slot& slot : g_slots) if (slot.ptr) (slot.fromC ? fromC : fromNew) += static_cast<double>(slot.weight);
+  return true;
+}
+
 // (What MemoryReport.cpp writes, when the program was built with the sampler: the held bytes by part and by function.)
-bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions) {
+bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vector<std::pair<std::string, double>>& functions, std::vector<std::pair<std::string, double>>& large) {
   if (!g_on) return false;
   t_inside = true;
   {
@@ -400,10 +413,15 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
   }
   const Symbols& symbols = g_symbols;
   std::vector<std::pair<uint32_t, uint64_t>> held;
+  // (The C allocator's blocks of 128 KB and more, which it most often maps one by one: each is sampled, with its size.)
+  std::vector<std::pair<uint32_t, uint64_t>> big;
   {
     Guard guard;
     held.reserve(g_live.load());
-    for (const Slot& slot : g_slots) if (slot.ptr) held.emplace_back(slot.stack, slot.weight);
+    for (const Slot& slot : g_slots) if (slot.ptr) {
+      held.emplace_back(slot.stack, slot.weight);
+      if (slot.fromC && slot.weight >= (uint64_t{128} << 10)) big.emplace_back(slot.stack, slot.weight);
+    }
     // (The filter of which pointers are samples is made again from those that are, so that it does not fill with ones freed long ago.)
     uint64_t* next = g_bloom.load() == g_bloomA ? g_bloomB : g_bloomA;
     std::memset(next, 0, sizeof g_bloomA);
@@ -413,6 +431,7 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
   std::map<uint32_t, uint64_t> byStack;
   for (const auto& [stack, weight] : held) byStack[stack] += weight;
   std::map<std::string, double> byPart, byFunction;
+  std::map<uint32_t, std::string> whoOf;  // the function, or the part where none was found
   for (const auto& [id, weight] : byStack) {
     std::string part = "not found (no room for its stack)";
     std::string function;
@@ -440,7 +459,17 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
     }
     byPart[part] += static_cast<double>(weight);
     if (!function.empty()) byFunction[function] += static_cast<double>(weight);
+    whoOf[id] = function.empty() ? part : part + ": " + function;
   }
+  std::map<std::string, std::pair<double, size_t>> bigBy;
+  for (const auto& [id, weight] : big) {
+    auto& entry = bigBy[whoOf[id]];
+    entry.first += static_cast<double>(weight);
+    ++entry.second;
+  }
+  large.clear();
+  for (const auto& [who, entry] : bigBy) large.emplace_back(who + " (" + std::to_string(entry.second) + (entry.second == 1 ? " block)" : " blocks)"), entry.first);
+  std::sort(large.begin(), large.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
   // (What the sampler itself holds, its tables, is its own memory: not the allocators'.)
   solar::gui::memory::Set("the memory report's own tables", static_cast<double>(sizeof g_slots + sizeof g_stacks + sizeof g_bloomA + sizeof g_bloomB), solar::gui::memory::Pool::OwnMaps);
   parts.assign(byPart.begin(), byPart.end());
@@ -454,68 +483,65 @@ bool SamplerReport(std::vector<std::pair<std::string, double>>& parts, std::vect
 
 }  // namespace solar::gui::memory
 
-// The wrappers: each passes the call on to the allocator (the engine's, for C++; the C library's, for malloc), and notes what it gave or took back.
-extern "C" {
-void* __real__Znwm(size_t);
-void* __real__Znam(size_t);
-void* __real__ZnwmRKSt9nothrow_t(size_t, const std::nothrow_t&);
-void* __real__ZnamRKSt9nothrow_t(size_t, const std::nothrow_t&);
-void* __real__ZnwmSt11align_val_t(size_t, std::align_val_t);
-void* __real__ZnamSt11align_val_t(size_t, std::align_val_t);
-void* __real__ZnwmSt11align_val_tRKSt9nothrow_t(size_t, std::align_val_t, const std::nothrow_t&);
-void* __real__ZnamSt11align_val_tRKSt9nothrow_t(size_t, std::align_val_t, const std::nothrow_t&);
-void __real__ZdlPv(void*);
-void __real__ZdaPv(void*);
-void __real__ZdlPvm(void*, size_t);
-void __real__ZdaPvm(void*, size_t);
-void __real__ZdlPvRKSt9nothrow_t(void*, const std::nothrow_t&);
-void __real__ZdaPvRKSt9nothrow_t(void*, const std::nothrow_t&);
-void __real__ZdlPvSt11align_val_t(void*, std::align_val_t);
-void __real__ZdaPvSt11align_val_t(void*, std::align_val_t);
-void __real__ZdlPvmSt11align_val_t(void*, size_t, std::align_val_t);
-void __real__ZdaPvmSt11align_val_t(void*, size_t, std::align_val_t);
-void __real__ZdlPvSt11align_val_tRKSt9nothrow_t(void*, std::align_val_t, const std::nothrow_t&);
-void __real__ZdaPvSt11align_val_tRKSt9nothrow_t(void*, std::align_val_t, const std::nothrow_t&);
-void* __real_malloc(size_t);
-void* __real_calloc(size_t, size_t);
-void* __real_realloc(void*, size_t);
-void __real_free(void*);
-int __real_posix_memalign(void**, size_t, size_t);
-void* __real_aligned_alloc(size_t, size_t);
+// The allocation functions of C++, here in place of the engine's (quanta_mimalloc_override.o, which a program built with the sampler leaves out): they are the program's,
+// so that what the C++ library's own code allocates (the growing of a string, done in libstdc++.so) passes here too. --wrap reaches only the calls of the objects linked,
+// and that library's went to the allocator unseen: a page's strings were in no part of the report.
+void operator delete(void* p) noexcept { Forget(p); mi_free(p); }
+void operator delete[](void* p) noexcept { Forget(p); mi_free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { Forget(p); mi_free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { Forget(p); mi_free(p); }
+void* operator new(std::size_t n) noexcept(false) { void* p = mi_new(n); Note(p, n); return p; }
+void* operator new[](std::size_t n) noexcept(false) { void* p = mi_new(n); Note(p, n); return p; }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { void* p = mi_new_nothrow(n); Note(p, n); return p; }
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { void* p = mi_new_nothrow(n); Note(p, n); return p; }
+void operator delete(void* p, std::size_t n) noexcept { Forget(p); mi_free_size(p, n); }
+void operator delete[](void* p, std::size_t n) noexcept { Forget(p); mi_free_size(p, n); }
+void operator delete(void* p, std::align_val_t al) noexcept { Forget(p); mi_free_aligned(p, static_cast<size_t>(al)); }
+void operator delete[](void* p, std::align_val_t al) noexcept { Forget(p); mi_free_aligned(p, static_cast<size_t>(al)); }
+void operator delete(void* p, std::size_t n, std::align_val_t al) noexcept { Forget(p); mi_free_size_aligned(p, n, static_cast<size_t>(al)); }
+void operator delete[](void* p, std::size_t n, std::align_val_t al) noexcept { Forget(p); mi_free_size_aligned(p, n, static_cast<size_t>(al)); }
+void operator delete(void* p, std::align_val_t al, const std::nothrow_t&) noexcept { Forget(p); mi_free_aligned(p, static_cast<size_t>(al)); }
+void operator delete[](void* p, std::align_val_t al, const std::nothrow_t&) noexcept { Forget(p); mi_free_aligned(p, static_cast<size_t>(al)); }
+void* operator new(std::size_t n, std::align_val_t al) noexcept(false) { void* p = mi_new_aligned(n, static_cast<size_t>(al)); Note(p, n); return p; }
+void* operator new[](std::size_t n, std::align_val_t al) noexcept(false) { void* p = mi_new_aligned(n, static_cast<size_t>(al)); Note(p, n); return p; }
+void* operator new(std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept { void* p = mi_new_aligned_nothrow(n, static_cast<size_t>(al)); Note(p, n); return p; }
+void* operator new[](std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept { void* p = mi_new_aligned_nothrow(n, static_cast<size_t>(al)); Note(p, n); return p; }
 
-void* __wrap__Znwm(size_t n) { void* p = __real__Znwm(n); Note(p, n); return p; }
-void* __wrap__Znam(size_t n) { void* p = __real__Znam(n); Note(p, n); return p; }
-void* __wrap__ZnwmRKSt9nothrow_t(size_t n, const std::nothrow_t& t) { void* p = __real__ZnwmRKSt9nothrow_t(n, t); Note(p, n); return p; }
-void* __wrap__ZnamRKSt9nothrow_t(size_t n, const std::nothrow_t& t) { void* p = __real__ZnamRKSt9nothrow_t(n, t); Note(p, n); return p; }
-void* __wrap__ZnwmSt11align_val_t(size_t n, std::align_val_t a) { void* p = __real__ZnwmSt11align_val_t(n, a); Note(p, n); return p; }
-void* __wrap__ZnamSt11align_val_t(size_t n, std::align_val_t a) { void* p = __real__ZnamSt11align_val_t(n, a); Note(p, n); return p; }
-void* __wrap__ZnwmSt11align_val_tRKSt9nothrow_t(size_t n, std::align_val_t a, const std::nothrow_t& t) { void* p = __real__ZnwmSt11align_val_tRKSt9nothrow_t(n, a, t); Note(p, n); return p; }
-void* __wrap__ZnamSt11align_val_tRKSt9nothrow_t(size_t n, std::align_val_t a, const std::nothrow_t& t) { void* p = __real__ZnamSt11align_val_tRKSt9nothrow_t(n, a, t); Note(p, n); return p; }
-void __wrap__ZdlPv(void* p) { Forget(p); __real__ZdlPv(p); }
-void __wrap__ZdaPv(void* p) { Forget(p); __real__ZdaPv(p); }
-void __wrap__ZdlPvm(void* p, size_t n) { Forget(p); __real__ZdlPvm(p, n); }
-void __wrap__ZdaPvm(void* p, size_t n) { Forget(p); __real__ZdaPvm(p, n); }
-void __wrap__ZdlPvRKSt9nothrow_t(void* p, const std::nothrow_t& t) { Forget(p); __real__ZdlPvRKSt9nothrow_t(p, t); }
-void __wrap__ZdaPvRKSt9nothrow_t(void* p, const std::nothrow_t& t) { Forget(p); __real__ZdaPvRKSt9nothrow_t(p, t); }
-void __wrap__ZdlPvSt11align_val_t(void* p, std::align_val_t a) { Forget(p); __real__ZdlPvSt11align_val_t(p, a); }
-void __wrap__ZdaPvSt11align_val_t(void* p, std::align_val_t a) { Forget(p); __real__ZdaPvSt11align_val_t(p, a); }
-void __wrap__ZdlPvmSt11align_val_t(void* p, size_t n, std::align_val_t a) { Forget(p); __real__ZdlPvmSt11align_val_t(p, n, a); }
-void __wrap__ZdaPvmSt11align_val_t(void* p, size_t n, std::align_val_t a) { Forget(p); __real__ZdaPvmSt11align_val_t(p, n, a); }
-void __wrap__ZdlPvSt11align_val_tRKSt9nothrow_t(void* p, std::align_val_t a, const std::nothrow_t& t) { Forget(p); __real__ZdlPvSt11align_val_tRKSt9nothrow_t(p, a, t); }
-void __wrap__ZdaPvSt11align_val_tRKSt9nothrow_t(void* p, std::align_val_t a, const std::nothrow_t& t) { Forget(p); __real__ZdaPvSt11align_val_tRKSt9nothrow_t(p, a, t); }
-void* __wrap_malloc(size_t n) { void* p = __real_malloc(n); Note(p, n); return p; }
-void* __wrap_calloc(size_t k, size_t n) { void* p = __real_calloc(k, n); Note(p, k * n); return p; }
-void* __wrap_realloc(void* old, size_t n) {
+// The C library's allocation functions, here in place of its own: the program's definitions are the ones that every shared library's calls reach as well (FFmpeg's,
+// FreeType's, the graphics drivers'), and they pass the call on to the C library's allocator by its other names. --wrap reached only the calls of the objects linked, and
+// the libraries' memory was in no part of the report.
+extern "C" {
+void* __libc_malloc(size_t);
+void __libc_free(void*);
+void* __libc_calloc(size_t, size_t);
+void* __libc_realloc(void*, size_t);
+void* __libc_memalign(size_t, size_t);
+
+void* malloc(size_t n) { void* p = __libc_malloc(n); Note(p, n, true); return p; }
+void* calloc(size_t k, size_t n) { void* p = __libc_calloc(k, n); Note(p, k * n, true); return p; }
+void* realloc(void* old, size_t n) {
   Forget(old);
-  void* p = __real_realloc(old, n);
-  Note(p, n);
+  void* p = __libc_realloc(old, n);
+  // (A failed realloc leaves the old block as it was: it stays held, not sampled.)
+  Note(p, n, true);
   return p;
 }
-void __wrap_free(void* p) { Forget(p); __real_free(p); }
-int __wrap_posix_memalign(void** out, size_t alignment, size_t n) {
-  const int result = __real_posix_memalign(out, alignment, n);
-  if (result == 0) Note(*out, n);
-  return result;
+void free(void* p) { Forget(p); __libc_free(p); }
+void* memalign(size_t alignment, size_t n) { void* p = __libc_memalign(alignment, n); Note(p, n, true); return p; }
+void* aligned_alloc(size_t alignment, size_t n) { void* p = __libc_memalign(alignment, n); Note(p, n, true); return p; }
+int posix_memalign(void** out, size_t alignment, size_t n) {
+  if (alignment < sizeof(void*) || (alignment & (alignment - 1)) != 0) return EINVAL;
+  void* p = __libc_memalign(alignment, n);
+  if (!p) return ENOMEM;
+  Note(p, n, true);
+  *out = p;
+  return 0;
 }
-void* __wrap_aligned_alloc(size_t alignment, size_t n) { void* p = __real_aligned_alloc(alignment, n); Note(p, n); return p; }
+void* valloc(size_t n) { void* p = __libc_memalign(static_cast<size_t>(::sysconf(_SC_PAGESIZE)), n); Note(p, n, true); return p; }
+void* pvalloc(size_t n) {
+  const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+  void* p = __libc_memalign(page, (n + page - 1) / page * page);
+  Note(p, n, true);
+  return p;
+}
 }
