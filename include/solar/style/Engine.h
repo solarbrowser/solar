@@ -44,6 +44,12 @@ struct ElementStyleSlot {
   bool uncommitted = false;  // stamped since the last commit, and on the engine's list of those
   bool inSizeContainer = false;  // it, or one above it in the flat tree, is a size container
   bool always = false;   // a rule asked something that changes without a word (a container's size)
+  // The animation engine keeps what the element's transitions change from: a change of its style is put on the document's list of them (Document::styleWatchedChanged),
+  // once until the list is taken (see Engine::Watch).
+  bool watched = false, watchQueued = false;
+  // The engine saw to the element's first look itself and kept what its transitions change from, and script has not taken it among the elements it has seen yet (it
+  // does when the element's style is made again: see Document::animationKept).
+  bool engineKept = false;
   uint32_t animations = 0;  // the version of what animations give it that the computed style has
   std::shared_ptr<const ComputedStyle> computed;
   uint64_t epoch = 0;  // another number each time the element was matched or its style made again: what was made from the style is good while it is the same
@@ -112,6 +118,17 @@ class Engine {
     if (--batch_ == 0) batchChecked_ = false;
   }
   uint64_t EpochOf(dom::Element* element);
+  // The element's epoch as it is, without bringing its style up to date, where that is known to be its epoch now: every style was brought up to date since the last
+  // stamp (Recalc), and its style is not one made again at every ask (a container's). 0 otherwise.
+  uint64_t KnownEpochOf(const dom::Element* element) const;
+  // The element's style is watched from now on: each time it is made again, the element is put on its document's list (Document::styleWatchedChanged), which
+  // TakeWatched empties. (The transitions of script looked at the epoch of every element they had seen at each flush: eight thousand cells of a page of code, at every hover.)
+  void Watch(dom::Element* element);
+  static void TakeWatched(dom::Document* document, std::vector<dom::Element*>& out);
+  // The element was seen to by the engine alone (see ElementStyleSlot::engineKept), and whether it still is.
+  static void NoteEngineKept(dom::Element* element);
+  static bool EngineKept(const dom::Element* element);
+  static void ClearEngineKept(dom::Element* element);
   // The number the style of the element has without what animations give: another only when the declared style, what it comes from outside, or what it inherits is.
   uint64_t StillEpochOf(dom::Element* element);
   // Told, for each element (and its pseudo-element, named; "" for the element itself) whose style without animations came out another: the first style counts. Null: nobody is told.
@@ -131,7 +148,14 @@ class Engine {
   // The node was put in a tree.
   void Inserted(dom::Node* node);
   // What changed is now what a committed view reads too: what was made from the view since the change is stale.
-  void Committed();
+  void Committed(bool viewChanged = true);
+  // While one is held, a commit that changed nothing of the view (what the styles made marked) is not taken for a change (see Committed): for a walk that reads
+  // the styles of a whole page and changes nothing.
+  struct QuietCommits {
+    QuietCommits() { ++quietCommits_; }
+    ~QuietCommits() { --quietCommits_; }
+  };
+  static inline int quietCommits_ = 0;
   // How many times an element was matched, and how many times everything was made stale: how much the changes cost, for the compare mode to say.
   uint64_t matches = 0, everything = 0;
 
@@ -245,7 +269,24 @@ class Engine {
     const RuleSet* rules;
     std::vector<std::pair<uint32_t, bool>> impure;
     std::vector<uint8_t> agent;
+    // Of the element and those above it, the first the pointer is over or pressed on or the focus is in (null for none), when the paths of the pointer and
+    // the focus were those numbered `anchorSerial`: an element alike with the same one gets the same answers from the selectors that are pure but for those.
+    const dom::Element* anchor = nullptr;
+    uint64_t anchorSerial = 0;
+    bool anchorSelf = true;  // the element itself was on one of the paths (nothing is taken from it)
   };
+  // The elements on the paths of the pointer (hovered, pressed) and of the focus, worked out again when those or the tree change, numbered.
+  struct PointerPaths {
+    const void* hover = nullptr;
+    const void* pressed = nullptr;
+    const void* focused = nullptr;
+    uint64_t structure = 0, removals = 0;
+    bool view = false;
+    uint64_t serial = 0;
+    std::vector<const void*> nodes;  // sorted
+  } pointerPaths_;
+  // The anchor of `element` (see SharedMatch::anchor), and whether it is the element itself.
+  const dom::Element* PointerAnchor(const dom::Element* element, bool& self);
   const Identity* IdentityOf(const dom::Element* element);
   const Identity* IdentityIn(const dom::Element* element, const RuleSet* rules, bool byClock);
   void SharingFresh();

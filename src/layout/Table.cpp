@@ -175,6 +175,17 @@ struct Model {
 
 double PaddingBorderH(const Box& b) { return b.border.Horizontal() + b.padding.Horizontal(); }
 
+bool SameEdgesExactly(const Edges& a, const Edges& b) { return a.top.v == b.top.v && a.right.v == b.right.v && a.bottom.v == b.bottom.v && a.left.v == b.left.v; }
+
+// How far the table moved what the cell holds down after it was laid out, the last time, and how high that was (see Box::MemoExtra::cellShift).
+const Box::MemoExtra* CellShiftOf(const Box& b) { return b.memoStore && b.memoStore->extra && b.memoStore->extra->cellShift != 0 ? b.memoStore->extra.get() : nullptr; }
+void SetCellShift(Box& b, double shift, double content) {
+  if (!b.memoStore) return;  // (a box with no ways kept is laid out anew each time: nothing is given back that was moved)
+  if (shift == 0 && !b.memoStore->extra) return;
+  b.memoStore->Extra().cellShift = shift;
+  b.memoStore->Extra().cellContent = content;
+}
+
 // ---- Collapsed borders (https://www.w3.org/TR/CSS22/tables.html#collapsing-borders) ----
 
 struct EdgeBorder {
@@ -344,10 +355,13 @@ void LayoutTable(LayoutContext& lc, Box& table, double contentWidth, double heig
   double minSum = 0, maxSum = 0;
   {
     double mn, mx;
-    // (the cells' content sizes are cached on their boxes)
+    // (the cells' content sizes are cached on their boxes, and kept from one layout to the next as a block's are (see LayoutBlockLevelOnce): a cell under which
+    // nothing changed has the sizes it had. Measuring every cell again was most of the layout of a table of 5000 rows after one of them changed its background: 100 ms.)
+    static const bool noKeptCellSizes = std::getenv("SOLAR_NO_KEPT_CELL_SIZES") != nullptr || std::getenv("SOLAR_NO_KEPT_SIZES") != nullptr;
     for (Cell& cell : model.cells) {
       Box& b = *cell.box;
-      b.minContent = b.maxContent = -1;
+      if (noKeptCellSizes || (b.FeaturesBelow() & (Box::kScroller | Box::kVertical | Box::kIframe)) || b.replaced || b.formControl || b.style->containSizeInline || b.R().firstLineStyle)
+        b.minContent = b.maxContent = -1;
       ComputeContentSizes(lc, b);
       const double extras = PaddingBorderH(b);
       cell.minWidth = b.minContent + extras;
@@ -468,7 +482,23 @@ void LayoutTable(LayoutContext& lc, Box& table, double contentWidth, double heig
     lc.boxY = 0;
     const double specifiedHeight = ResolveSize(b.style->height, heightBasis);
     lc.forceHeight = kNaN;
+    // (A cell is given back as it was laid out only with the borders and paddings it is given now: what the table gives it is not in what it is asked with.)
+    for (int j = 0; j < Box::kMemoSlots; ++j) {
+      const LayoutMemo* memo = b.MemoAt(j);
+      if (memo && memo->valid && !(SameEdgesExactly(memo->border, b.border) && SameEdgesExactly(memo->padding, b.padding))) b.InvalidateMemos();
+    }
     LayoutBlockLevel(lc, b, contentWidth, kNaN, true);
+    if (b.hitSerial == static_cast<uint32_t>(lc.tree.serial) && b.memoInconsistent) {
+      // (Given back as another way than the one what it holds is in: what it holds may be where the table moved it, for another way. It is laid out anew.)
+      b.InvalidateMemos();
+      b.memoDesc = -1;
+      b.memoInconsistent = false;
+      lc.forceWidth = std::max(0.0, w - PaddingBorderH(b));
+      lc.forceHeight = kNaN;
+      lc.cbX = 0;
+      lc.boxY = 0;
+      LayoutBlockLevel(lc, b, contentWidth, kNaN, true);
+    }
     cell.height = b.height;
     if (Known(specifiedHeight)) {
       const double extras = b.border.Vertical() + b.padding.Vertical();
@@ -575,27 +605,57 @@ void LayoutTable(LayoutContext& lc, Box& table, double contentWidth, double heig
     double h = vs * (last - cell.rowIndex - 1);
     for (int r = cell.rowIndex; r < last; ++r) h += model.rows[r].height;
     const RowInfo& row = model.rows[cell.rowIndex];
-    double dy = 0;
-    // What the cell holds, as high as it is, apart from the height it was asked to be.
-    double bottomOfContent = b.ContentTop();
-    for (const Line& line : b.lines) bottomOfContent = std::max(bottomOfContent, line.rect.Bottom());
-    for (const auto& c : b.children) {
-      if (c->style->IsOutOfFlow() || c->collapsedThrough) continue;
-      bottomOfContent = std::max(bottomOfContent, c->y + c->height);
-    }
-    const double content = bottomOfContent - b.ContentTop();
-    const double inner = h - b.border.Vertical() - b.padding.Vertical();
-    switch (b.style->verticalAlign) {
-      case VerticalAlign::Middle: dy = (inner - content) / 2; break;
-      case VerticalAlign::Bottom: dy = inner - content; break;
-      case VerticalAlign::Baseline:
-        if (cell.baseline >= 0 && cell.rowSpan == 1) dy = row.baseline - cell.baseline;
-        break;
-      default: break;
+    // A cell given back as it was laid out (its layout was kept: see MemoEligible) holds what it holds where the table moved it the last time: how high that is is what it was.
+    const bool givenBack = b.hitSerial == static_cast<uint32_t>(lc.tree.serial);
+    const Box::MemoExtra* moved = givenBack ? CellShiftOf(b) : nullptr;
+    const double before = moved ? moved->cellShift : 0;
+    double content = 0;
+    const auto shiftFor = [&](const Box::MemoExtra* was) {
+      double dy = 0;
+      if (was) {
+        content = was->cellContent;
+      } else {
+        // What the cell holds, as high as it is, apart from the height it was asked to be.
+        double bottomOfContent = b.ContentTop();
+        for (const Line& line : b.lines) bottomOfContent = std::max(bottomOfContent, line.rect.Bottom());
+        // (What is in lines is in its lines: an inline box or a text keeps where it was from the layout before until its line puts it again, and where the table
+        // had moved it to, which made a cell of one line taller at each layout, and moved what was in it further down.)
+        for (const auto& c : b.children) {
+          if (c->style->IsOutOfFlow() || c->collapsedThrough || c->inlineLevel || c->kind != Box::Kind::Block) continue;
+          bottomOfContent = std::max(bottomOfContent, c->y + c->height);
+        }
+        content = bottomOfContent - b.ContentTop();
+      }
+      const double inner = h - b.border.Vertical() - b.padding.Vertical();
+      switch (b.style->verticalAlign) {
+        case VerticalAlign::Middle: dy = (inner - content) / 2; break;
+        case VerticalAlign::Bottom: dy = inner - content; break;
+        case VerticalAlign::Baseline:
+          if (cell.baseline >= 0 && cell.rowSpan == 1) dy = row.baseline - cell.baseline;
+          break;
+        default: break;
+      }
+      return dy > 0 ? dy : 0.0;
+    };
+    double dy = shiftFor(moved);
+    const bool shifted = before == dy;  // (as it is: what it holds is where it is to be; where it was not moved, it is moved as a layout anew is)
+    if (!shifted && before != 0) {
+      // (Moved again by another amount, what it holds would not be where a layout anew puts it, to the last bit: it is laid out anew.)
+      b.InvalidateMemos();
+      b.memoDesc = -1;
+      double w = hs * (cell.colSpan - 1);
+      for (int i = 0; i < cell.colSpan && cell.colIndex + i < cols; ++i) w += model.columns[cell.colIndex + i].width;
+      lc.forceWidth = std::max(0.0, w - PaddingBorderH(b));
+      lc.forceHeight = kNaN;
+      lc.cbX = 0;
+      lc.boxY = 0;
+      LayoutBlockLevel(lc, b, contentWidth, kNaN, true);
+      dy = shiftFor(nullptr);
     }
     // The cell fills its slot; what it holds moves for middle, bottom and baseline.
     b.height = h;
-    if (dy > 0) ShiftContents(b, dy);
+    if (!shifted && dy > 0) ShiftContents(b, dy);
+    SetCellShift(b, dy, content);
     b.x = colX[cell.colIndex] - hs;
     b.y = 0;
     b.width = 0;

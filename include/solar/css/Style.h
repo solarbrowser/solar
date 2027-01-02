@@ -43,6 +43,10 @@ StyleReuse StyleReuseFor(dom::Document* document);
 uint64_t StyleEpochOf(dom::Element* element);
 // The same, for an element known to be in a document's tree (shadow trees included): a walk down from the document does not ask each element to look up to the top.
 uint64_t StyleEpochOfConnected(dom::Element* element);
+// The same, where it is known without bringing styles up to date (see style::Engine::KnownEpochOf); 0 otherwise.
+uint64_t KnownStyleEpochOfConnected(dom::Element* element);
+// The style of the element is watched by the animation engine from now on (style::Engine::Watch), where it is the engine's.
+void WatchStyle(dom::Element* element);
 // Whether its computed display is none, for such an element, where that is the engine's style as it is (nullopt: ask ComputedValue).
 std::optional<bool> DisplayNoneOfConnected(dom::Element* element);
 // The computed values of these longhands of such an element itself (no pseudo-element), as ComputedValue gives them, read from one look at the engine's style where that is
@@ -88,6 +92,8 @@ void NoteDrawAnimated();
 // The program shows pages while they load (the window): a page that takes long to lay out is not laid out for the sizes of containers at every step of loading.
 void SetLoadThrottle(bool on);
 // Whether any rule gives the pseudo-element of the element a style.
+// Which of ::before, ::after and ::marker (2, 4, 8) HasPseudoStyle may say yes of: where a bit is not set, it says no.
+int PseudoStylesPossible(dom::Element* element);
 bool HasPseudoStyle(dom::Element* element, const std::string& pseudo);
 // Whether the element has a ::before or an ::after (as HasPseudoStyle says of each): the rules that could give either content are looked at once for both.
 bool HasBeforeOrAfterStyle(dom::Element* element);

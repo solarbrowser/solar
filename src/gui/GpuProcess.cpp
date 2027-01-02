@@ -98,6 +98,27 @@ void StartWatchdog() {
 // What the GPU's process does for one page: it keeps the display list the page sent (and what that has), and the memory the pictures go in, and draws when it is asked to.
 // SOLAR_GPU_MEMORY: every five seconds of drawing, what the process holds: all of it (resident), what Skia's cache has on the GPU, and the pictures of the card's decoder that the
 // pages hold here. (For telling a GPU process that grows while a video plays from one that keeps what it should.)
+// When a page last had a picture made, and when the idle cache was last trimmed (for the thread that gives back what nobody draws: while no page draws, nothing else does).
+std::atomic<int64_t> g_lastDrawMs{0};
+std::atomic<int64_t> g_trimmedMs{0};
+void StartIdleTrim(GpuRaster& raster) {
+  static const bool keepAll = std::getenv("SOLAR_GPU_KEEP_RESOURCES") != nullptr;
+  if (keepAll) return;
+  static std::once_flag once;
+  std::call_once(once, [&raster] {
+    std::thread([&raster] {
+      static constexpr int64_t kIdleMs = 30'000;
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        const int64_t last = g_lastDrawMs.load();
+        if (last == 0 || last <= g_trimmedMs.load() || NowMs() - last < kIdleMs) continue;
+        g_trimmedMs.store(NowMs());
+        paint::gl::RunOnGlThread([&raster] { raster.TrimIdle(std::chrono::milliseconds(kIdleMs)); });
+      }
+    }).detach();
+  });
+}
+
 void ReportMemory(GpuRaster& raster) {
   static const bool on = std::getenv("SOLAR_GPU_MEMORY") != nullptr;
   if (!on) return;
@@ -223,7 +244,20 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
         out.U64(draw.serial);
         Phase("telling the page");
         channel.SendRaw(static_cast<uint8_t>(drawn ? gpu::FromGpu::Drawn : gpu::FromGpu::Failed), out.bytes());
+        g_lastDrawMs.store(NowMs());
         ReportMemory(raster);
+        break;
+      }
+      case gpu::ToGpu::Trim: {
+        if (descriptor >= 0) ::close(descriptor);
+        // (A tab that is not shown: its pictures, decoded at the sizes they were drawn at, and their textures go; they are made again when it is drawn.)
+        paint::gl::RunOnGlThread([&] {
+          {
+            GpuRaster::Scope scope(raster);
+            painter->Forget();
+          }
+          raster.DropReleased();
+        });
         break;
       }
       default:
@@ -234,8 +268,12 @@ void Serve(GpuRaster& raster, int fd, uint64_t token, const std::vector<std::str
   }
   // (What the page had on the GPU goes with its painter, with the context to hand.)
   paint::gl::RunOnGlThread([&] {
-    GpuRaster::Scope scope(raster);
-    painter.reset();
+    {
+      GpuRaster::Scope scope(raster);
+      painter.reset();
+    }
+    // (And the textures that were its pictures' go now: they stayed in Skia's cache, with nothing to draw them, until another page's drawing filled it.)
+    raster.DropReleased();
   });
   buffers.clear();
 }
@@ -530,6 +568,7 @@ int GpuMain(int controlFd) {
     }
   }
   control.SendRaw(static_cast<uint8_t>(gpu::Control::Ready), raster->renderer());
+  StartIdleTrim(*raster);
   // The pages' fonts are opened here from files in the places the system keeps its fonts.
   std::vector<std::string> fonts = {"/usr/share/fonts", "/usr/local/share/fonts"};
   if (const char* home = std::getenv("HOME")) {

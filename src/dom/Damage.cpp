@@ -87,8 +87,29 @@ Element* ControlOfChange(Node* node) {
 void (*g_changeHook)(Node*, uint8_t) = nullptr;
 void (*g_insertHook)(Node*) = nullptr;
 void (*g_frameDocumentHook)(Element*) = nullptr;
-void (*g_commitHook)() = nullptr;
+void (*g_commitHook)(bool viewChanged) = nullptr;
 bool g_appending = false;
+
+void NoteFlatTreeChange(Node* node) {
+  // Up through the host of a shadow tree too, whose box holds what is in its shadow tree (what a selector can see of the tree stops there: :has() does not look
+  // into a shadow tree).
+  bool crossed = false;
+  for (Node* n = node; n;) {
+    if (n->IsElement()) {
+      ++static_cast<Element*>(n)->subtreeVersion;
+      if (!crossed) ++static_cast<Element*>(n)->subtreeSelectorVersion;
+      MarkPending(n, kPendingVersions);
+    }
+    if (!n->parentNode && n->IsFragment() && static_cast<DocumentFragment*>(n)->isShadowRoot) {
+      if (Element* host = static_cast<DocumentFragment*>(n)->host) {
+        crossed = true;
+        n = host;
+        continue;
+      }
+    }
+    n = n->parentNode;
+  }
+}
 
 void NoteDamage(Node* node, uint8_t flags) {
   if (flags & (kDamageAttributes | kDamageChildren | kDamageText)) {
@@ -116,13 +137,7 @@ void NoteDamage(Node* node, uint8_t flags) {
     MarkPending(node->parentNode, kPendingVersions);
   }
   // The boxes of everything above are no good as they were either.
-  for (Node* n = node; n; n = n->parentNode) {
-    if (n->IsElement()) {
-      ++static_cast<Element*>(n)->subtreeVersion;
-      ++static_cast<Element*>(n)->subtreeSelectorVersion;
-      MarkPending(n, kPendingVersions);
-    }
-  }
+  NoteFlatTreeChange(node);
   if (DamageTracker* tracker = DamageOf(node)) tracker->Note(node, flags);
   if (g_changeHook && node) g_changeHook(node, flags);
 }

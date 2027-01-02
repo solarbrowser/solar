@@ -330,7 +330,9 @@ struct MseBuffer::Impl {
 
 MseBuffer::MseBuffer() : impl_(std::make_unique<Impl>()) {}
 
-MseBuffer::~MseBuffer() {
+MseBuffer::~MseBuffer() { Close(); }
+
+void MseBuffer::Close() {
   std::shared_ptr<Impl::Session> session;
   {
     std::lock_guard lock(impl_->m);
@@ -477,7 +479,18 @@ bool MseBuffer::HasTrack(int kind) {
 // ---- MseSource ----
 
 MseSource::MseSource() : impl_(std::make_unique<Impl>()) {}
-MseSource::~MseSource() = default;
+// (The threads of its buffers tell it of what they parsed: they are stopped while it is all there. A page that went in the middle of an append had the source taken
+// apart first, and the thread waited for a lock that was gone, and the end of the page for the thread.)
+MseSource::~MseSource() {
+  std::vector<std::shared_ptr<MseBuffer>> buffers;
+  {
+    std::lock_guard lock(impl_->m);
+    buffers = impl_->buffers;
+  }
+  for (const std::shared_ptr<MseBuffer>& buffer : buffers) {
+    if (buffer) buffer->Close();
+  }
+}
 
 std::shared_ptr<MseSource> MseSource::Create(std::function<void()> changed) {
   std::shared_ptr<MseSource> source(new MseSource());

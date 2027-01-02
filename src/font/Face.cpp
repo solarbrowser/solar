@@ -121,6 +121,8 @@ struct Face::Impl {
   hb_face_t* face = nullptr;
   hb_font_t* font = nullptr;  // at units per em, so that positions are in font units
   unsigned upem = 1000;
+  std::once_flag plainOnce;
+  PlainGlyph plain[kPlainLimit];
   // The glyphs a text came to (what is shaped is the same text again and again: the title of a thousand cards): by the options and the text.
   // Kept packed, 10 bytes a glyph rather than the 24 of a Glyph (the units HarfBuzz gives are integers, and the glyph made again from them is the same to
   // the bit), and up to a number of bytes rather than of texts: 8192 texts at 24 bytes a glyph held a third of the texts of a long article, which shaped
@@ -301,6 +303,13 @@ uint32_t Face::GlyphFor(char32_t codePoint) const {
   hb_codepoint_t glyph = 0;
   hb_font_get_nominal_glyph(impl_->font, codePoint, &glyph);
   return glyph;
+}
+
+const Face::PlainGlyph& Face::PlainAt(char32_t c) const {
+  std::call_once(impl_->plainOnce, [this] {
+    for (char32_t i = 0; i < kPlainLimit; ++i) impl_->plain[i] = {GlyphFor(i), static_cast<float>(Advance(i))};
+  });
+  return impl_->plain[c < kPlainLimit ? c : 0];
 }
 
 double Face::Advance(char32_t codePoint) const {

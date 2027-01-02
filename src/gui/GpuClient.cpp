@@ -41,6 +41,11 @@ GpuClient::~GpuClient() {
 
 bool GpuClient::ok() const { return !broken_; }
 
+void GpuClient::Trim() {
+  if (broken_) return;
+  channel_.SendRaw(static_cast<uint8_t>(gpu::ToGpu::Trim), std::string());
+}
+
 bool GpuClient::Draw(const std::shared_ptr<const paint::DisplayList>& list, const SharedMemory& memory, uint32_t index, uint64_t generation, int width, int height, int stride, float density,
                      double scrollX, double scrollY, const ScrollbarShape& bar) {
   if (!list || broken_) return false;

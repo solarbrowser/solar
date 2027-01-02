@@ -133,12 +133,15 @@ bool GpuRaster::Draw(paint::SkiaPainter& painter, const paint::DisplayList& list
   static const bool keepAll = std::getenv("SOLAR_GPU_KEEP_RESOURCES") != nullptr;
   if (!keepAll && ++impl.draws % 64 == 0) impl.direct->performDeferredCleanup(std::chrono::seconds(5));
   DrawScrollbar(*canvas, bar);
+  const bool letGo = painter.TakeLetGo();
   const auto t1 = std::chrono::steady_clock::now();
   // (SOLAR_GUI_TIMES: the drawing is waited for before the picture is read, to tell what the GPU took from what the reading did.)
   static const bool timing = std::getenv("SOLAR_GUI_TIMES") != nullptr;
   if (timing) impl.direct->flushAndSubmit(GrSyncCpu::kYes);
   const auto t2 = std::chrono::steady_clock::now();
   const bool ok = impl.surface->readPixels(SkImageInfo::MakeN32Premul(pixelWidth, pixelHeight), out, stride, 0, 0);
+  // (The textures of the pictures the painter let go of: Skia keeps them, with no image to draw them, until its budget is full, and the tab's pages before held theirs.)
+  if (letGo && !keepAll) impl.direct->performDeferredCleanup(std::chrono::milliseconds(0), GrPurgeResourceOptions::kScratchResourcesOnly);
   const auto t3 = std::chrono::steady_clock::now();
   if (timing) {
     static int frames = 0;
@@ -180,6 +183,23 @@ size_t GpuRaster::ResourceBytes() const {
   int count = 0;
   if (impl_->direct) impl_->direct->getResourceCacheUsage(&count, &bytes);
   return bytes;
+}
+
+void GpuRaster::DropReleased() {
+  static const bool keepAll = std::getenv("SOLAR_GPU_KEEP_RESOURCES") != nullptr;
+  if (keepAll) return;
+  Scope scope(*this);
+  if (impl_->direct) {
+    impl_->direct->flushAndSubmit();
+    impl_->direct->performDeferredCleanup(std::chrono::milliseconds(0), GrPurgeResourceOptions::kScratchResourcesOnly);
+  }
+}
+
+void GpuRaster::TrimIdle(std::chrono::milliseconds idle) {
+  static const bool keepAll = std::getenv("SOLAR_GPU_KEEP_RESOURCES") != nullptr;
+  if (keepAll) return;
+  Scope scope(*this);
+  if (impl_->direct) impl_->direct->performDeferredCleanup(idle);
 }
 
 void GpuRaster::Trim() {

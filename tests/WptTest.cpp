@@ -475,7 +475,7 @@ class TestEnvironment : public solar::html::FrameEnvironment, public solar::weba
       solar::dom::InstallNodeApis(realm);
       solar::html::InstallHtmlApis(realm);
       solar::css::InstallSelectorApis(realm);
-      solar::web::InstallFetchApis(realm);
+      solar::web::InstallFetchApisStreamsLater(realm);
       solar::webapi::InstallWorkerApis(realm);
       solar::webapi::InstallCookieNatives(realm);
       solar::webapi::InstallWebStorageNatives(realm);
@@ -1311,6 +1311,9 @@ bool RunFile(const std::string& givenPath, const std::string& harness, const std
       document->url = PageBase(name) + PageUrlPath(path);
       solar::html::InstallWindow(realm, document);
     });
+  } else {
+    // (A script that is not of a page has no window to make the streams wait: they are run now.)
+    solar::html::RunInRealm(realm, [&] { solar::web::RunWaitingStreams(realm); });
   }
   if (forkPoint) {
     // The serving process forks here, for each page; in the forked one, the window that is made is the page's, at the page's address.

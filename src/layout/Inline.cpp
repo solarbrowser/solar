@@ -963,11 +963,73 @@ void TakeGlyphs(TextData& data, TextPiece& tp) {
     }
   };
   size_t count = 0, crossed = 0;
+  // (Whether the piece is plain, looked at as the glyphs are counted: each glyph the next character, one below font::Face::kPlainLimit, as the face has it by itself.)
+  static const bool noPlain = std::getenv("SOLAR_NO_PLAIN_GLYPHS") != nullptr;
+  bool plain = !noPlain && tp.face && data.box && tp.box == data.box && end > begin;
+  static const std::string none;
+  const std::string& text = data.box ? data.box->processed.str() : none;
+  size_t next = begin;  // (the byte the next glyph is to be of)
+  std::vector<PieceGlyph> exceptions;  // (the glyphs of a plain piece that are not their characters' own)
   for (Run& run : data.runs) {
     if (run.end <= begin || run.begin >= end) continue;
     const size_t before = count;
-    range(run, [&](const font::Glyph&) { ++count; });
+    if (plain && run.face != tp.face) plain = false;
+    range(run, [&](const font::Glyph& glyph) {
+      if (plain) {
+        // (The character at a byte, and how many bytes it is; none where it is not one a plain piece can have.)
+        const auto character = [&](size_t at, char32_t& c) -> size_t {
+          const unsigned char c0 = at < end && at < text.size() ? static_cast<unsigned char>(text[at]) : 0xFF;
+          c = c0;
+          if (c0 < 0x80) return 1;
+          if ((c0 & 0xE0) == 0xC0 && at + 1 < end && at + 1 < text.size() && (static_cast<unsigned char>(text[at + 1]) & 0xC0) == 0x80) {
+            c = (static_cast<char32_t>(c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[at + 1]) & 0x3F);
+            return c < font::Face::kPlainLimit ? 2 : 0;
+          }
+          return 0;
+        };
+        // (The characters before the glyph's that no glyph begins at are of the glyph before, a ligature: kept as covered.)
+        if (glyph.cluster < next || glyph.cluster >= end || (glyph.cluster > next && count == 0)) plain = false;
+        while (plain && next < glyph.cluster) {
+          char32_t c;
+          const size_t length = character(next, c);
+          if (!length || next - begin > UINT16_MAX) plain = false;
+          else exceptions.push_back({0, kCoveredGlyph, static_cast<uint16_t>(next - begin)});
+          next += length;
+        }
+        char32_t c = 0;
+        const size_t length = plain ? character(next, c) : 0;
+        if (!length || glyph.xOffset != 0 || glyph.yOffset != 0) plain = false;
+        else {
+          const font::Face::PlainGlyph& own = tp.face->PlainAt(c);
+          if (glyph.id != own.id || static_cast<float>(glyph.advance) != own.advance) {
+            // (Another glyph for the character, or another advance, as kerning gives a pair: kept as it is, the others made from the text. A line of text
+            // in most fonts has a few.)
+            const size_t cluster = next - begin;
+            if (glyph.id >= kCoveredGlyph || cluster > UINT16_MAX) plain = false;
+            else exceptions.push_back({static_cast<float>(glyph.advance), static_cast<uint16_t>(glyph.id), static_cast<uint16_t>(cluster)});
+          }
+        }
+        next += length;
+      }
+      ++count;
+    });
     if (count > before) ++crossed;
+  }
+  // (What is left after the last glyph is of it.)
+  while (plain && count > 0 && next < end) {
+    const unsigned char c0 = next < text.size() ? static_cast<unsigned char>(text[next]) : 0xFF;
+    size_t length = c0 < 0x80 ? 1 : 0;
+    if ((c0 & 0xE0) == 0xC0 && next + 1 < end && next + 1 < text.size() && (static_cast<unsigned char>(text[next + 1]) & 0xC0) == 0x80 &&
+        ((static_cast<char32_t>(c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[next + 1]) & 0x3F)) < font::Face::kPlainLimit) length = 2;
+    if (!length || next - begin > UINT16_MAX) plain = false;
+    else exceptions.push_back({0, kCoveredGlyph, static_cast<uint16_t>(next - begin)});
+    next += length;
+  }
+  // (Plain where what is kept of it is less than its glyphs.)
+  if (plain && next == end && crossed == 1 && exceptions.size() * 2 <= count) {
+    tp.plain = data.box->processed;
+    if (!exceptions.empty()) tp.glyphs.assign(exceptions.begin(), exceptions.end());
+    return;
   }
   tp.glyphs.reserve(count);
   bool withExtras = false;

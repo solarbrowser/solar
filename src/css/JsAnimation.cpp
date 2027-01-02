@@ -13,12 +13,14 @@
 #include <set>
 #include <unordered_map>
 // The natives under Web Animations (Animation, KeyframeEffect, CSS animations and transitions), which is written in script over them.
+#include "solar/style/Selector.h"
 #include "solar/css/Animation.h"
 #include "solar/css/Cssom.h"
 #include "solar/css/Shorthands.h"
 #include "solar/css/Style.h"
 #include "solar/dom/NodeBindingsInternal.h"
 #include "solar/style/Computed.h"
+#include "solar/style/Engine.h"
 #include "solar/style/RuleSet.h"
 
 namespace solar::css {
@@ -842,8 +844,13 @@ Value Starting(Context& ctx, Value, qe::Args args, Value) {
 }
 
 // __solarAnimForget(element): what script read of the element is not what it changes from any more (it has left the document).
+void ForgetElement(dom::Element* element);
 Value Forget(Context&, Value, qe::Args args, Value) {
   dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) ForgetElement(element);
+  return qe::Undefined();
+}
+void ForgetElement(dom::Element* element) {
   if (element) PendingLooks().erase(element);
   if (element && element->rare) {
     element->rare->lastRead.clear();
@@ -852,7 +859,6 @@ Value Forget(Context&, Value, qe::Args args, Value) {
     element->rare->animationPending.clear();
   }
   if (element) ComparedValues().erase(element);
-  return qe::Undefined();
 }
 
 // __solarAnimLastRead(element, pseudo, property): the computed value that script last read, or null.
@@ -883,7 +889,13 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
     const std::string pseudo = names[i];
     // (For the element itself DeclaresAnimation reads the style that is made already, or asks this itself.)
     static const bool eachAlone = std::getenv("SOLAR_PSEUDO_MAY_EACH") != nullptr;
-    if (i == 1) pseudoMay = eachAlone ? 14 : MayDeclarePseudoAnimations(element);
+    if (i == 1) {
+      // (The pseudo-elements the element can have a style of, asked first: most elements can have none, and what rules with animations there are is not looked
+      // for then.)
+      static const bool noQuick = std::getenv("SOLAR_PSEUDO_MAY_NO_QUICK") != nullptr;
+      const int possible = noQuick ? 14 : PseudoStylesPossible(element);
+      pseudoMay = !possible ? 0 : eachAlone ? possible : (MayDeclarePseudoAnimations(element) & possible);
+    }
     if (i > 0 && !(pseudoMay & (1 << i))) continue;
     if (i > 0 && eachAlone && !MayDeclareAnimation(element, pseudo)) continue;
     if (i > 0 && !HasPseudoStyle(element, pseudo)) continue;
@@ -892,6 +904,20 @@ int AnimationMask(Context& ctx, dom::Element* element, bool pseudos) {
     // went through the computed-value path three times each.)
     if (i == 0) {
       static const uint16_t ids[3] = {style::PropertyIdOf("animation-name"), style::PropertyIdOf("transition-duration"), style::PropertyIdOf("transition-delay")};
+      static const bool each = std::getenv("SOLAR_ANIM_MASK_EACH") != nullptr || std::getenv("SOLAR_ANIM_MASK_UNMEMO") != nullptr;
+      // (What the texts come to is of the style the element has, which it shares with others: found once for each style.)
+      if (!each) {
+        if (const std::shared_ptr<const style::ComputedStyle> mine = ReadableStyleOfConnected(element, "")) {
+          if (mine->asksForAnimation < 0) {
+            std::string texts[3];
+            if (LonghandTextsOfStyle(*mine, ids, 3, texts)) mine->asksForAnimation = (!texts[0].empty() && texts[0] != "none") || NonZeroTime(texts[1]) || NonZeroTime(texts[2]);
+          }
+          if (mine->asksForAnimation >= 0) {
+            if (mine->asksForAnimation) mask |= 1;
+            continue;
+          }
+        }
+      }
       std::string texts[3];
       if (LonghandTextsOfConnected(element, ids, 3, texts)) {
         if ((!texts[0].empty() && texts[0] != "none") || NonZeroTime(texts[1]) || NonZeroTime(texts[2])) mask |= 1;
@@ -913,6 +939,12 @@ struct FirstSeen {
   uint64_t epoch;
   bool kept;
 };
+// Whether the style engine tells the transitions which of the elements they watch had their style made again (see style::Engine::Watch). SOLAR_ANIM_NO_WATCH=1: no.
+bool WatchOn() {
+  static const bool off = std::getenv("SOLAR_ANIM_NO_WATCH") != nullptr;
+  return !off;
+}
+
 std::vector<FirstSeen>& FirstSeenList() {
   static std::vector<FirstSeen> list;
   return list;
@@ -921,7 +953,7 @@ std::vector<FirstSeen>& FirstSeenList() {
 // The first look at an element (not its pseudo-elements) that asks for transitions and has no animations, where script would start nothing: what it would keep is kept here, and
 // script is told of the element in a list of its own, without going through it. (Most of the elements of a page with transitions are such, and each was a pass of script on the
 // first style of the page.) False where script is to look at it as it did.
-bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
+bool FirstSight(Context& ctx, dom::Element* element, bool& kept, std::optional<bool> knownBox) {
   static const bool off = std::getenv("SOLAR_ANIM_JS") != nullptr || std::getenv("SOLAR_ANIM_FIRST_JS") != nullptr;
   if (off || !dom::ShadowIncludingRoot(element)->IsDocument()) return false;
   const std::shared_ptr<const style::ComputedStyle> style = StillStyleOf(element, "");
@@ -938,7 +970,7 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
   kept = false;
   if (params->names.empty()) return true;
   if (!params->hasDisplay) {
-    const std::optional<bool> box = HasBox(element);
+    const std::optional<bool> box = knownBox ? knownBox : HasBox(element);
     if (!box) return false;
     if (!*box) return true;
   }
@@ -951,45 +983,40 @@ bool FirstSight(Context& ctx, dom::Element* element, bool& kept) {
 // (Kept in 32 bits: equal is all that is asked of them, and 0 is "none" — a value whose low bits are 0 is kept as 1. The records are of every element of a page that has transitions: 104
 // bytes each with their 64-bit stamps and the pseudos' half, 8.5 MB on a page of 80000 elements; 56 now.)
 inline uint32_t Low32(uint64_t v) { return v == 0 ? 0 : static_cast<uint32_t>(v) == 0 ? 1 : static_cast<uint32_t>(v); }
-struct Walked {
-  uint32_t subtree = 0, children = 0, childAttr = 0;
-  uint32_t stamp = 0, epoch = 0;
-};
+using Walked = style::AnimWalked;
 
-void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level) {
+// `shown`: nothing above the children of `node` has display none (what the walk went down through it had not), so that whether one has a box is a matter of its
+// own display.
+void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, uint64_t stamp, bool all, bool level, bool shown) {
   const bool forced = all || level;
   static const bool everything = std::getenv("SOLAR_ALL_ANIM_CANDIDATES") != nullptr;
   // What is kept of each element, in one table: the walk, its styles' ask and what was given (three tables were three looks for each element of a page at every flush).
-  struct Seen {
-    uint32_t epoch = 0;
-    int mask = 0;
-  };
-  struct Given {
-    Seen seen;
-    uint32_t delivered = 0;
-  };
-  struct Record {
-    Walked walked;
-    Given given;  // without pseudos (with them: pseudoRecords, made only where a walk asks for them)
-  };
-  static std::unordered_map<const dom::Element*, Record> records;
-  static std::unordered_map<const dom::Element*, Given> pseudoRecords;
-  if (records.size() > 200000) records.clear();
-  if (pseudoRecords.size() > 200000) pseudoRecords.clear();
+  using Seen = style::AnimSeen;
+  using Given = style::AnimGiven;
   for (dom::Node* child = node->firstChild; child; child = child->nextSibling) {
     if (!child->IsElement()) continue;
     dom::Element* element = static_cast<dom::Element*>(child);
     const dom::Element::Versions versions = element->VersionsInView();
-    Record& entry = records[element];
-    Walked& record = entry.walked;
+    style::ElementAtoms& atoms = const_cast<style::ElementAtoms&>(style::AtomsOf(element));
+    Walked& record = atoms.animWalked;
     const uint32_t stampHere = Low32(stamp * 2 + (pseudos ? 1 : 0));
-    if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && !element->Shadow()) continue;
+    // (A host is passed over, shadow tree and all, as any other element: what changes in its shadow tree is counted on it (see dom::NoteFlatTreeChange). Every
+    // shadow tree of a page was walked at every flush: the thousands of a video page's comments and related videos, a twentieth of its time.)
+    static const bool walkHosts = std::getenv("SOLAR_ANIM_WALK_HOSTS") != nullptr;
+    if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && (!walkHosts || !element->Shadow())) continue;
+    // (One looked at because its parent's children changed, with nothing in it changed and its style what it was (every style was brought up to date, and the
+    // engine tells a change of one to those above: see style::Engine), has nothing new: the five thousand rows of a table of code were each looked at, and their
+    // styles brought up to date, for the class of one.)
+    static const bool levelAll = std::getenv("SOLAR_ANIM_LEVEL_ALL") != nullptr;
+    if (!all && level && !levelAll && !everything && record.stamp == stampHere && record.subtree == versions.subtree && record.epoch != 0 && (!walkHosts || !element->Shadow())) {
+      if (const uint64_t known = KnownStyleEpochOfConnected(element); known != 0 && Low32(known) == record.epoch) continue;
+    }
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
     // (The walk goes down from the document: what it comes to is in the document's tree.)
     const uint64_t fullEpoch = StyleEpochOfConnected(element);
     const uint32_t epoch = Low32(fullEpoch);
-    Given& given = pseudos ? pseudoRecords[element] : entry.given;
+    Given& given = pseudos ? atoms.animGivenPseudos : atoms.animGiven;
     Seen& slot = given.seen;
     int mask;
     if (epoch != 0 && slot.epoch == epoch) {
@@ -1006,8 +1033,19 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
         const bool first = last == 0;
         last = epoch;
         bool kept = false;
-        if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept)) {
+        static const bool walkUp = std::getenv("SOLAR_ANIM_HASBOX_WALK") != nullptr;
+        std::optional<bool> box;
+        if (shown && !walkUp) {
+          const std::optional<bool> none = DisplayNoneOfConnected(element);
+          if (none) box = !*none;
+        }
+        if (first && epoch != 0 && mask == 1 && !everything && FirstSight(ctx, element, kept, box)) {
           FirstSeenList().push_back({element, fullEpoch, kept});
+          // (A change of its style is told from now on, and script does not look at every element it has seen at each flush. Where the engine kept what its
+          // transitions change from, script takes it among those it has seen only then: eight thousand cells of a page of code were a pass of script each, on the
+          // first style of the page.)
+          WatchStyle(element);
+          if (kept && WatchOn()) style::Engine::NoteEngineKept(element);
         } else {
           qe::ArrayPush(ctx, out, qe::FromObject(element));
           qe::ArrayPush(ctx, out, qe::FromInt32(mask));
@@ -1017,15 +1055,22 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     // (Everything under an element whose style is not what it was is looked at: they are styled by it. The children of an element whose children, or what they are told by, are not what they were are
     // looked at, whatever they are: it is they that the change is of.)
     const bool everythingBelow = all || record.epoch != epoch || record.stamp != stampHere;
+    // (Nothing in a shadow tree changed, and nothing it takes from its host, where the host's count and style are what they were: a host looked at because its
+    // parent's children changed is not walked again, shadow tree and all.)
+    const bool hostSame = !everythingBelow && record.subtree == versions.subtree;
     const bool childrenBelow = everythingBelow || record.children != versions.children || record.childAttr != versions.childAttr;
     record = {versions.subtree, versions.children, versions.childAttr, stampHere, epoch};
     // (Nothing under an element that has no box runs an animation or a transition, and its styles are not made for the sake of this: they are when it has a box again, and its own style is another then.)
+    bool below = false;
     if (!everything) {
       const std::optional<bool> none = DisplayNoneOfConnected(element);
-      if ((none ? *none : ComputedValue(ctx, element, "display") == "none") && !element->Shadow()) continue;
+      const bool isNone = none ? *none : ComputedValue(ctx, element, "display") == "none";
+      if (isNone && !element->Shadow()) continue;
+      below = shown && none && !*none;  // (where the engine told it: HasBox goes by the engine's styles)
     }
-    if (element->Shadow()) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true);
-    CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow);
+    // (What is in a shadow tree is below its host in the flat tree, but its walk is of another tree: its boxes are asked of in full.)
+    if (element->Shadow() && (walkHosts || !hostSame)) CollectCandidates(ctx, element->Shadow(), pseudos, out, stamp, true, true, false);
+    CollectCandidates(ctx, element, pseudos, out, stamp, everythingBelow, childrenBelow, below && !element->Shadow());
   }
 }
 
@@ -1035,8 +1080,14 @@ Value Candidates(Context& ctx, Value, qe::Args args, Value) {
   dom::Document* document = dom::AssociatedDocument(ctx);
   if (!document) return out;
   NoStyleFlush noFlush;
+  // (The walk reads the style of every element and changes nothing: what the styles it makes mark is not a change of the view to it. Each was, to the styles asked for
+  // after it, which were all looked at again up to the root.)
+  static const bool loudCommits = std::getenv("SOLAR_ANIM_LOUD_COMMITS") != nullptr;
+  std::optional<style::Engine::QuietCommits> quiet;
+  if (!loudCommits) quiet.emplace();
   FirstSeenList().clear();
-  CollectCandidates(ctx, document, args.size() > 0 && qe::ToBoolean(args[0]), out, StyleEnvironmentStamp(document), false, false);
+  if (dom::Element* root = document->DocumentElement()) StyleEpochOfConnected(root);  // (every style brought up to date first: see KnownStyleEpochOfConnected)
+  CollectCandidates(ctx, document, args.size() > 0 && qe::ToBoolean(args[0]), out, StyleEnvironmentStamp(document), false, false, true);
   return out;
 }
 
@@ -1059,6 +1110,49 @@ Value Epoch(Context&, Value, qe::Args args, Value) {
   NoStyleFlush noFlush;
   return qe::FromNumber(element ? static_cast<double>(StyleEpochOf(element)) : 0);
 }
+
+// __solarAnimWatch(element): the style of the element is watched (see style::Engine::Watch); __solarAnimWatched(): the elements watched whose style was made again since
+// the last time it was asked, and __solarAnimRemovals(): the count of nodes taken out of their parents, which is another when an element may have gone.
+// (__solarAnimWatched gives [element, kept, ...]: kept where the engine saw to the element alone, which script then takes among those it has seen. And
+// __solarAnimForgetGone() forgets what was kept of such elements that are no longer in the document, as script does of those it has seen.)
+Value WatchNative(Context&, Value, qe::Args args, Value) {
+  dom::Element* element = args.size() > 0 ? DOMObject::Cast<dom::Element>(args[0]) : nullptr;
+  if (element) {
+    NoStyleFlush noFlush;
+    WatchStyle(element);
+    style::Engine::ClearEngineKept(element);
+  }
+  return qe::Undefined();
+}
+Value WatchedNative(Context& ctx, Value, qe::Args, Value) {
+  Value out = qe::NewArray(ctx);
+  std::vector<dom::Element*> changed;
+  style::Engine::TakeWatched(dom::AssociatedDocument(ctx), changed);
+  for (dom::Element* element : changed) {
+    qe::ArrayPush(ctx, out, qe::FromObject(element));
+    qe::ArrayPush(ctx, out, qe::FromBool(style::Engine::EngineKept(element)));
+  }
+  return out;
+}
+Value ForgetGoneNative(Context& ctx, Value, qe::Args, Value) {
+  dom::Document* document = dom::AssociatedDocument(ctx);
+  if (!document) return qe::Undefined();
+  std::vector<dom::Element*>& kept = document->animationKept;
+  size_t to = 0;
+  for (dom::Element* element : kept) {
+    if (!style::Engine::EngineKept(element)) continue;  // (script has it among those it has seen)
+    if (dom::ShadowIncludingRoot(element)->IsDocument()) {
+      kept[to++] = element;
+      continue;
+    }
+    style::Engine::ClearEngineKept(element);
+    ForgetElement(element);
+  }
+  kept.resize(to);
+  document->NoteWrite();
+  return qe::Undefined();
+}
+Value RemovalsNative(Context&, Value, qe::Args, Value) { return qe::FromNumber(static_cast<double>(dom::RemovalCount())); }
 
 // __solarAnimPseudoPossible(): whether the style sheets have a rule for ::before, ::after or ::marker.
 Value PseudoPossible(Context& ctx, Value, qe::Args, Value) { return qe::FromBool(AuthorSheetsHavePseudoElements(dom::AssociatedDocument(ctx))); }
@@ -1130,6 +1224,12 @@ void InstallAnimationNatives(Context& ctx) {
   qe::DefineGlobalFunction(ctx, "__solarAnimCandidates", Candidates, 1);
   qe::DefineGlobalFunction(ctx, "__solarAnimFirstSeen", FirstSeenNative, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimEpoch", Epoch, 1);
+  if (WatchOn()) {
+    qe::DefineGlobalFunction(ctx, "__solarAnimWatch", WatchNative, 1);
+    qe::DefineGlobalFunction(ctx, "__solarAnimWatched", WatchedNative, 0);
+    qe::DefineGlobalFunction(ctx, "__solarAnimRemovals", RemovalsNative, 0);
+    qe::DefineGlobalFunction(ctx, "__solarAnimForgetGone", ForgetGoneNative, 0);
+  }
   qe::DefineGlobalFunction(ctx, "__solarAnimPseudoPossible", PseudoPossible, 0);
   qe::DefineGlobalFunction(ctx, "__solarAnimLastRead", LastRead, 3);
   qe::DefineGlobalFunction(ctx, "__solarAnimStarting", Starting, 3);

@@ -8,6 +8,7 @@
 #include "solar/web/BuiltinScripts.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "solar/web/FetchBindingsInternal.h"
@@ -17,11 +18,20 @@ namespace solar::web {
 
 BuiltinEvaluator g_builtinEvaluator = nullptr;
 
+const std::string& StreamsSource() {
+  static const std::string source = [] {
+    std::string text;
+    for (const char* const* piece = kScriptStreams; *piece; ++piece) text += *piece;
+    return text;
+  }();
+  return source;
+}
+
 namespace {
 
 // Realm and Runtime both offer GetContext and Evaluate, which is all setup needs.
 template <typename Host>
-void Install(Host& host) {
+void Install(Host& host, bool streamsLater = false) {
   DefineEncodingClasses(host.GetContext());
   DefineBlobClasses(host.GetContext());
   DefineFormDataClass(host.GetContext());
@@ -36,10 +46,11 @@ void Install(Host& host) {
 
   DefineBodyStreamFunctions(host.GetContext());
   // The streams are a script, run here, after the classes it uses (AbortController among them) exist.
-  std::string streams;
-  for (const char* const* piece = kScriptStreams; *piece; ++piece) streams += *piece;
-  const auto result = EvaluateBuiltinScript(host, streams, "streams.js");
-  if (!result.ok) std::fprintf(stderr, "streams.js: %s\n", result.error.c_str());
+  static const bool eagerStreams = std::getenv("SOLAR_EAGER_STREAMS") != nullptr;
+  if (!streamsLater || eagerStreams) {
+    const auto result = EvaluateBuiltinScript(host, StreamsSource(), "streams.js");
+    if (!result.ok) std::fprintf(stderr, "streams.js: %s\n", result.error.c_str());
+  }
 
   // encodeInto returns a dictionary, a plain object, which a native cannot make; the native does the
   // work and this puts its answer in the shape the standard gives.
@@ -64,6 +75,14 @@ void Install(Host& host) {
 }  // namespace
 
 void InstallFetchApis(Quanta::Embed::Realm& realm) { Install(realm); }
+void InstallFetchApisStreamsLater(Quanta::Embed::Realm& realm) { Install(realm, true); }
+void RunWaitingStreams(Quanta::Embed::Realm& realm) {
+  Quanta::Context& ctx = realm.GetContext();
+  const Quanta::Value global = Quanta::Embed::FromObject(ctx.get_global_object());
+  if (!Quanta::Embed::IsCallable(Quanta::Embed::Get(ctx, global, "__solarRegisterBody")) || Quanta::Embed::HasProperty(ctx, global, "ReadableStream")) return;
+  const auto result = EvaluateBuiltinScript(realm, StreamsSource(), "streams.js");
+  if (!result.ok) std::fprintf(stderr, "streams.js: %s\n", result.error.c_str());
+}
 void InstallFetchApis(Quanta::Embed::Runtime& runtime) { Install(runtime); }
 
 }  // namespace solar::web

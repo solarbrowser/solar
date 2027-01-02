@@ -567,6 +567,7 @@ struct ListDecoder::Impl {
   std::shared_ptr<std::function<sk_sp<SkImage>(uint32_t)>> resolver = std::make_shared<std::function<sk_sp<SkImage>(uint32_t)>>();
   std::shared_ptr<const DisplayList> current;
   size_t bytes = 0;  // (what is held, for the bound)
+  std::map<uint64_t, size_t> counted;  // what of it each thing is, given back when it is let go of
 
   static constexpr size_t kMostBytes = size_t{1} << 30;
 
@@ -618,6 +619,7 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
         face = font::Face::OpenFile(source, index);
       } else {
         s.bytes += source.size();
+        s.counted[id] += source.size();
         face = font::Face::Open(std::move(source), index);
       }
       if (face && !variations.empty()) face = face->WithVariations(variations);
@@ -630,6 +632,7 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
       std::string bytes = r.String(size_t{64} << 20);
       if (!r.ok() || id == 0) return false;
       s.bytes += bytes.size();
+      s.counted[id] += bytes.size();
       if (s.bytes > Impl::kMostBytes) return false;
       auto image = std::make_shared<ImageData>();
       image->bytes = std::make_shared<const std::string>(std::move(bytes));
@@ -706,6 +709,11 @@ bool ListDecoder::Apply(ListMessage type, const std::string& data) {
         s.images.erase(id);
         s.videos.erase(id);
         s.canvases.erase(id);
+        // (What was let go of no longer counts: counted for good, a tab's pages added up to the bound, and the page was cut off from the GPU.)
+        if (const auto found = s.counted.find(id); found != s.counted.end()) {
+          s.bytes -= std::min(s.bytes, found->second);
+          s.counted.erase(found);
+        }
       }
       return r.ok();
     }

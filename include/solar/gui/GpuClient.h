@@ -34,6 +34,8 @@ class GpuClient {
   // gone, or says it could not, or did not answer in time): the page draws by itself then.
   bool Draw(const std::shared_ptr<const paint::DisplayList>& list, const SharedMemory& memory, uint32_t index, uint64_t generation, int width, int height, int stride, float density, double scrollX,
             double scrollY, const ScrollbarShape& bar);
+  // The page is not shown: the GPU's process lets go of the page's decoded pictures and their textures (the list and its pictures' bytes stay).
+  void Trim();
 
  private:
   net::ipc::Channel channel_;

@@ -21,6 +21,21 @@ namespace solar::style {
 // time its attribute was found and read through.
 struct ElementStyleSlot;
 
+// What the walk for animations saw of an element the last time (see css/JsAnimation.cpp): kept with the element, not in a table by its address (which kept them for
+// elements long gone, up to two hundred thousand, and gave a new element at the same address what the walk saw of the one before it).
+struct AnimWalked {
+  uint32_t subtree = 0, children = 0, childAttr = 0;
+  uint32_t stamp = 0, epoch = 0;
+};
+struct AnimSeen {
+  uint32_t epoch = 0;
+  int mask = 0;
+};
+struct AnimGiven {
+  AnimSeen seen;
+  uint32_t delivered = 0;
+};
+
 struct ElementAtoms {
   uint32_t version = 0;
   uint32_t hasId : 1 = 0;
@@ -40,6 +55,8 @@ struct ElementAtoms {
   std::string_view Classes() const { return std::string_view(words->text).substr(words->idLength); }
   const std::vector<Class>& List() const { return words->list; }
   std::shared_ptr<ElementStyleSlot> style;  // what the engine keeps of the element's style (style/Engine.h)
+  AnimWalked animWalked;
+  AnimGiven animGiven, animGivenPseudos;  // (without pseudo-elements, and with them)
   const void* identity = nullptr;  // which of the elements alike it is (Engine::Identity), as of identityEpoch
 };
 const ElementAtoms& AtomsOf(const dom::Element* element);
@@ -75,7 +92,7 @@ struct Test {
 };
 
 // See CompiledSelector::Pure.
-bool PureSelector(const css::ComplexSelector& selector);
+bool PureSelector(const css::ComplexSelector& selector, bool pointerAndFocus = false);
 
 class CompiledSelector {
  public:
@@ -86,6 +103,9 @@ class CompiledSelector {
   // Whether what it answers for an element is settled by the names and attributes of the element and of those above it alone (no state, no siblings, no
   // pseudo-class): two elements that are alike in those get the same answer from it.
   bool Pure() const { return pure_; }
+  // Pure but for :hover, :active, :focus, :focus-visible and :focus-within: settled too by which of the element and those above it the pointer is over or pressed on,
+  // or the focus is in or on.
+  bool PointerPure() const { return pointerPure_; }
   bool CanMatch(const AncestorFilter& above) const {
     for (const uint32_t hash : needed_) {
       if (!hash) return true;
@@ -104,6 +124,7 @@ class CompiledSelector {
   std::vector<Compound> compounds_;
   bool endsInPseudoElement_ = false;
   bool pure_ = false;
+  bool pointerPure_ = false;
   uint32_t needed_[4] = {};  // of the elements above, the first that are 0 ends them
 };
 

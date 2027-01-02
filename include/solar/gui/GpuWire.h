@@ -20,6 +20,7 @@ namespace solar::gui::gpu {
 enum class ToGpu : uint8_t {
   Buffer = 16,  // memory the pictures are made in (sent with its descriptor): index, size
   Draw = 17,    // make the picture of the list that was last sent, in a buffer
+  Trim = 18,    // the page is not shown: what its pictures were decoded and drawn into is let go of (made again when it is drawn)
 };
 // GPU to renderer.
 enum class FromGpu : uint8_t { Drawn = 32, Failed = 33 };

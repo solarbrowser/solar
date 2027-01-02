@@ -291,6 +291,10 @@ void RunCompositor(Shared& shared, net::ipc::Channel& link, int gpuFd) {
         case UiCommand::Kind::ScrollBy: scrollBy(command.x, command.y, command.instant); break;
         case UiCommand::Kind::ScrollTo: scrollTo(command.x, command.y); break;
         case UiCommand::Kind::Forget: painter.Forget(); break;
+        case UiCommand::Kind::Trim:
+          painter.Forget();
+          if (gpu) gpu->Trim();
+          break;
         case UiCommand::Kind::Shot:
           shotPath = command.text;
           // (SOLAR_GUI_SHOTAT=y: the list the page made is drawn at that scroll, as the window does while the page is busy.)
@@ -596,6 +600,16 @@ std::thread StartWindowLink(Shared& shared, net::ipc::Channel& link) {
         case wire::ToRenderer::DialogReply:
           if (!DeliverDialogReply(bytes)) shared.DeliverNavigation(wire::ToRenderer::DialogReply, bytes);
           break;
+        case wire::ToRenderer::Visibility: {
+          const bool shown = !bytes.empty() && bytes[0] != 0;
+          if (!shown && !shared.hidden.load()) {
+            shared.hiddenSinceMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            ++shared.hiddenSerial;
+          }
+          shared.hidden = !shown;
+          shared.WakePage();
+          break;
+        }
         case wire::ToRenderer::Shutdown:
           shared.quit = true;
           EndDialogs();

@@ -71,6 +71,7 @@ class RuleSet {
              const AncestorFilter* above = nullptr, bool starting = false, Notes* notes = nullptr) const;
   // What one selector (as Notes numbers it) answers for the element.
   bool SelectorMatches(uint32_t selector, const dom::Element* element, const css::MatchContext& context) const { return selectors_[selector].compiled->Matches(element, context); }
+  bool SelectorPointerPure(uint32_t selector) const { return selectors_[selector].compiled->PointerPure(); }
   // Whether a rule that can be for a pseudo-element of the element, going by its id, classes and name, declares `content`.
   bool MayGiveContent(const dom::Element* element) const;
   // What the set is made of, one entry for each selector of each rule, in order: a number that is another when the rule, its declarations, its layer or what it is

@@ -691,6 +691,8 @@ struct Document : Node {
     std::string pseudo;  // empty: the element's own boxes; "before", "after": those of the pseudo-element
   };
   std::vector<DrawAnimated> drawAnimated;  // elements (and pseudo-elements) whose animation only changed how they are drawn since layout last looked (see css::SetAnimatedValues)
+  std::vector<Element*> styleWatchedChanged;  // the elements whose style the animation engine watches that had it made again since it last looked (see style::Engine::Watch)
+  std::vector<Element*> animationKept;  // the elements the animation engine saw to alone, not yet among those script has seen (see style::ElementStyleSlot::engineKept)
   // The function that asks for a frame to send the contentvisibilityautostatechange events in.
   Quanta::Object* contentVisibilityWake = nullptr;
   // For an about: document whose iframe is gone: the address it was resolving against, which is the origin it keeps.
@@ -803,6 +805,8 @@ size_t LiveNodes();
 size_t LiveDocuments();
 // The same, but for the changes of what is in a document: what happens to a node that is not in one does not change it.
 uint64_t DocumentVersion();
+// How many times a node was taken out of its parent: what the animation engine looks for elements gone by, only when it is another.
+uint64_t RemovalCount();
 // The same, but not for a change of the text of a node that stays text: what style and animations look at (the elements, their attributes) is as it was.
 uint64_t StructureVersion();
 // Which elements have a style sheet (a style or link element that has one made): a number that changes when an element gets one or loses one.
@@ -815,6 +819,10 @@ void NoteTreeChangeAt(const Node* node);
 // The elements whose :focus, :hover, :active or :focus-within may have changed with a change of state: the element and every element above it
 // (through the hosts of shadow trees). Each is noted as if an attribute of it had changed, and the tree has changed.
 void NoteStateChange(Element* element);
+// A state that is of the element alone (:defined): not of the ones above it, as :hover and :focus-within are. Only the element is noted as changed; the ones above
+// have a change in their subtree, as for any change of an element. (Each custom element defined was noted as a change of the attributes of every element above
+// it, the root's too: the styles of the whole page were made again, and every box, at the next layout after custom elements came.)
+void NoteOwnStateChange(Element* element);
 void SetHoverElement(Document* document, Element* element);
 void SetPressedElement(Document* document, Element* element);
 // Called when the tree changes: layout asks for a frame, where the elements that came to be skipped are found.

@@ -9,6 +9,7 @@
 #include "solar/paint/Paint.h"
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -194,6 +195,20 @@ struct SkiaPainter::Impl {
   size_t sampledBytes = 0;  // of all the images' smaller decodes
   static constexpr size_t kSampledBudget = 96u << 20;
   std::unordered_map<const ImageData*, Decoded> images;
+  bool letGo = false;
+  // (A picture the page let go of (a page that was left, a picture taken off it) is held by nothing but this cache: its decode, its smaller copies and its texture on the GPU went
+  // only when the cache had 700 of them, so a tab kept the pictures of the pages it had shown.)
+  void ForgetReleasedImages() {
+    static const bool keep = std::getenv("SOLAR_KEEP_RELEASED_IMAGES") != nullptr;
+    if (keep || images.empty()) return;
+    const size_t before = images.size();
+    std::erase_if(images, [&](const auto& entry) {
+      if (entry.second.source.use_count() != 1) return false;
+      for (const auto& [sample, image] : entry.second.sampled) sampledBytes -= std::min(sampledBytes, image->imageInfo().computeMinByteSize());
+      return true;
+    });
+    if (images.size() != before) letGo = true;
+  }
 
   Decoded& DecodedOf(const ImageRef& source) {
     auto found = images.find(source.get());
@@ -512,7 +527,7 @@ struct SkiaPainter::Impl {
   void ForgetUnshownVideos() {
     static const bool keep = std::getenv("SOLAR_KEEP_VIDEO_PICTURES") != nullptr;
     if (keep || videoPictures.empty()) return;
-    std::erase_if(videoPictures, [&](const auto& entry) { return entry.second.drawn + 64 < drawings; });
+    if (std::erase_if(videoPictures, [&](const auto& entry) { return entry.second.drawn + 64 < drawings; })) letGo = true;
   }
 
   // A frame in planes becomes textures whose colors the GPU makes as it draws; without a GPU (or if that fails) it is drawn from B G R A.
@@ -906,6 +921,8 @@ struct SkiaPainter::Impl {
   }
 };
 
+bool SkiaPainter::TakeLetGo() { return std::exchange(impl_->letGo, false); }
+
 void SkiaPainter::Forget() {
   impl_->images.clear();
   impl_->sampledBytes = 0;
@@ -1117,6 +1134,7 @@ void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas) { Draw(list, c
 void SkiaPainter::Draw(const DisplayList& list, SkCanvas& canvas, double scrollX, double scrollY) {
   ++impl_->drawings;
   impl_->ForgetUnshownVideos();
+  impl_->ForgetReleasedImages();
   if (impl_->images.size() > 700) {
     impl_->images.clear();
     impl_->sampledBytes = 0;
