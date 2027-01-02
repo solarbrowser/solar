@@ -1108,6 +1108,13 @@ void Engine::TakeWatched(dom::Document* document, std::vector<dom::Element*>& ou
   }
 }
 
+uint64_t Engine::KnownEpochOf(const dom::Element* element) const {
+  if (recalced_ != stamps_ || recalcing_) return 0;
+  const ElementStyleSlot* slot = SlotOf(element);
+  if (!slot || !slot->computed || slot->always) return 0;
+  return slot->epoch;
+}
+
 uint64_t Engine::EpochOf(dom::Element* element) {
   if (element->nodeDocument) {
     if (dom::Element* root = element->nodeDocument->DocumentElement()) Recalc(root);

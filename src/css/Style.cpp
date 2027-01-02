@@ -5568,6 +5568,11 @@ uint64_t StyleEpochOfConnected(dom::Element* element) {
   return StyleEpochOf(element);
 }
 
+uint64_t KnownStyleEpochOfConnected(dom::Element* element) {
+  if (!NewEngine()) return 0;
+  return DocumentEngine(element).KnownEpochOf(element);
+}
+
 std::optional<bool> DisplayNoneOfConnected(dom::Element* element) {
   static const style::PropertyId displayId = style::PropertyIdOf("display");
   dom::Document* document = element->nodeDocument;

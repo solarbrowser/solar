@@ -1020,6 +1020,13 @@ void CollectCandidates(Context& ctx, dom::Node* node, bool pseudos, Value& out, 
     // shadow tree of a page was walked at every flush: the thousands of a video page's comments and related videos, a twentieth of its time.)
     static const bool walkHosts = std::getenv("SOLAR_ANIM_WALK_HOSTS") != nullptr;
     if (!forced && !everything && record.stamp == stampHere && record.subtree == versions.subtree && (!walkHosts || !element->Shadow())) continue;
+    // (One looked at because its parent's children changed, with nothing in it changed and its style what it was (every style was brought up to date, and the
+    // engine tells a change of one to those above: see style::Engine), has nothing new: the five thousand rows of a table of code were each looked at, and their
+    // styles brought up to date, for the class of one.)
+    static const bool levelAll = std::getenv("SOLAR_ANIM_LEVEL_ALL") != nullptr;
+    if (!all && level && !levelAll && !everything && record.stamp == stampHere && record.subtree == versions.subtree && record.epoch != 0 && (!walkHosts || !element->Shadow())) {
+      if (const uint64_t known = KnownStyleEpochOfConnected(element); known != 0 && Low32(known) == record.epoch) continue;
+    }
     // What an element asks for is a matter of its styles, which are made again with a new epoch: it is looked at again only then (a page that is being built
     // changes at every step, and every step looked at every element of it).
     // (The walk goes down from the document: what it comes to is in the document's tree.)
@@ -1095,6 +1102,7 @@ Value Candidates(Context& ctx, Value, qe::Args args, Value) {
   std::optional<style::Engine::QuietCommits> quiet;
   if (!loudCommits) quiet.emplace();
   FirstSeenList().clear();
+  if (dom::Element* root = document->DocumentElement()) StyleEpochOfConnected(root);  // (every style brought up to date first: see KnownStyleEpochOfConnected)
   CollectCandidates(ctx, document, args.size() > 0 && qe::ToBoolean(args[0]), out, StyleEnvironmentStamp(document), false, false, true);
   return out;
 }

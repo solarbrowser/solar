@@ -118,6 +118,9 @@ class Engine {
     if (--batch_ == 0) batchChecked_ = false;
   }
   uint64_t EpochOf(dom::Element* element);
+  // The element's epoch as it is, without bringing its style up to date, where that is known to be its epoch now: every style was brought up to date since the last
+  // stamp (Recalc), and its style is not one made again at every ask (a container's). 0 otherwise.
+  uint64_t KnownEpochOf(const dom::Element* element) const;
   // The element's style is watched from now on: each time it is made again, the element is put on its document's list (Document::styleWatchedChanged), which
   // TakeWatched empties. (The transitions of script looked at the epoch of every element they had seen at each flush: eight thousand cells of a page of code, at every hover.)
   void Watch(dom::Element* element);
